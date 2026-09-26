@@ -9,6 +9,15 @@ const must = [
   "sidebarCollapsed: mobileSurface ? true : false",
   "loadChatModels()",
   "chat-composer",
+  "chatCompact",
+  "chat.pane",
+  "backToChatList()",
+  "chat-compact-list",
+  "chat-thread-pane",
+  "viewport-fit=cover",
+  "user-scalable=no",
+  "safe-area-inset-top",
+  "touch-action: manipulation",
 ];
 const missing = must.filter((s) => !html.includes(s));
 if (missing.length) {
