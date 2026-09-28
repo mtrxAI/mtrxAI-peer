@@ -979,17 +979,25 @@
           <p x-show="!clusters.list.length" class="text-slate-500 text-sm">No clusters yet.</p>
         </div>
 
-        <button @click="goToLlm()" :disabled="!clusters.list.length"
+        <button x-show="!mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
           Next: select LLM server
+        </button>
+        <button x-show="mobileSurface" @click="completeSetupWithoutLocalModel()" :disabled="!clusters.list.length || setupFinishing"
+          class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
+          <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
+        </button>
+        <button x-show="mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
+          class="w-full rounded-lg bg-slate-800 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50">
+          Add a local model
         </button>
         <p x-show="clusters.error" class="text-red-400 text-sm" x-text="clusters.error"></p>
       </section>
 
-      <!-- Step 3: LLM selection -->
+      <!-- Step 3: LLM selection (optional — skip on mobile by default) -->
       <section x-show="!setup.complete && setup.step === 3" class="space-y-6">
         <h2 class="text-xl font-semibold">Attach local LLM servers</h2>
-        <p class="text-sm text-slate-400">Scan and attach one or more servers. You can add more from the dashboard later.</p>
+        <p class="text-sm text-slate-400">Optional. Scan and attach one or more servers, or continue without a local model and use cluster or swarm models. You can add servers from the dashboard later.</p>
         <div class="flex gap-2">
           <button @click="scanLlm()" class="btn-icon btn-icon-ghost" title="Scan network again">
             <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
@@ -1045,9 +1053,13 @@
             </button>
           </div>
         </div>
-        <button @click="finishLlmSetup()" :disabled="!(status.attached_server_count > 0)"
+        <button @click="finishLlmSetup()" :disabled="!(status.attached_server_count > 0) || setupFinishing"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
-          Finish setup
+          <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
+        </button>
+        <button @click="completeSetupWithoutLocalModel()" :disabled="setupFinishing"
+          class="w-full rounded-lg bg-slate-800 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50">
+          Continue without a local model
         </button>
         <p x-show="llm.error" class="text-red-400 text-sm" x-text="llm.error"></p>
       </section>
@@ -2489,6 +2501,7 @@
         mobileSurface,
         chatCompact: chatCompactInit,
         setup: { complete: false, step: 1, has_peer: false, has_clusters: false, has_swarms: false, p2p_mode: 'cluster', has_llm: false },
+        setupFinishing: false,
         status: {},
         dashboardTab: defaultTab,
         sidebarCollapsed: mobileSurface ? true : false,
@@ -4361,29 +4374,35 @@
           await this.refreshClusters();
           await this.refreshStatus();
           if (this.setup.complete) {
-            await this.loadBlockedPeers();
-            if (!this.mobileSurface) {
-              await this.scanLlm();
-            }
-            this.updateStatusPollInterval();
-            this.subtitle = this.mobileSurface ? 'Chat' : 'Dashboard';
-            if (!this.mobileSurface) {
-              this.scheduleGpuChartRender();
-              this.$nextTick(() => this.bindGpuChartResizeObserver());
-            }
-            if (this.mobileSurface) {
-              await this.loadChatModels();
-              await this.loadChatSessions();
-            }
+            await this.enterDashboardAfterSetup();
+          } else if (this.setup.step === 3 && this.mobileSurface) {
+            // Mobile consumer peers skip local model attachment by default.
+            await this.completeSetupWithoutLocalModel();
           } else if (this.setup.step === 3) {
-            this.subtitle = this.mobileSurface ? 'Join a cluster or swarm' : 'Select LLM server';
-            if (!this.mobileSurface) {
-              await this.scanLlm();
-            }
+            this.subtitle = 'Select LLM server';
+            await this.scanLlm();
           } else if (this.setup.step === 2) {
             this.subtitle = 'Set up clusters';
           } else {
             this.subtitle = 'First-time setup';
+          }
+        },
+
+        async enterDashboardAfterSetup() {
+          await this.loadBlockedPeers();
+          if (!this.mobileSurface) {
+            await this.scanLlm();
+          }
+          this.updateStatusPollInterval();
+          this.subtitle = this.mobileSurface ? 'Chat' : 'Dashboard';
+          if (!this.mobileSurface) {
+            this.scheduleGpuChartRender();
+            this.$nextTick(() => this.bindGpuChartResizeObserver());
+          }
+          if (this.mobileSurface) {
+            this.dashboardTab = 'chat';
+            await this.loadChatModels();
+            await this.loadChatSessions();
           }
         },
 
@@ -4983,6 +5002,29 @@
           await this.scanLlm();
         },
 
+        async completeSetupWithoutLocalModel() {
+          if (this.setupFinishing) return;
+          this.setupFinishing = true;
+          this.llm.error = '';
+          this.clusters.error = '';
+          try {
+            const r = await fetch('/api/client/setup/complete', { method: 'POST' });
+            const text = await r.text();
+            if (!r.ok) {
+              throw new Error(this.apiErrorText(text, r.statusText));
+            }
+            this.setup = JSON.parse(text);
+            await this.refreshStatus();
+            await this.enterDashboardAfterSetup();
+          } catch (e) {
+            const msg = e.message || 'Could not finish setup';
+            this.llm.error = msg;
+            this.clusters.error = msg;
+          } finally {
+            this.setupFinishing = false;
+          }
+        },
+
         async createCluster() {
           this.clusters.loading = true;
           this.clusters.error = '';
@@ -5383,9 +5425,23 @@
             this.llm.error = 'Attach at least one server';
             return;
           }
-          this.setup.complete = true;
-          this.subtitle = 'Dashboard';
-          this.pollTimer = setInterval(() => this.refreshStatus(), 10000);
+          if (this.setupFinishing) return;
+          this.setupFinishing = true;
+          this.llm.error = '';
+          try {
+            const r = await fetch('/api/client/setup/complete', { method: 'POST' });
+            const text = await r.text();
+            if (!r.ok) {
+              throw new Error(this.apiErrorText(text, r.statusText));
+            }
+            this.setup = JSON.parse(text);
+            await this.refreshStatus();
+            await this.enterDashboardAfterSetup();
+          } catch (e) {
+            this.llm.error = e.message || 'Could not finish setup';
+          } finally {
+            this.setupFinishing = false;
+          }
         },
 
         async selectLlm(srv) {

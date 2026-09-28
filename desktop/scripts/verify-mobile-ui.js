@@ -18,6 +18,9 @@ const must = [
   "user-scalable=no",
   "safe-area-inset-top",
   "touch-action: manipulation",
+  "completeSetupWithoutLocalModel",
+  "/api/client/setup/complete",
+  "Continue without a local model",
 ];
 const missing = must.filter((s) => !html.includes(s));
 if (missing.length) {

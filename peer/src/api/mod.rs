@@ -53,6 +53,7 @@ fn lobby_gateway_err(context: &str, err: impl std::fmt::Display) -> (StatusCode,
 pub fn router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/client/setup", get(get_setup))
+        .route("/api/client/setup/complete", post(post_setup_complete))
         .route("/api/client/lobby-config", get(get_lobby_config))
         .route("/api/client/beta-signup", post(post_beta_signup))
         .route("/api/client/register", post(post_register))
@@ -215,8 +216,7 @@ struct SetupResponse {
     has_llm: bool,
 }
 
-async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
-    let cfg = state.client_config.read().await.clone();
+fn setup_response_from_config(cfg: &crate::client_config::ClientConfig) -> SetupResponse {
     let has_peer = cfg.peer_id.is_some() && cfg.service_id.is_some();
     let has_clusters = !cfg.clusters.is_empty();
     let has_swarms = !cfg.swarms.is_empty();
@@ -229,15 +229,57 @@ async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
     } else {
         4
     };
-    Json(SetupResponse {
+    SetupResponse {
         complete: cfg.setup_complete,
         step,
         has_peer,
         has_clusters,
         has_swarms,
         p2p_mode: cfg.p2p_mode,
-        has_llm: has_attached_llm_servers(&cfg),
-    })
+        has_llm: has_attached_llm_servers(cfg),
+    }
+}
+
+async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
+    let cfg = state.client_config.read().await.clone();
+    Json(setup_response_from_config(&cfg))
+}
+
+/// Mark first-time setup complete without requiring an attached local LLM.
+/// Used by consumer / mobile peers that only use cluster or swarm models.
+async fn post_setup_complete(
+    State(state): State<ProxyState>,
+) -> Result<Json<SetupResponse>, (StatusCode, String)> {
+    {
+        let mut cfg = state.client_config.write().await;
+        let has_peer = cfg.peer_id.is_some() && cfg.service_id.is_some();
+        let has_network = !cfg.clusters.is_empty() || !cfg.swarms.is_empty();
+        if !has_peer {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Register this peer before finishing setup".to_string(),
+            ));
+        }
+        if !has_network {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Join a cluster or swarm before finishing setup".to_string(),
+            ));
+        }
+        cfg.setup_complete = true;
+        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    state
+        .setup_complete
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = state
+        .runtime_event_tx
+        .send(RuntimeEvent::SetupComplete)
+        .await;
+
+    let cfg = state.client_config.read().await.clone();
+    Ok(Json(setup_response_from_config(&cfg)))
 }
 
 async fn sync_registry_after_config_change(
