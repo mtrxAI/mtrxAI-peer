@@ -16,7 +16,11 @@ CARGO_MANIFESTS = [
     ROOT / "desktop" / "src-tauri" / "Cargo.toml",
 ]
 PACKAGE_JSON = ROOT / "desktop" / "package.json"
+PACKAGE_LOCK = ROOT / "desktop" / "package-lock.json"
 TAURI_CONF = ROOT / "desktop" / "src-tauri" / "tauri.conf.json"
+TAURI_PROPERTIES = (
+    ROOT / "desktop" / "src-tauri" / "gen" / "android" / "app" / "tauri.properties"
+)
 
 SIBLING_CARGO = [
     ROOT.parent / "mtrxAI-server" / "server" / "Cargo.toml",
@@ -24,6 +28,7 @@ SIBLING_CARGO = [
     ROOT.parent / "mtrxAI-common" / "mtrxai-protocol" / "Cargo.toml",
     ROOT.parent / "mtrxAI-common" / "mtrxai-icell-api" / "Cargo.toml",
     ROOT.parent / "mtrxAI-common" / "mtrxai-auth" / "Cargo.toml",
+    ROOT.parent / "mtrxAI-common" / "mtrxai-tee-attestation" / "Cargo.toml",
     ROOT.parent / "mtrxAI-icell" / "Cargo.toml",
 ]
 
@@ -90,6 +95,44 @@ def _sync_json_version(path: Path, version: str) -> None:
     _write_text(path, json.dumps(data, indent=2) + "\n")
 
 
+def _android_version_code(version: str) -> int:
+    major, minor, patch = (int(part) for part in version.split(".")[:3])
+    return major * 10000 + minor * 1000 + patch
+
+
+def _sync_package_lock(path: Path, version: str) -> None:
+    text = _read_text(path)
+    # Root package version only. Nested dependency versions must stay put.
+    text, count = re.subn(
+        r'("name": "mtrxai-desktop",\s*"version": ")[^"]+"',
+        rf'\g<1>{version}"',
+        text,
+        count=2,
+    )
+    if count != 2:
+        raise SystemExit(f"package-lock.json: expected 2 root version fields, updated {count}")
+    _write_text(path, text)
+
+
+def _sync_tauri_properties(path: Path, version: str) -> None:
+    text = _read_text(path)
+    text = re.sub(
+        r"^tauri\.android\.versionName=.*$",
+        f"tauri.android.versionName={version}",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"^tauri\.android\.versionCode=.*$",
+        f"tauri.android.versionCode={_android_version_code(version)}",
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    _write_text(path, text)
+
+
 def sync_all(version: str | None = None) -> str:
     if version is not None:
         set_release_version(version)
@@ -104,8 +147,12 @@ def sync_all(version: str | None = None) -> str:
             _sync_cargo(manifest, version)
     if PACKAGE_JSON.is_file():
         _sync_json_version(PACKAGE_JSON, version)
+    if PACKAGE_LOCK.is_file():
+        _sync_package_lock(PACKAGE_LOCK, version)
     if TAURI_CONF.is_file():
         _sync_json_version(TAURI_CONF, version)
+    if TAURI_PROPERTIES.is_file():
+        _sync_tauri_properties(TAURI_PROPERTIES, version)
     return version
 
 

@@ -73,15 +73,49 @@ try {
     Copy-Item $apk.FullName $apkDest -Force
     Write-Host "APK: $apkDest"
 
-    $so = Get-ChildItem -Path "src-tauri\gen\android\app\src\main\jniLibs" -Recurse -Filter "libmtrxai_tauri.so" -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $so) {
-        $so = Get-ChildItem -Path $ReleaseDir -Recurse -Filter "libmtrxai_tauri.so" -ErrorAction SilentlyContinue |
-            Select-Object -First 1
+    # Hash the .so packaged inside the APK. Release builds strip native libs, so
+    # the jniLibs copy does not match the file the phone extracts and attests.
+    $soDest = Join-Path $ProfileDir "libmtrxai_tauri.so"
+    $abi = switch ($Target) {
+        "aarch64" { "arm64-v8a" }
+        "x86_64" { "x86_64" }
+        default { "arm64-v8a" }
     }
-    if ($so) {
-        Copy-Item $so.FullName (Join-Path $ProfileDir "libmtrxai_tauri.so") -Force
-        Write-Host "Native lib: $(Join-Path $ProfileDir 'libmtrxai_tauri.so')"
+    $fromApk = $false
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($apkDest)
+    try {
+        $entry = $zip.Entries | Where-Object { $_.FullName -eq "lib/$abi/libmtrxai_tauri.so" } | Select-Object -First 1
+        if (-not $entry) {
+            $entry = $zip.Entries | Where-Object { $_.FullName -like "lib/*/libmtrxai_tauri.so" } | Select-Object -First 1
+        }
+        if ($entry) {
+            $out = [System.IO.File]::Create($soDest)
+            try {
+                $stream = $entry.Open()
+                try { $stream.CopyTo($out) } finally { $stream.Dispose() }
+            } finally { $out.Dispose() }
+            if ((Get-Item $soDest).Length -gt 0) {
+                $fromApk = $true
+                Write-Host "Native lib (from APK $($entry.FullName)): $soDest"
+            }
+        }
+    } finally { $zip.Dispose() }
+    if (-not $fromApk) {
+        if (Test-Path $soDest) { Remove-Item $soDest -Force }
+        $so = Get-ChildItem -Path "src-tauri\gen\android\app\src\main\jniLibs" -Recurse -Filter "libmtrxai_tauri.so" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if (-not $so) {
+            $so = Get-ChildItem -Path $ReleaseDir -Recurse -Filter "libmtrxai_tauri.so" -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+        }
+        if ($so) {
+            Copy-Item $so.FullName $soDest -Force
+            Write-Host "Native lib (jniLibs fallback): $soDest"
+        }
+    }
+    if ($Attestation -and -not $fromApk) {
+        throw "Cannot attest: packaged libmtrxai_tauri.so not found in $apkDest"
     }
 
     if ($Attestation) {

@@ -663,6 +663,7 @@ jobs:
       - name: Dispatch infra attestation publish
         env:
           GH_TOKEN: ${{ secrets.MTRXAI_INFRA_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
           if [[ -z "${GH_TOKEN}" ]]; then
@@ -672,15 +673,21 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="v${{ needs.resolve-version.outputs.version }}"
+            TAG="v${VERSION}"
           fi
-          gh api "repos/${{ github.repository_owner }}/mtrxAI-infra/dispatches" \
-            -f event_type=client-release \
-            -f "client_payload[tag]=${TAG}" \
-            -f "client_payload[run_id]=${GITHUB_RUN_ID}" \
-            -f "client_payload[app_repo]=${{ github.repository }}" \
-            -f "client_payload[scope]=all"
-          echo "Dispatched attestation publish to mtrxAI-infra: tag=${TAG} run_id=${GITHUB_RUN_ID} scope=all"
+          # repository_dispatch always checks out infra's default branch. main's
+          # fetch script does not download attestation-android-aarch64, so the APK
+          # allowlist row is never posted. workflow_dispatch on version/<semver>
+          # checks out the branch that includes the Android artifact.
+          INFRA_REF="version/${VERSION}"
+          gh api --method POST \
+            "repos/${{ github.repository_owner }}/mtrxAI-infra/actions/workflows/publish-allowlist.yml/dispatches" \
+            -f "ref=${INFRA_REF}" \
+            -f "inputs[app_release_tag]=${TAG}" \
+            -f "inputs[app_workflow_run_id]=${GITHUB_RUN_ID}" \
+            -f "inputs[app_repo]=${{ github.repository }}" \
+            -f "inputs[scope]=all"
+          echo "Dispatched attestation publish to mtrxAI-infra ref=${INFRA_REF}: tag=${TAG} run_id=${GITHUB_RUN_ID} scope=all"
 
   release-summary:
     name: Release summary

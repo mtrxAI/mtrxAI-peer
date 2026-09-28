@@ -104,14 +104,39 @@ APK_DEST="${PROFILE_DIR}/mtrxai-android-${TARGET}.apk"
 cp -f "${APK_SRC}" "${APK_DEST}"
 echo "APK: ${APK_DEST}"
 
-# Native peer library used for attestation (same code as desktop peer::run).
-SO_SRC="$(find src-tauri/gen/android/app/src/main/jniLibs -name 'libmtrxai_tauri.so' | head -n1 || true)"
-if [[ -z "${SO_SRC}" ]]; then
-  SO_SRC="$(find "${CARGO_TARGET_DIR}" -name 'libmtrxai_tauri.so' | head -n1 || true)"
+# Hash the .so packaged inside the APK. Release builds strip native libs, so the
+# jniLibs copy does not match the file the phone extracts and attests.
+case "${TARGET}" in
+  aarch64) ABI="arm64-v8a" ;;
+  x86_64) ABI="x86_64" ;;
+  *) ABI="arm64-v8a" ;;
+esac
+SO_DEST="${PROFILE_DIR}/libmtrxai_tauri.so"
+SO_ENTRY="lib/${ABI}/libmtrxai_tauri.so"
+FROM_APK=0
+if ! unzip -Z1 "${APK_DEST}" | grep -qx "${SO_ENTRY}"; then
+  SO_ENTRY="$(unzip -Z1 "${APK_DEST}" | grep -E 'lib/.*/libmtrxai_tauri\.so$' | head -n1 || true)"
 fi
-if [[ -n "${SO_SRC}" && -f "${SO_SRC}" ]]; then
-  cp -f "${SO_SRC}" "${PROFILE_DIR}/libmtrxai_tauri.so"
-  echo "Native lib: ${PROFILE_DIR}/libmtrxai_tauri.so"
+if [[ -n "${SO_ENTRY}" ]]; then
+  unzip -p "${APK_DEST}" "${SO_ENTRY}" > "${SO_DEST}"
+  if [[ -s "${SO_DEST}" ]]; then
+    FROM_APK=1
+    echo "Native lib (from APK ${SO_ENTRY}): ${SO_DEST}"
+  fi
+fi
+if [[ "${FROM_APK}" -ne 1 ]]; then
+  SO_SRC="$(find src-tauri/gen/android/app/src/main/jniLibs -name 'libmtrxai_tauri.so' | head -n1 || true)"
+  if [[ -z "${SO_SRC}" ]]; then
+    SO_SRC="$(find "${CARGO_TARGET_DIR}" -name 'libmtrxai_tauri.so' | head -n1 || true)"
+  fi
+  if [[ -n "${SO_SRC}" && -f "${SO_SRC}" ]]; then
+    cp -f "${SO_SRC}" "${SO_DEST}"
+    echo "Native lib (jniLibs fallback): ${SO_DEST}"
+  fi
+fi
+if [[ "${ATTESTATION}" -eq 1 && "${FROM_APK}" -ne 1 ]]; then
+  echo "Cannot attest: packaged libmtrxai_tauri.so not found in ${APK_DEST}" >&2
+  exit 1
 fi
 
 if [[ "${ATTESTATION}" -eq 1 ]]; then
