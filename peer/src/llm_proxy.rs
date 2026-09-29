@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 use tower_http::trace::TraceLayer;
@@ -141,6 +142,8 @@ pub struct ProxyState {
     pub peer_moderation_tx: tokio::sync::mpsc::Sender<crate::shared::PeerModerationAction>,
     /// Runtime ICE server cache (STUN/TURN). Not persisted to peer_config.json.
     pub ice_servers: Arc<tokio::sync::RwLock<Vec<mtrxai_protocol::IceServerConfig>>>,
+    /// Last successful service-credits fetch from the lobby (dashboard status path).
+    pub last_credits_fetch: Arc<std::sync::Mutex<Option<Instant>>>,
 }
 
 impl ProxyState {
@@ -186,6 +189,7 @@ impl ProxyState {
             peer_registry,
             peer_moderation_tx,
             ice_servers: Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            last_credits_fetch: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 

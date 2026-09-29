@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mtrxAI Client</title>
+  <title>mtrxAI</title>
   <link rel="icon" href="/assets/logo.svg" type="image/svg+xml" />
   <script>
     (function () {
@@ -748,7 +748,7 @@
         <div class="mx-auto flex max-w-lg items-center gap-3">
           <img src="/assets/logo.svg" alt="mtrxAI" class="h-12 w-12 object-contain shrink-0" />
           <div>
-            <h1 class="text-base font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span><span class="text-white"> Client</span></h1>
+            <h1 class="text-base font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span></h1>
             <p class="text-xs text-slate-500" x-text="subtitle"></p>
           </div>
         </div>
@@ -1074,7 +1074,7 @@
         :class="sidebarCollapsed ? 'w-14' : 'w-56'">
         <div class="flex h-14 items-center gap-2 border-b border-slate-800 px-3">
           <img src="/assets/logo.svg" alt="mtrxAI" class="h-10 w-10 shrink-0 object-contain" />
-          <span x-show="!sidebarCollapsed" x-transition class="sidebar-brand-text truncate text-sm font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span><span class="text-white"> Client</span></span>
+          <span x-show="!sidebarCollapsed" x-transition class="sidebar-brand-text truncate text-sm font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span></span>
           <button type="button" @click="sidebarCollapsed = !sidebarCollapsed" x-show="!mobileSurface"
             class="ml-auto rounded-md p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-300"
             :title="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'">
@@ -3916,6 +3916,7 @@
             this.pollTimer = null;
           }
           if (!this.setup.complete) return;
+          if (document.hidden) return;
           const ms = ['clusters', 'swarms', 'peers'].includes(this.dashboardTab) ? 3000 : 10000;
           this.pollTimer = setInterval(() => this.refreshStatus(), ms);
         },
@@ -4321,7 +4322,7 @@
 
         async init() {
           if (this.mobileSurface) {
-            document.title = 'mtrxAI Chat';
+            document.title = 'mtrxAI';
             const hidden = new Set(['hardware', 'llm', 'models']);
             if (hidden.has(this.dashboardTab)) {
               this.dashboardTab = 'chat';
@@ -4367,6 +4368,19 @@
           this.$watch('searchQuery', (value) => {
             this.expandServersMatchingSearch(value);
           });
+
+          this._visibilityHandler = () => {
+            if (document.hidden) {
+              if (this.pollTimer) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+              }
+            } else if (this.setup.complete) {
+              this.refreshStatus();
+              this.updateStatusPollInterval();
+            }
+          };
+          document.addEventListener('visibilitychange', this._visibilityHandler);
 
           await this.loadLobbyConfig();
           await this.loadPublicClusters();

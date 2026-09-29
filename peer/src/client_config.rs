@@ -878,8 +878,9 @@ pub async fn list_clusters_with_lobby(
 }
 
 /// Lightweight HTTP check that the lobby server is reachable (not cluster WebSocket state).
+/// Uses `/api/public/config` (in-memory) instead of `/api/public/clusters` (DB query).
 pub async fn probe_lobby_reachable(http_client: &reqwest::Client, lobby_host: &str) -> bool {
-    let url = crate::lobby_url::lobby_api_url(lobby_host, "/api/public/clusters");
+    let url = crate::lobby_url::lobby_api_url(lobby_host, "/api/public/config");
     match http_client
         .get(&url)
         .timeout(std::time::Duration::from_secs(3))

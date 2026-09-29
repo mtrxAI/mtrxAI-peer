@@ -19,7 +19,7 @@ use crate::client_config::{
     find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
     is_inference_cell_kind, is_invite_only_registration, join_cluster_with_lobby,
     join_private_cluster, join_public_cluster_by_name, list_clusters_with_lobby,
-    membership_from_response, probe_lobby_reachable, register_with_lobby, remove_cluster,
+    membership_from_response, register_with_lobby, remove_cluster,
     remove_swarm, requires_credentials_registration, resolve_swarm_bootnodes, save_client_config,
     upsert_cluster, upsert_swarm, validate_custom_server_entry, ClusterMembership,
     CustomModelEntry, LlmServerEntry, PublicClusterView, SwarmMembership, DEFAULT_PUBLIC_CLUSTER,
@@ -1565,18 +1565,33 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         app.service_id.clone()
     };
 
-    if !service_id_for_credits.is_empty() {
-        if let Some(fresh) =
-            fetch_service_credits(&state.http_client, &cfg.lobby_host, &service_id_for_credits)
-                .await
-        {
-            state.shared_state.lock().await.credit_balance = fresh;
-        }
-    }
-
+    // Credits are display-only in the dashboard; refresh at most once per minute and
+    // skip swarm-only mode (UI shows N/A). Headless peers never call get_status.
+    const CREDITS_REFRESH_SECS: u64 = 60;
+    if !service_id_for_credits.is_empty()
+        && cfg.p2p_mode != crate::shared::NetworkMode::Swarm
     {
-        let reachable = probe_lobby_reachable(&state.http_client, &cfg.lobby_host).await;
-        state.shared_state.lock().await.lobby_connected = reachable;
+        let should_fetch = match state.last_credits_fetch.lock() {
+            Ok(guard) => match *guard {
+                None => true,
+                Some(t) => t.elapsed() >= std::time::Duration::from_secs(CREDITS_REFRESH_SECS),
+            },
+            Err(_) => true,
+        };
+        if should_fetch {
+            if let Some(fresh) = fetch_service_credits(
+                &state.http_client,
+                &cfg.lobby_host,
+                &service_id_for_credits,
+            )
+            .await
+            {
+                state.shared_state.lock().await.credit_balance = fresh;
+                if let Ok(mut guard) = state.last_credits_fetch.lock() {
+                    *guard = Some(std::time::Instant::now());
+                }
+            }
+        }
     }
 
     sync_peer_connections_with_store(
