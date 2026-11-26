@@ -10,6 +10,8 @@ use uuid::Uuid;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_state::RTCDataChannelState;
 use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_credential_type::RTCIceCredentialType;
+use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -59,8 +61,49 @@ struct ProxyExchangeMeta {
     path: String,
     started_at: std::time::Instant,
     response_buffer: String,
+    /// Holds an incomplete NDJSON/SSE line split across WebRTC chunks (MAX_DC_CHUNK_BYTES).
+    line_carry: String,
     bytes_sent: u64,
     bytes_received: u64,
+    latest_usage: Option<crate::token_usage::TokenUsage>,
+}
+
+/// Split `chunk` on newlines; keep a trailing partial line in `carry`.
+fn drain_complete_lines(carry: &mut String, chunk: &str) -> Vec<String> {
+    carry.push_str(chunk);
+    let mut lines = Vec::new();
+    while let Some(pos) = carry.find('\n') {
+        let line = carry.drain(..=pos).collect::<String>();
+        lines.push(line);
+    }
+    lines
+}
+
+fn consumer_process_proxy_chunk(meta: &mut ProxyExchangeMeta, chunk: &str) -> (Vec<String>, u32) {
+    meta.bytes_received += chunk.len() as u64;
+    let complete_lines = drain_complete_lines(&mut meta.line_carry, chunk);
+    for line in &complete_lines {
+        if let Some(usage) = accumulate_and_parse_usage(&mut meta.response_buffer, line) {
+            meta.latest_usage = Some(usage);
+        }
+    }
+    let partial_tokens = meta
+        .latest_usage
+        .as_ref()
+        .map(|u| u.total_tokens)
+        .unwrap_or(0);
+    (complete_lines, partial_tokens)
+}
+
+fn flush_consumer_line_carry(meta: &mut ProxyExchangeMeta) -> Option<String> {
+    if meta.line_carry.is_empty() {
+        return None;
+    }
+    let tail = std::mem::take(&mut meta.line_carry);
+    if let Some(usage) = accumulate_and_parse_usage(&mut meta.response_buffer, &tail) {
+        meta.latest_usage = Some(usage);
+    }
+    Some(tail)
 }
 
 fn chunk_utf8(s: &str, max_bytes: usize) -> Vec<String> {
@@ -242,19 +285,52 @@ fn ws_send_disconnected(err: &anyhow::Error) -> bool {
 }
 
 fn url_encode_component(s: &str) -> String {
+    urlencoding_simple(s)
+}
+
+fn urlencoding_simple(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(b as char);
             }
-            _ => {
-                use std::fmt::Write;
-                let _ = write!(out, "%{:02X}", b);
-            }
+            _ => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
+}
+
+/// Map lobby ICE config to webrtc-rs RTCIceServer entries.
+pub fn to_rtc_ice_servers(configs: &[mtrxai_protocol::IceServerConfig]) -> Vec<RTCIceServer> {
+    if configs.is_empty() {
+        return vec![RTCIceServer {
+            urls: vec!["stun:stun.l.google.com:19302".to_string()],
+            ..Default::default()
+        }];
+    }
+    configs
+        .iter()
+        .map(|c| {
+            let has_turn = c.urls.iter().any(|u| {
+                let lower = u.to_ascii_lowercase();
+                lower.starts_with("turn:") || lower.starts_with("turns:")
+            });
+            let username = c.username.clone().unwrap_or_default();
+            let credential = c.credential.clone().unwrap_or_default();
+            let credential_type = if has_turn && !username.is_empty() && !credential.is_empty() {
+                RTCIceCredentialType::Password
+            } else {
+                RTCIceCredentialType::Unspecified
+            };
+            RTCIceServer {
+                urls: c.urls.clone(),
+                username,
+                credential,
+                credential_type,
+            }
+        })
+        .collect()
 }
 
 async fn send_progress(
@@ -433,6 +509,8 @@ pub struct WebRTCManager {
     peer_attestation_hints: Arc<Mutex<HashMap<String, u64>>>,
     /// Peers currently going through outbound SDP offer / ICE setup.
     negotiating_peers: Arc<Mutex<HashSet<String>>>,
+    /// Resolved ICE servers for this cluster session (STUN + optional TURN).
+    ice_servers: Arc<Mutex<Vec<RTCIceServer>>>,
 }
 
 impl WebRTCManager {
@@ -467,6 +545,24 @@ impl WebRTCManager {
             anyhow::bail!("peer_id required for lobby WebSocket connection");
         }
 
+        let resolved_ice = crate::client_config::resolve_webrtc_ice_servers(
+            &proxy_state.http_client,
+            &lobby_server_host,
+            Some(&my_name),
+            Some(proxy_state.tx_store.as_ref()),
+        )
+        .await;
+        proxy_state.set_ice_servers(resolved_ice.clone()).await;
+        let ice_servers = to_rtc_ice_servers(&resolved_ice);
+        if ice_servers
+            .iter()
+            .any(|s| s.urls.iter().any(|u| u.starts_with("turn")))
+        {
+            println!("🧊 ICE: TURN relay configured ({} server entries)", ice_servers.len());
+        } else {
+            println!("🧊 ICE: STUN-only ({} server entries)", ice_servers.len());
+        }
+
         let cluster_param = url_encode_component(&cluster_id);
         let ws_base = crate::lobby_url::lobby_ws_base(&lobby_server_host);
         let mut ws_url = format!(
@@ -479,7 +575,14 @@ impl WebRTCManager {
         ws_url.push_str(&url_encode_component(&timestamp));
         ws_url.push_str("&signature=");
         ws_url.push_str(&url_encode_component(&signature));
-        let (ws_stream, _) = connect_async(ws_url).await?;
+        // Explicit timeout: native-roots TLS stalls on some Android devices never complete.
+        let (ws_stream, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            connect_async(&ws_url),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("lobby WebSocket connect timed out after 15s ({ws_base}/ws)"))?
+        .map_err(|e| anyhow::anyhow!("lobby WebSocket connect failed ({ws_base}/ws): {e}"))?;
         let (ws_write, ws_read) = ws_stream.split();
         let display_name = my_name.clone();
         let manager = WebRTCManager {
@@ -513,6 +616,7 @@ impl WebRTCManager {
             last_cluster_state_version: AtomicU64::new(0),
             peer_attestation_hints: Arc::new(Mutex::new(HashMap::new())),
             negotiating_peers: Arc::new(Mutex::new(HashSet::new())),
+            ice_servers: Arc::new(Mutex::new(ice_servers)),
         };
         manager.set_cluster_connected(false).await;
         println!(
@@ -667,7 +771,15 @@ impl WebRTCManager {
             .insert(self.cluster_id.clone(), connected);
         let connected_map = self.cluster_connected.lock().await.clone();
         let cfg = self.proxy_state.client_config.read().await;
-        let thermal_active = self.shared_state.lock().await.gpu_thermal_guard.active;
+        let (thermal_active, prev_errors) = {
+            let state = self.shared_state.lock().await;
+            let errors: HashMap<String, Option<String>> = state
+                .clusters
+                .iter()
+                .map(|c| (c.cluster_id.clone(), c.last_error.clone()))
+                .collect();
+            (state.gpu_thermal_guard.active, errors)
+        };
         let clusters_cfg = cfg.clusters.clone();
         let registry = self.peer_registry.lock().await;
         let statuses: Vec<crate::shared::ClusterStatus> = clusters_cfg
@@ -688,11 +800,12 @@ impl WebRTCManager {
                     })
                     .count();
                 let schedule = cluster_schedule_fields(&cfg, &r);
+                let lobby_ok = connected_map.get(&r.cluster_id).copied().unwrap_or(false);
                 ClusterStatus {
                     cluster_id: r.cluster_id.clone(),
                     name: r.name.clone(),
                     visibility: r.visibility.clone(),
-                    lobby_connected: connected_map.get(&r.cluster_id).copied().unwrap_or(false),
+                    lobby_connected: lobby_ok,
                     outbound_peers: outbound,
                     inbound_peers: inbound,
                     accepting_jobs: cluster_accepts_jobs(&r),
@@ -704,6 +817,11 @@ impl WebRTCManager {
                     schedule_next_transition_at: schedule.schedule_next_transition_at,
                     schedule_inside_window: schedule.schedule_inside_window,
                     thermal_paused: thermal_active && !cluster_accepts_jobs(&r),
+                    last_error: if lobby_ok {
+                        None
+                    } else {
+                        prev_errors.get(&r.cluster_id).cloned().flatten()
+                    },
                 }
             })
             .collect();
@@ -737,16 +855,19 @@ impl WebRTCManager {
                 path: path.to_string(),
                 started_at: std::time::Instant::now(),
                 response_buffer: String::new(),
+                line_carry: String::new(),
                 bytes_sent,
                 bytes_received: 0,
+                latest_usage: None,
             },
         );
     }
 
     async fn next_proxy_req_id(&self) -> String {
         let peer_id = self.shared_state.lock().await.peer_id.clone();
-        let seq = NEXT_REQ_ID.fetch_add(1, Ordering::SeqCst);
-        format!("{}:{}", peer_id, seq)
+        // UUID suffix so IDs stay unique across process restarts. A monotonic
+        // counter resets to 1 and collided with historical Activity rows.
+        format!("{}:{}", peer_id, Uuid::new_v4())
     }
 
     async fn send_peer_info(&self, peer_info: &PeerInfo) -> anyhow::Result<()> {
@@ -908,13 +1029,11 @@ impl WebRTCManager {
         Ok(())
     }
 
-    async fn create_peer_connection() -> anyhow::Result<Arc<RTCPeerConnection>> {
+    async fn create_peer_connection(&self) -> anyhow::Result<Arc<RTCPeerConnection>> {
         let api = APIBuilder::new().build();
+        let ice_servers = self.ice_servers.lock().await.clone();
         let config = RTCConfiguration {
-            ice_servers: vec![webrtc::ice_transport::ice_server::RTCIceServer {
-                urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                ..Default::default()
-            }],
+            ice_servers,
             ..Default::default()
         };
         Ok(Arc::new(api.new_peer_connection(config).await?))
@@ -1349,7 +1468,7 @@ impl WebRTCManager {
                         "🔌 Creating direct WebRTC session link targeting: {}",
                         target_peer
                     );
-                    let pc = Self::create_peer_connection().await?;
+                    let pc = self.create_peer_connection().await?;
                     let data_channel = pc.create_data_channel("secure-chat", None).await?;
 
                     setup_data_channel_handlers(
@@ -1650,6 +1769,7 @@ impl WebRTCManager {
                 cluster_id,
                 cluster_name,
                 required_attestation_flags,
+                ice_servers,
             } => {
                 let cluster_id = cluster_id.to_string();
                 println!(
@@ -1670,6 +1790,21 @@ impl WebRTCManager {
                         cluster.required_attestation_flags = Some(flags);
                     }
                     let _ = crate::client_config::save_client_config(&cfg);
+                }
+                if let Some(servers) = ice_servers {
+                    if !servers.is_empty() {
+                        self.proxy_state.set_ice_servers(servers.clone()).await;
+                        *self.ice_servers.lock().await = to_rtc_ice_servers(&servers);
+                        let has_turn = servers.iter().any(|s| {
+                            s.urls.iter().any(|u| {
+                                let l = u.to_ascii_lowercase();
+                                l.starts_with("turn:") || l.starts_with("turns:")
+                            })
+                        });
+                        if has_turn {
+                            println!("🧊 ICE refreshed from lobby (TURN credentials)");
+                        }
+                    }
                 }
                 self.set_cluster_connected(true).await;
 
@@ -2054,7 +2189,7 @@ impl WebRTCManager {
                         from
                     );
 
-                    let pc = Self::create_peer_connection().await?;
+                    let pc = self.create_peer_connection().await?;
 
                     let ps_for_dc = Arc::new(Mutex::new(PeerState {
                         pc: pc.clone(),
@@ -2412,29 +2547,24 @@ fn setup_data_channel_handlers(
                                 parts,
                             }) => {
                                 for part in parts {
-                                    let chunk_len = part.len() as u64;
-                                    let partial_tokens = {
+                                    let (complete_lines, partial_tokens) = {
                                         let mut exchanges = active_exchanges_msg.lock().await;
                                         if let Some(meta) = exchanges.get_mut(req_id) {
-                                            meta.bytes_received += chunk_len;
-                                            accumulate_and_parse_usage(
-                                                &mut meta.response_buffer,
-                                                &part,
-                                            )
-                                            .map(|u| u.total_tokens)
-                                            .unwrap_or(0)
+                                            consumer_process_proxy_chunk(meta, &part)
                                         } else {
-                                            0
+                                            (vec![part], 0)
                                         }
                                     };
                                     proxy_state_msg_clone.stats_stream_progress(
                                         req_id,
-                                        chunk_len,
+                                        complete_lines.iter().map(|l| l.len() as u64).sum(),
                                         partial_tokens,
                                     );
                                     let reqs = pending_reqs.lock().await;
                                     if let Some(tx) = reqs.get(req_id) {
-                                        let _ = tx.send(Ok(part)).await;
+                                        for line in complete_lines {
+                                            let _ = tx.send(Ok(line)).await;
+                                        }
                                     }
                                 }
                             }
@@ -2442,29 +2572,24 @@ fn setup_data_channel_handlers(
                                 parts,
                             }) => {
                                 for part in parts {
-                                    let chunk_len = part.len() as u64;
-                                    let partial_tokens = {
+                                    let (complete_lines, partial_tokens) = {
                                         let mut exchanges = active_exchanges_msg.lock().await;
                                         if let Some(meta) = exchanges.get_mut(req_id) {
-                                            meta.bytes_received += chunk_len;
-                                            accumulate_and_parse_usage(
-                                                &mut meta.response_buffer,
-                                                &part,
-                                            )
-                                            .map(|u| u.total_tokens)
-                                            .unwrap_or(0)
+                                            consumer_process_proxy_chunk(meta, &part)
                                         } else {
-                                            0
+                                            (vec![part], 0)
                                         }
                                     };
                                     proxy_state_msg_clone.stats_stream_progress(
                                         req_id,
-                                        chunk_len,
+                                        complete_lines.iter().map(|l| l.len() as u64).sum(),
                                         partial_tokens,
                                     );
                                     let reqs = pending_reqs.lock().await;
                                     if let Some(tx) = reqs.get(req_id) {
-                                        let _ = tx.send(Ok(part)).await;
+                                        for line in complete_lines {
+                                            let _ = tx.send(Ok(line)).await;
+                                        }
                                     }
                                 }
                                 pending_encrypted.lock().await.remove(req_id);
@@ -2472,8 +2597,15 @@ fn setup_data_channel_handlers(
                                     let mut exchanges = active_exchanges_msg.lock().await;
                                     exchanges.remove(req_id)
                                 };
-                                if let Some(meta) = meta {
+                                if let Some(mut meta) = meta {
+                                    if let Some(tail) = flush_consumer_line_carry(&mut meta) {
+                                        let reqs = pending_reqs.lock().await;
+                                        if let Some(tx) = reqs.get(req_id) {
+                                            let _ = tx.send(Ok(tail)).await;
+                                        }
+                                    }
                                     let usage = parse_usage_from_buffer(&meta.response_buffer)
+                                        .or(meta.latest_usage)
                                         .unwrap_or(TokenUsage {
                                             prompt_tokens: 0,
                                             completion_tokens: 0,
@@ -2622,27 +2754,38 @@ fn setup_data_channel_handlers(
                     DataChannelMessage::ProxyResponseChunk { req_id, chunk } => {
                         if !is_provider_msg {
                             let chunk_len = chunk.len() as u64;
-                            let partial_tokens = {
+                            let complete_lines = {
                                 let mut exchanges = active_exchanges_msg.lock().await;
                                 if let Some(meta) = exchanges.get_mut(&req_id) {
-                                    meta.bytes_received += chunk_len;
-                                    accumulate_and_parse_usage(&mut meta.response_buffer, &chunk)
-                                        .map(|u| u.total_tokens)
-                                        .unwrap_or(0)
+                                    let (lines, partial_tokens) =
+                                        consumer_process_proxy_chunk(meta, &chunk);
+                                    proxy_state_msg_clone.stats_stream_progress(
+                                        &req_id,
+                                        chunk_len,
+                                        partial_tokens,
+                                    );
+                                    lines
                                 } else {
-                                    0
+                                    proxy_state_msg_clone.stats_stream_progress(
+                                        &req_id,
+                                        chunk_len,
+                                        0,
+                                    );
+                                    vec![chunk]
                                 }
                             };
-                            proxy_state_msg_clone.stats_stream_progress(
-                                &req_id,
-                                chunk_len,
-                                partial_tokens,
-                            );
-                        }
 
-                        let reqs = pending_reqs.lock().await;
-                        if let Some(tx) = reqs.get(&req_id) {
-                            let _ = tx.send(Ok(chunk)).await;
+                            let reqs = pending_reqs.lock().await;
+                            if let Some(tx) = reqs.get(&req_id) {
+                                for line in complete_lines {
+                                    let _ = tx.send(Ok(line)).await;
+                                }
+                            }
+                        } else {
+                            let reqs = pending_reqs.lock().await;
+                            if let Some(tx) = reqs.get(&req_id) {
+                                let _ = tx.send(Ok(chunk)).await;
+                            }
                         }
                     }
                     DataChannelMessage::ProxyResponseDone { req_id } => {
@@ -2652,8 +2795,16 @@ fn setup_data_channel_handlers(
                                 exchanges.remove(&req_id)
                             };
 
-                            if let Some(meta) = meta {
+                            if let Some(mut meta) = meta {
+                                if let Some(tail) = flush_consumer_line_carry(&mut meta) {
+                                    let reqs = pending_reqs.lock().await;
+                                    if let Some(tx) = reqs.get(&req_id) {
+                                        let _ = tx.send(Ok(tail)).await;
+                                    }
+                                }
+
                                 let usage = parse_usage_from_buffer(&meta.response_buffer)
+                                    .or(meta.latest_usage)
                                     .unwrap_or(TokenUsage {
                                         prompt_tokens: 0,
                                         completion_tokens: 0,
@@ -2842,14 +2993,20 @@ fn dispatch_proxy_request(
 
                 let mut response_buffer = String::new();
                 let mut bytes_received = 0u64;
+                let mut latest_usage: Option<TokenUsage> = None;
 
                 while let Some(Ok(chunk_bytes)) = stream.next().await {
                     if let Ok(chunk_str) = String::from_utf8(chunk_bytes.to_vec()) {
                         bytes_received += chunk_str.len() as u64;
-                        let partial_tokens =
+                        if let Some(usage) =
                             accumulate_and_parse_usage(&mut response_buffer, &chunk_str)
-                                .map(|u| u.total_tokens)
-                                .unwrap_or(0);
+                        {
+                            latest_usage = Some(usage.clone());
+                        }
+                        let partial_tokens = latest_usage
+                            .as_ref()
+                            .map(|u| u.total_tokens)
+                            .unwrap_or(0);
                         proxy_state.stats_stream_progress(
                             &req_id,
                             chunk_str.len() as u64,
@@ -2865,11 +3022,13 @@ fn dispatch_proxy_request(
                 let _ = send_dc_message(&dc, &done_msg).await;
                 println!("✅ Successfully streamed response for [{}]", req_id);
 
-                let usage = parse_usage_from_buffer(&response_buffer).unwrap_or(TokenUsage {
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
-                    total_tokens: 0,
-                });
+                let usage = parse_usage_from_buffer(&response_buffer)
+                    .or(latest_usage)
+                    .unwrap_or(TokenUsage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                        total_tokens: 0,
+                    });
 
                 proxy_state.stats_request_complete(&req_id, usage.total_tokens, bytes_received);
 

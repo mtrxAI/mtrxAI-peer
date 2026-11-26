@@ -2,7 +2,7 @@
 
 This document describes how mtrxAI components communicate today, where authentication and encryption happen, and known gaps with suggested improvements. It is intended for operators, security reviewers, and contributors planning hardening work (including TLS for client APIs and lobby-issued certificates).
 
-**Related docs:** [CONFIDENTIAL_INFERENCE.md](./CONFIDENTIAL_INFERENCE.md), [SWARM_MODE.md](./SWARM_MODE.md), root [README.md](../README.md).
+**Related docs:** [ATTESTATION.md](./ATTESTATION.md) (build / icell / TEE flux), [CONFIDENTIAL_INFERENCE.md](./CONFIDENTIAL_INFERENCE.md), [SWARM_MODE.md](./SWARM_MODE.md), root [README.md](../README.md).
 
 ---
 
@@ -358,7 +358,9 @@ The embedded UI is `client/ui/v2/index.html` served at `GET /`.
 
 ## 7. Deep dive: Binary attestation (`mtrxai-attestation`)
 
-**Purpose:** Prove the running client binary matches an operator-approved build before lobby registration.
+**Canonical write-up (flags, icell, full sequence diagrams):** [ATTESTATION.md](./ATTESTATION.md).
+
+**Purpose:** Prove the running peer binary matches an operator-approved build before lobby registration.
 
 ### 7.1 Flow
 
@@ -406,7 +408,9 @@ Docker Compose, client Dockerfile, and Tauri bootstrap all set **`MTRXAI_ATTESTA
 
 ## 8. Deep dive: GPU TEE attestation (`mtrxai-tee-attestation`)
 
-**Crate path:** `mtrxai-tee-attestation/` (exists on disk; **not currently in workspace** or server deps).
+**Canonical write-up:** [ATTESTATION.md §9](./ATTESTATION.md#9-flux-e--gpu-tee-bit-2--tee_gpu) and [CONFIDENTIAL_INFERENCE.md](./CONFIDENTIAL_INFERENCE.md).
+
+**Crate path:** `mtrxAI-common/mtrxai-tee-attestation/` (policy/ranking helpers; lobby `POST /api/tee/verify` is **501**).
 
 **Purpose:** Elevate trust for confidential inference providers (NVIDIA H100+ CC inside TDX/SEV-SNP VMs).
 
@@ -487,11 +491,14 @@ MAC = HMAC-SHA256(key=p2p_token, data="mtrxAI-proxy-auth-v1" || peer_id || times
 
 ### 10.1 Signaling
 
-1. Client opens `ws://{lobby}/ws?cluster_id={id}&name={peer_id}&session_token={token}`
-2. Lobby relays SDP offers/answers via `ProtocolMessage::Route`
-3. ICE/WebRTC establishes peer connection
+1. Client opens `ws://{lobby}/ws?cluster_id={id}&name={peer_id}` with Ed25519 peer auth query params
+2. Lobby sends `ProtocolMessage::Registered` (optional `ice_servers` with short-lived TURN credentials)
+3. Lobby relays SDP offers/answers via `ProtocolMessage::Route`
+4. ICE/WebRTC establishes peer connection (STUN and optional TURN from lobby)
 
-**Hardcoded `ws://`** — no automatic upgrade to `wss://`.
+**Hardcoded `ws://`** — no automatic upgrade to `wss://` (prefer `MTRXAI_LOBBY_TLS=1` in production).
+
+**TURN credentials** are minted by the lobby (`coturn` `static-auth-secret` HMAC) and delivered on register / WS `Registered` / `GET /api/webrtc/ice-servers`. They are short-lived and **not** persisted in `peer_config.json`. Prefer TLS on the lobby so credentials are not sniffed on the wire.
 
 ### 10.2 Data channel proxy
 
@@ -852,6 +859,7 @@ Prioritized suggestions aligned with current architecture.
 | `MTRXAI_REQUIRE_TEE` | off | Filter swarm peers by TEE |
 | `MTRXAI_ATTESTATION_SKIP` | off (on in Docker) | Skip binary attestation |
 | `MTRXAI_TEE_MOCK` | off | Mock GPU attestation in dev |
+| `MTRXAI_ICE_SERVERS` | unset | JSON ICE override (runtime only; skips lobby fetch) |
 
 ### Server security
 
@@ -861,6 +869,9 @@ Prioritized suggestions aligned with current architecture.
 | `MTRXAI_SESSION_SECRET` | dev string | HMAC for session tokens |
 | `MTRXAI_ADMIN_KEY` | unset | Admin build API |
 | `DATABASE_URL` | local postgres | DB connection |
+| `MTRXAI_TURN_ENABLED` | off | Mint TURN credentials for peers |
+| `MTRXAI_TURN_SECRET` | unset | Shared with coturn `static-auth-secret` |
+| `MTRXAI_TURN_PUBLIC_HOST` | unset | Hostname in `turn:` ICE URLs |
 
 ---
 

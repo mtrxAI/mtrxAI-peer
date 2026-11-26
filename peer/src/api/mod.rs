@@ -19,7 +19,7 @@ use crate::client_config::{
     find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
     is_inference_cell_kind, is_invite_only_registration, join_cluster_with_lobby,
     join_private_cluster, join_public_cluster_by_name, list_clusters_with_lobby,
-    membership_from_response, probe_lobby_reachable, register_with_lobby, remove_cluster,
+    membership_from_response, register_with_lobby, remove_cluster,
     remove_swarm, requires_credentials_registration, resolve_swarm_bootnodes, save_client_config,
     upsert_cluster, upsert_swarm, validate_custom_server_entry, ClusterMembership,
     CustomModelEntry, LlmServerEntry, PublicClusterView, SwarmMembership, DEFAULT_PUBLIC_CLUSTER,
@@ -53,6 +53,7 @@ fn lobby_gateway_err(context: &str, err: impl std::fmt::Display) -> (StatusCode,
 pub fn router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/client/setup", get(get_setup))
+        .route("/api/client/setup/complete", post(post_setup_complete))
         .route("/api/client/lobby-config", get(get_lobby_config))
         .route("/api/client/beta-signup", post(post_beta_signup))
         .route("/api/client/register", post(post_register))
@@ -111,6 +112,15 @@ pub fn router(state: ProxyState) -> Router {
             "/api/client/swarms/:swarm_id/schedule",
             put(put_swarm_schedule),
         )
+        .route("/api/client/chat/models", get(get_chat_models))
+        .route("/api/client/chat/sessions", get(get_chat_sessions).post(post_chat_session))
+        .route(
+            "/api/client/chat/sessions/:id",
+            get(get_chat_session)
+                .put(put_chat_session)
+                .delete(delete_chat_session),
+        )
+        .route("/api/client/chat", post(crate::llm_proxy::chat_completion))
         .route("/api/client/llm/scan", get(get_llm_scan))
         .route("/api/client/llm/select", post(post_llm_select))
         .route(
@@ -206,8 +216,7 @@ struct SetupResponse {
     has_llm: bool,
 }
 
-async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
-    let cfg = state.client_config.read().await.clone();
+fn setup_response_from_config(cfg: &crate::client_config::ClientConfig) -> SetupResponse {
     let has_peer = cfg.peer_id.is_some() && cfg.service_id.is_some();
     let has_clusters = !cfg.clusters.is_empty();
     let has_swarms = !cfg.swarms.is_empty();
@@ -220,15 +229,57 @@ async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
     } else {
         4
     };
-    Json(SetupResponse {
+    SetupResponse {
         complete: cfg.setup_complete,
         step,
         has_peer,
         has_clusters,
         has_swarms,
         p2p_mode: cfg.p2p_mode,
-        has_llm: has_attached_llm_servers(&cfg),
-    })
+        has_llm: has_attached_llm_servers(cfg),
+    }
+}
+
+async fn get_setup(State(state): State<ProxyState>) -> Json<SetupResponse> {
+    let cfg = state.client_config.read().await.clone();
+    Json(setup_response_from_config(&cfg))
+}
+
+/// Mark first-time setup complete without requiring an attached local LLM.
+/// Used by consumer / mobile peers that only use cluster or swarm models.
+async fn post_setup_complete(
+    State(state): State<ProxyState>,
+) -> Result<Json<SetupResponse>, (StatusCode, String)> {
+    {
+        let mut cfg = state.client_config.write().await;
+        let has_peer = cfg.peer_id.is_some() && cfg.service_id.is_some();
+        let has_network = !cfg.clusters.is_empty() || !cfg.swarms.is_empty();
+        if !has_peer {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Register this peer before finishing setup".to_string(),
+            ));
+        }
+        if !has_network {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Join a cluster or swarm before finishing setup".to_string(),
+            ));
+        }
+        cfg.setup_complete = true;
+        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+
+    state
+        .setup_complete
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = state
+        .runtime_event_tx
+        .send(RuntimeEvent::SetupComplete)
+        .await;
+
+    let cfg = state.client_config.read().await.clone();
+    Ok(Json(setup_response_from_config(&cfg)))
 }
 
 async fn sync_registry_after_config_change(
@@ -473,6 +524,11 @@ async fn finish_register(
         apply_register_response(&mut cfg, &reg);
         cfg.lobby_host = lobby_host;
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    if let Some(ref ice) = reg.ice_servers {
+        if !ice.is_empty() {
+            state.set_ice_servers(ice.clone()).await;
+        }
     }
 
     let cluster_name = body
@@ -1509,18 +1565,33 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         app.service_id.clone()
     };
 
-    if !service_id_for_credits.is_empty() {
-        if let Some(fresh) =
-            fetch_service_credits(&state.http_client, &cfg.lobby_host, &service_id_for_credits)
-                .await
-        {
-            state.shared_state.lock().await.credit_balance = fresh;
-        }
-    }
-
+    // Credits are display-only in the dashboard; refresh at most once per minute and
+    // skip swarm-only mode (UI shows N/A). Headless peers never call get_status.
+    const CREDITS_REFRESH_SECS: u64 = 60;
+    if !service_id_for_credits.is_empty()
+        && cfg.p2p_mode != crate::shared::NetworkMode::Swarm
     {
-        let reachable = probe_lobby_reachable(&state.http_client, &cfg.lobby_host).await;
-        state.shared_state.lock().await.lobby_connected = reachable;
+        let should_fetch = match state.last_credits_fetch.lock() {
+            Ok(guard) => match *guard {
+                None => true,
+                Some(t) => t.elapsed() >= std::time::Duration::from_secs(CREDITS_REFRESH_SECS),
+            },
+            Err(_) => true,
+        };
+        if should_fetch {
+            if let Some(fresh) = fetch_service_credits(
+                &state.http_client,
+                &cfg.lobby_host,
+                &service_id_for_credits,
+            )
+            .await
+            {
+                state.shared_state.lock().await.credit_balance = fresh;
+                if let Ok(mut guard) = state.last_credits_fetch.lock() {
+                    *guard = Some(std::time::Instant::now());
+                }
+            }
+        }
     }
 
     sync_peer_connections_with_store(
@@ -1636,6 +1707,187 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         gpu_thermal_cooldown_c: cfg.gpu_thermal_cooldown_c,
         gpu_thermal_auto_resume: cfg.gpu_thermal_auto_resume,
     })
+}
+
+#[derive(Serialize)]
+struct ChatModelsResponse {
+    models: Vec<crate::chat_models::ChatModelEntry>,
+}
+
+async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResponse> {
+    let cfg = state.client_config.read().await.clone();
+    let (local_models, network_models, clusters, swarms) = {
+        let app = state.shared_state.lock().await;
+        (
+            app.local_models_full.clone(),
+            app.network_models.clone(),
+            app.clusters.clone(),
+            app.swarms.clone(),
+        )
+    };
+    let llm_servers = state.llm_registry.inner.server_views(&cfg).await;
+    let servers: Vec<(String, String, Option<String>)> = llm_servers
+        .iter()
+        .map(|s| (s.id.clone(), s.kind.clone(), s.label.clone()))
+        .collect();
+
+    let mut models =
+        crate::chat_models::build_chat_models(&local_models, &network_models, &servers);
+
+    for entry in &mut models {
+        if entry.source_kind == "cluster" {
+            if let Some(c) = clusters.iter().find(|c| c.cluster_id == entry.source_label) {
+                if let Some(name) = c.name.as_deref().filter(|n| !n.is_empty()) {
+                    entry.source_label = name.to_string();
+                }
+            }
+        } else if entry.source_kind == "swarm" {
+            if let Some(s) = swarms.iter().find(|s| s.swarm_id == entry.source_label) {
+                if let Some(name) = s.name.as_deref().filter(|n| !n.is_empty()) {
+                    entry.source_label = name.to_string();
+                }
+            }
+        }
+    }
+
+    Json(ChatModelsResponse { models })
+}
+
+#[derive(Serialize)]
+struct ChatSessionsResponse {
+    sessions: Vec<crate::tx_db::ChatSessionSummary>,
+}
+
+async fn get_chat_sessions(
+    State(state): State<ProxyState>,
+) -> Result<Json<ChatSessionsResponse>, (StatusCode, String)> {
+    let sessions = state
+        .tx_store
+        .list_chat_sessions()
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(ChatSessionsResponse { sessions }))
+}
+
+#[derive(Deserialize)]
+struct CreateChatSessionBody {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+async fn post_chat_session(
+    State(state): State<ProxyState>,
+    Json(body): Json<CreateChatSessionBody>,
+) -> Result<Json<crate::tx_db::ChatSessionView>, (StatusCode, String)> {
+    let id = Uuid::new_v4().to_string();
+    let title = body
+        .title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| "New chat".to_string());
+    let model = body.model.unwrap_or_default();
+    let session = state
+        .tx_store
+        .upsert_chat_session(id, title, model, Vec::new(), None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(session))
+}
+
+async fn get_chat_session(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+) -> Result<Json<crate::tx_db::ChatSessionView>, (StatusCode, String)> {
+    match state
+        .tx_store
+        .get_chat_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    {
+        Some(session) => Ok(Json(session)),
+        None => Err((StatusCode::NOT_FOUND, "chat session not found".to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct PutChatSessionBody {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    messages: Vec<crate::tx_db::ChatMessage>,
+}
+
+fn auto_chat_title(messages: &[crate::tx_db::ChatMessage], current: &str) -> String {
+    let blank = current.trim().is_empty() || current == "New chat";
+    if !blank {
+        return current.to_string();
+    }
+    let Some(first_user) = messages.iter().find(|m| m.role == "user") else {
+        return if current.trim().is_empty() {
+            "New chat".to_string()
+        } else {
+            current.to_string()
+        };
+    };
+    let trimmed = first_user.content.trim();
+    if trimmed.is_empty() {
+        return "New chat".to_string();
+    }
+    let mut title: String = trimmed.chars().take(48).collect();
+    if trimmed.chars().count() > 48 {
+        title.push('…');
+    }
+    title
+}
+
+async fn put_chat_session(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(body): Json<PutChatSessionBody>,
+) -> Result<Json<crate::tx_db::ChatSessionView>, (StatusCode, String)> {
+    let existing = state
+        .tx_store
+        .get_chat_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let (created_at, prev_title, prev_model) = match &existing {
+        Some(s) => (Some(s.created_at_unix), s.title.clone(), s.model.clone()),
+        None => (None, "New chat".to_string(), String::new()),
+    };
+
+    let title_input = body.title.unwrap_or(prev_title);
+    let title = auto_chat_title(&body.messages, &title_input);
+    let model = body
+        .model
+        .filter(|m| !m.is_empty())
+        .unwrap_or(prev_model);
+
+    let session = state
+        .tx_store
+        .upsert_chat_session(id, title, model, body.messages, created_at)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(session))
+}
+
+async fn delete_chat_session(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let deleted = state
+        .tx_store
+        .delete_chat_session(&id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err((StatusCode::NOT_FOUND, "chat session not found".to_string()))
+    }
 }
 
 #[derive(Serialize)]

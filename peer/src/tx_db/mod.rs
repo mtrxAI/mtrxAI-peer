@@ -3,7 +3,7 @@ mod models;
 mod secrets;
 
 use crate::gpu_history::unix_now;
-use models::{BlockedPeerRecord, PeerRecord, PeerTransaction};
+use models::{BlockedPeerRecord, ChatSessionRecord, PeerRecord, PeerTransaction};
 use native_db::{Builder, Database, Models};
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,7 @@ static MODELS: Lazy<Models> = Lazy::new(|| {
     models.define::<models::v1::Libp2pKeyRecord>().unwrap();
     models.define::<models::v1::RoomKeyRecord>().unwrap();
     models.define::<models::v1::PeerAuthKeyRecord>().unwrap();
+    models.define::<models::v1::ChatSessionRecord>().unwrap();
     models
 });
 
@@ -103,6 +104,10 @@ pub struct PeerCreditStats {
 pub struct TransactionStats {
     pub by_model: Vec<ModelCreditStats>,
     pub by_peer: Vec<PeerCreditStats>,
+    /// Total tokens from local (non-monetized) inference on this peer.
+    pub local_tokens: u64,
+    /// Total tokens from swarm inference involving this peer.
+    pub swarm_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +116,32 @@ pub struct BlockedPeerView {
     pub blocked_at_unix: u64,
     pub source: String,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatSessionView {
+    pub id: String,
+    pub title: String,
+    pub model: String,
+    pub created_at_unix: u64,
+    pub updated_at_unix: u64,
+    pub messages: Vec<ChatMessage>,
 }
 
 #[derive(Clone)]
@@ -172,6 +203,143 @@ impl TxStore {
         Ok(())
     }
 
+    /// Record completed local-only inference (no lobby settlement, zero credits).
+    pub async fn record_local_inference(
+        &self,
+        req_id: String,
+        peer_id: &str,
+        model: String,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        total_tokens: u32,
+    ) -> anyhow::Result<()> {
+        let store = self.clone();
+        let peer_id = peer_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            store.record_local_inference_sync(
+                req_id,
+                &peer_id,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            )
+        })
+        .await??;
+        Ok(())
+    }
+
+    /// Record completed swarm inference (local ledger only, no lobby settlement).
+    pub async fn record_swarm_report(
+        &self,
+        req_id: String,
+        role: &str,
+        peer_id: &str,
+        remote_peer_id: String,
+        model: String,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        total_tokens: u32,
+    ) -> anyhow::Result<()> {
+        let store = self.clone();
+        let role = role.to_string();
+        let peer_id = peer_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            store.record_swarm_report_sync(
+                req_id,
+                &role,
+                &peer_id,
+                remote_peer_id,
+                model,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+            )
+        })
+        .await??;
+        Ok(())
+    }
+
+    fn record_local_inference_sync(
+        &self,
+        req_id: String,
+        peer_id: &str,
+        model: String,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        total_tokens: u32,
+    ) -> anyhow::Result<()> {
+        let now = unix_now();
+        let tx = PeerTransaction {
+            req_id,
+            consumer_peer_id: peer_id.to_string(),
+            provider_peer_id: peer_id.to_string(),
+            model,
+            counterparty_peer_id: peer_id.to_string(),
+            status: "local".to_string(),
+            reported_at_unix: now,
+            role: "local".to_string(),
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            consumer_credit_delta: 0,
+            provider_credit_delta: 0,
+            local_credit_delta: 0,
+            same_service: true,
+            settled_at_unix: now,
+        };
+        self.upsert_peer(peer_id, now)?;
+        self.upsert_transaction(tx)?;
+        Ok(())
+    }
+
+    fn record_swarm_report_sync(
+        &self,
+        req_id: String,
+        role: &str,
+        peer_id: &str,
+        remote_peer_id: String,
+        model: String,
+        prompt_tokens: u32,
+        completion_tokens: u32,
+        total_tokens: u32,
+    ) -> anyhow::Result<()> {
+        let now = unix_now();
+        let (consumer_peer_id, provider_peer_id) = if role == "consumer" {
+            (peer_id.to_string(), remote_peer_id.clone())
+        } else {
+            (remote_peer_id.clone(), peer_id.to_string())
+        };
+
+        let tx = PeerTransaction {
+            req_id,
+            consumer_peer_id: consumer_peer_id.clone(),
+            provider_peer_id: provider_peer_id.clone(),
+            model,
+            counterparty_peer_id: remote_peer_id,
+            status: "swarm".to_string(),
+            reported_at_unix: now,
+            role: role.to_string(),
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+            consumer_credit_delta: 0,
+            provider_credit_delta: 0,
+            local_credit_delta: 0,
+            same_service: false,
+            settled_at_unix: now,
+        };
+        self.upsert_peer(peer_id, now)?;
+        let other_peer = if role == "consumer" {
+            &provider_peer_id
+        } else {
+            &consumer_peer_id
+        };
+        self.upsert_peer(other_peer, now)?;
+        self.upsert_transaction(tx)?;
+        Ok(())
+    }
+
     fn record_local_report_sync(
         &self,
         req_id: String,
@@ -190,7 +358,8 @@ impl TxStore {
             (remote_peer_id.clone(), peer_id.to_string())
         };
 
-        let mut tx = self.load_transaction(&req_id).unwrap_or(PeerTransaction {
+        let existing = self.load_transaction(&req_id);
+        let mut tx = existing.unwrap_or(PeerTransaction {
             req_id: req_id.clone(),
             consumer_peer_id,
             provider_peer_id,
@@ -209,17 +378,20 @@ impl TxStore {
             settled_at_unix: 0,
         });
 
-        if tx.reported_at_unix == 0 {
-            tx.reported_at_unix = now;
-        }
+        tx.reported_at_unix = now;
         tx.role = role.to_string();
         tx.counterparty_peer_id = remote_peer_id;
         tx.model = model;
         tx.prompt_tokens = prompt_tokens;
         tx.completion_tokens = completion_tokens;
         tx.total_tokens = total_tokens;
-        if tx.status.is_empty() {
+        if tx.status.is_empty()
+            || tx.status == "settled"
+            || tx.status == "mismatched"
+            || tx.status == "rejected"
+        {
             tx.status = "pending".to_string();
+            tx.settled_at_unix = 0;
         }
 
         self.upsert_peer(&tx.consumer_peer_id, now)?;
@@ -463,6 +635,138 @@ impl TxStore {
         Ok(rows)
     }
 
+    fn parse_chat_messages(messages_json: &str) -> Vec<ChatMessage> {
+        serde_json::from_str(messages_json).unwrap_or_default()
+    }
+
+    fn chat_session_view(rec: ChatSessionRecord) -> ChatSessionView {
+        let messages = Self::parse_chat_messages(&rec.messages_json);
+        ChatSessionView {
+            id: rec.id,
+            title: rec.title,
+            model: rec.model,
+            created_at_unix: rec.created_at_unix,
+            updated_at_unix: rec.updated_at_unix,
+            messages,
+        }
+    }
+
+    fn chat_session_summary(rec: &ChatSessionRecord) -> ChatSessionSummary {
+        let message_count = Self::parse_chat_messages(&rec.messages_json).len();
+        ChatSessionSummary {
+            id: rec.id.clone(),
+            title: rec.title.clone(),
+            model: rec.model.clone(),
+            created_at_unix: rec.created_at_unix,
+            updated_at_unix: rec.updated_at_unix,
+            message_count,
+        }
+    }
+
+    pub async fn list_chat_sessions(&self) -> anyhow::Result<Vec<ChatSessionSummary>> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.list_chat_sessions_sync())
+            .await?
+            .map_err(anyhow::Error::from)
+    }
+
+    pub async fn get_chat_session(&self, id: &str) -> anyhow::Result<Option<ChatSessionView>> {
+        let store = self.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || store.get_chat_session_sync(&id))
+            .await?
+            .map_err(anyhow::Error::from)
+    }
+
+    pub async fn upsert_chat_session(
+        &self,
+        id: String,
+        title: String,
+        model: String,
+        messages: Vec<ChatMessage>,
+        created_at_unix: Option<u64>,
+    ) -> anyhow::Result<ChatSessionView> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            store.upsert_chat_session_sync(id, title, model, messages, created_at_unix)
+        })
+        .await?
+        .map_err(anyhow::Error::from)
+    }
+
+    pub async fn delete_chat_session(&self, id: &str) -> anyhow::Result<bool> {
+        let store = self.clone();
+        let id = id.to_string();
+        tokio::task::spawn_blocking(move || store.delete_chat_session_sync(&id))
+            .await?
+            .map_err(anyhow::Error::from)
+    }
+
+    fn list_chat_sessions_sync(&self) -> anyhow::Result<Vec<ChatSessionSummary>> {
+        let r = self.db.r_transaction()?;
+        let scan = r.scan().primary::<ChatSessionRecord>()?;
+        let mut rows = Vec::new();
+        for item in scan.all()? {
+            let rec = item?;
+            rows.push(Self::chat_session_summary(&rec));
+        }
+        rows.sort_by(|a, b| b.updated_at_unix.cmp(&a.updated_at_unix));
+        Ok(rows)
+    }
+
+    fn get_chat_session_sync(&self, id: &str) -> anyhow::Result<Option<ChatSessionView>> {
+        let r = self.db.r_transaction()?;
+        let rec: Option<ChatSessionRecord> = r.get().primary(id.to_string())?;
+        Ok(rec.map(Self::chat_session_view))
+    }
+
+    fn upsert_chat_session_sync(
+        &self,
+        id: String,
+        title: String,
+        model: String,
+        messages: Vec<ChatMessage>,
+        created_at_unix: Option<u64>,
+    ) -> anyhow::Result<ChatSessionView> {
+        let now = unix_now();
+        let existing = {
+            let r = self.db.r_transaction()?;
+            let rec: Option<ChatSessionRecord> = r.get().primary(id.clone())?;
+            rec
+        };
+        let created = created_at_unix
+            .or_else(|| existing.as_ref().map(|e| e.created_at_unix))
+            .unwrap_or(now);
+        let messages_json = serde_json::to_string(&messages)?;
+        let record = ChatSessionRecord {
+            id,
+            title,
+            model,
+            created_at_unix: created,
+            updated_at_unix: now,
+            messages_json,
+        };
+        let rw = self.db.rw_transaction()?;
+        rw.upsert(record.clone())?;
+        rw.commit()?;
+        Ok(Self::chat_session_view(record))
+    }
+
+    fn delete_chat_session_sync(&self, id: &str) -> anyhow::Result<bool> {
+        let existing = {
+            let r = self.db.r_transaction()?;
+            let rec: Option<ChatSessionRecord> = r.get().primary(id.to_string())?;
+            rec
+        };
+        let Some(record) = existing else {
+            return Ok(false);
+        };
+        let rw = self.db.rw_transaction()?;
+        rw.remove(record)?;
+        rw.commit()?;
+        Ok(true)
+    }
+
     fn load_blocked_peer(&self, peer_id: &str) -> Option<BlockedPeerRecord> {
         let r = self.db.r_transaction().ok()?;
         r.get()
@@ -562,7 +866,33 @@ impl TxStore {
             .collect();
         by_peer.sort_by(|a, b| (b.consumed + b.earned).cmp(&(a.consumed + a.earned)));
 
-        Ok(TransactionStats { by_model, by_peer })
+        let mut local_tokens = 0u64;
+        let mut swarm_tokens = 0u64;
+        for tx in self.all_transactions()? {
+            if tx.consumer_peer_id != local_peer_id && tx.provider_peer_id != local_peer_id {
+                continue;
+            }
+            let ts = if tx.settled_at_unix > 0 {
+                tx.settled_at_unix
+            } else {
+                tx.reported_at_unix
+            };
+            if since_unix.is_some_and(|since| ts < since) {
+                continue;
+            }
+            match tx.status.as_str() {
+                "local" => local_tokens += tx.total_tokens as u64,
+                "swarm" => swarm_tokens += tx.total_tokens as u64,
+                _ => {}
+            }
+        }
+
+        Ok(TransactionStats {
+            by_model,
+            by_peer,
+            local_tokens,
+            swarm_tokens,
+        })
     }
 
     fn upsert_peer(&self, peer_id: &str, ts: u64) -> anyhow::Result<()> {

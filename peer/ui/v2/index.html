@@ -4,8 +4,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mtrxAI Client</title>
+  <title>mtrxAI</title>
   <link rel="icon" href="/assets/logo.svg" type="image/svg+xml" />
+  <script>
+    (function () {
+      if (new URLSearchParams(window.location.search).get('surface') !== 'mobile') return;
+      document.documentElement.classList.add('mobile-surface');
+      var meta = document.querySelector('meta[name="viewport"]');
+      if (meta) {
+        meta.setAttribute(
+          'content',
+          'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content'
+        );
+      }
+    })();
+  </script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -33,6 +46,8 @@
     };
   </script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
   <style>
     :root {
       --color-bg: #0f1117;
@@ -64,9 +79,233 @@
     .btn-icon-warn:hover:not(:disabled) { background: rgba(251,191,36,0.12); }
     .btn-icon-danger { color: #f87171; }
     .btn-icon-danger:hover:not(:disabled) { background: rgba(248,113,113,0.12); }
+    .chat-shell {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      min-height: 0;
+      height: 100%;
+      border: 1px solid var(--color-border);
+      border-radius: 0.75rem;
+      background: rgba(26, 29, 39, 0.85);
+      overflow: hidden;
+    }
+    @media (min-width: 768px) {
+      .chat-shell { flex-direction: row; }
+    }
+    .chat-rail {
+      display: flex;
+      flex-direction: column;
+      border-bottom: 1px solid var(--color-border);
+      background: #141722;
+      max-height: 11rem;
+      min-height: 0;
+    }
+    @media (min-width: 768px) {
+      .chat-rail {
+        width: 14rem;
+        max-height: none;
+        border-bottom: none;
+        border-right: 1px solid var(--color-border);
+      }
+    }
+    /* Compact (Telegram-style): list or thread fills the shell */
+    .chat-shell.chat-compact-list .chat-rail {
+      max-height: none;
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      border-bottom: none;
+    }
+    .chat-shell.chat-compact-thread .chat-thread-pane {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .chat-thread-pane {
+      display: flex;
+      min-width: 0;
+      flex: 1 1 auto;
+      min-height: 0;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .chat-md {
+      font-size: 0.875rem;
+      line-height: 1.55;
+      color: #e8eaef;
+      word-break: break-word;
+    }
+    .chat-md > :first-child { margin-top: 0; }
+    .chat-md > :last-child { margin-bottom: 0; }
+    .chat-md p { margin: 0.5rem 0; }
+    .chat-md h1, .chat-md h2, .chat-md h3, .chat-md h4 {
+      margin: 0.85rem 0 0.4rem;
+      font-weight: 600;
+      color: #f8f9fb;
+      line-height: 1.3;
+    }
+    .chat-md h1 { font-size: 1.15rem; }
+    .chat-md h2 { font-size: 1.05rem; }
+    .chat-md h3 { font-size: 0.95rem; }
+    .chat-md ul, .chat-md ol { margin: 0.5rem 0; padding-left: 1.25rem; }
+    .chat-md li { margin: 0.2rem 0; }
+    .chat-md a { color: #60a5fa; text-decoration: underline; text-underline-offset: 2px; }
+    .chat-md a:hover { color: #93c5fd; }
+    .chat-md blockquote {
+      margin: 0.6rem 0;
+      padding: 0.35rem 0.75rem;
+      border-left: 3px solid #3b82f6;
+      color: #c5cad3;
+      background: rgba(15, 17, 23, 0.45);
+    }
+    .chat-md code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.8em;
+      background: #0f1117;
+      border: 1px solid #2a3142;
+      border-radius: 0.25rem;
+      padding: 0.1rem 0.35rem;
+    }
+    .chat-md pre {
+      margin: 0.65rem 0;
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+      background: #0f1117;
+      border: 1px solid #2a3142;
+      border-radius: 0.5rem;
+    }
+    .chat-md pre code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      font-size: 0.8rem;
+      line-height: 1.5;
+    }
+    .chat-md table { width: 100%; border-collapse: collapse; margin: 0.65rem 0; font-size: 0.8rem; }
+    .chat-md th, .chat-md td { border: 1px solid #2a3142; padding: 0.35rem 0.5rem; text-align: left; }
+    .chat-md th { background: #222633; }
+    .chat-md hr { border: none; border-top: 1px solid #2a3142; margin: 0.85rem 0; }
+    .chat-user-bubble .chat-md code,
+    .chat-user-bubble .chat-md pre {
+      background: rgba(15, 17, 23, 0.35);
+      border-color: rgba(255, 255, 255, 0.15);
+    }
+    .chat-loader {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      color: #9aa3b2;
+      font-size: 0.8125rem;
+    }
+    .chat-loader-spin {
+      width: 1rem;
+      height: 1rem;
+      border: 2px solid #2a3142;
+      border-top-color: #60a5fa;
+      border-radius: 9999px;
+      animation: chat-spin 0.7s linear infinite;
+    }
+    @keyframes chat-spin {
+      to { transform: rotate(360deg); }
+    }
+    /* Mobile surface (?surface=mobile): chat-first phone layout */
+    html.mobile-surface {
+      touch-action: manipulation;
+    }
+    html.mobile-surface aside.fixed {
+      top: env(safe-area-inset-top, 0px);
+      width: calc(3.5rem + env(safe-area-inset-left, 0px)) !important;
+      padding-left: env(safe-area-inset-left, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    html.mobile-surface aside.fixed .sidebar-label,
+    html.mobile-surface aside.fixed .sidebar-brand-text {
+      display: none !important;
+    }
+    html.mobile-surface .dashboard-main-col {
+      margin-left: calc(3.5rem + env(safe-area-inset-left, 0px)) !important;
+      width: calc(100% - 3.5rem - env(safe-area-inset-left, 0px)) !important;
+      max-width: calc(100% - 3.5rem - env(safe-area-inset-left, 0px)) !important;
+      min-width: 0;
+      overflow-x: hidden;
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
+      box-sizing: border-box;
+    }
+    html.mobile-surface main {
+      margin-left: 0 !important;
+      min-width: 0;
+      max-width: 100%;
+    }
+    html.mobile-surface .chat-shell {
+      border-radius: 0;
+      border-left: none;
+      border-right: none;
+      max-width: 100%;
+      min-width: 0;
+    }
+    html.mobile-surface .chat-composer {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+      min-width: 0;
+      max-width: 100%;
+    }
+    html.mobile-surface .chat-rail-scroll {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+    }
+    html.mobile-surface .chat-model-picker {
+      max-width: 100% !important;
+      min-width: 0;
+    }
+    html.mobile-surface .chat-composer-toolbar {
+      min-width: 0;
+      max-width: 100%;
+    }
   </style>
 </head>
 <body class="h-full overflow-hidden text-slate-100 antialiased" x-data="mtrxaiApp()" x-init="init()" x-cloak>
+
+    <!-- Compact model picker sheet (body-level so overflow:hidden chat parents cannot clip it) -->
+    <div x-show="chatCompact && chat.pickerOpen" x-cloak
+      class="fixed inset-0 z-[60] flex flex-col justify-end bg-black/50"
+      @click="chat.pickerOpen = false"
+      @keydown.escape.window="if (chatCompact && chat.pickerOpen) chat.pickerOpen = false">
+      <div class="flex max-h-[min(70dvh,28rem)] flex-col rounded-t-2xl border border-slate-700 bg-slate-900 shadow-2xl"
+        style="padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));"
+        @click.stop>
+        <div class="flex items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 shrink-0">
+          <span class="text-sm font-medium text-slate-100">Select model</span>
+          <button type="button" class="btn-icon btn-icon-ghost" title="Close" @click="chat.pickerOpen = false">
+            <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <input type="search" x-model="chat.modelFilter" placeholder="Filter models…"
+          class="mx-3 mt-2 shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none" />
+        <div class="min-h-0 flex-1 overflow-y-auto py-1">
+          <template x-for="m in filteredChatModels()" :key="'chat-m-mob-' + m.name">
+            <button type="button" @click="selectChatModel(m.name)"
+              class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm hover:bg-slate-800"
+              :class="chat.model === m.name ? 'bg-slate-800/80 text-slate-100' : 'text-slate-300'">
+              <template x-if="m.location === 'local'">
+                <svg class="h-4 w-4 shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
+                </svg>
+              </template>
+              <template x-if="m.location === 'remote'">
+                <svg class="h-4 w-4 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z" />
+                </svg>
+              </template>
+              <span class="min-w-0 flex-1 break-all" x-text="m.name"></span>
+              <span class="shrink-0 text-[10px] text-slate-500" x-text="m.source_label || m.source_kind"></span>
+            </button>
+          </template>
+          <p x-show="!filteredChatModels().length" class="px-3 py-3 text-xs text-slate-500">No models available</p>
+        </div>
+      </div>
+    </div>
 
     <!-- Settings panel -->
     <div x-show="settingsPanel.open" x-cloak
@@ -509,7 +748,7 @@
         <div class="mx-auto flex max-w-lg items-center gap-3">
           <img src="/assets/logo.svg" alt="mtrxAI" class="h-12 w-12 object-contain shrink-0" />
           <div>
-            <h1 class="text-base font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span><span class="text-white"> Client</span></h1>
+            <h1 class="text-base font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span></h1>
             <p class="text-xs text-slate-500" x-text="subtitle"></p>
           </div>
         </div>
@@ -740,17 +979,25 @@
           <p x-show="!clusters.list.length" class="text-slate-500 text-sm">No clusters yet.</p>
         </div>
 
-        <button @click="goToLlm()" :disabled="!clusters.list.length"
+        <button x-show="!mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
           Next: select LLM server
+        </button>
+        <button x-show="mobileSurface" @click="completeSetupWithoutLocalModel()" :disabled="!clusters.list.length || setupFinishing"
+          class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
+          <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
+        </button>
+        <button x-show="mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
+          class="w-full rounded-lg bg-slate-800 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50">
+          Add a local model
         </button>
         <p x-show="clusters.error" class="text-red-400 text-sm" x-text="clusters.error"></p>
       </section>
 
-      <!-- Step 3: LLM selection -->
+      <!-- Step 3: LLM selection (optional — skip on mobile by default) -->
       <section x-show="!setup.complete && setup.step === 3" class="space-y-6">
         <h2 class="text-xl font-semibold">Attach local LLM servers</h2>
-        <p class="text-sm text-slate-400">Scan and attach one or more servers. You can add more from the dashboard later.</p>
+        <p class="text-sm text-slate-400">Optional. Scan and attach one or more servers, or continue without a local model and use cluster or swarm models. You can add servers from the dashboard later.</p>
         <div class="flex gap-2">
           <button @click="scanLlm()" class="btn-icon btn-icon-ghost" title="Scan network again">
             <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99"/></svg>
@@ -806,9 +1053,13 @@
             </button>
           </div>
         </div>
-        <button @click="finishLlmSetup()" :disabled="!(status.attached_server_count > 0)"
+        <button @click="finishLlmSetup()" :disabled="!(status.attached_server_count > 0) || setupFinishing"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
-          Finish setup
+          <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
+        </button>
+        <button @click="completeSetupWithoutLocalModel()" :disabled="setupFinishing"
+          class="w-full rounded-lg bg-slate-800 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50">
+          Continue without a local model
         </button>
         <p x-show="llm.error" class="text-red-400 text-sm" x-text="llm.error"></p>
       </section>
@@ -823,8 +1074,8 @@
         :class="sidebarCollapsed ? 'w-14' : 'w-56'">
         <div class="flex h-14 items-center gap-2 border-b border-slate-800 px-3">
           <img src="/assets/logo.svg" alt="mtrxAI" class="h-10 w-10 shrink-0 object-contain" />
-          <span x-show="!sidebarCollapsed" x-transition class="truncate text-sm font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span><span class="text-white"> Client</span></span>
-          <button type="button" @click="sidebarCollapsed = !sidebarCollapsed"
+          <span x-show="!sidebarCollapsed" x-transition class="sidebar-brand-text truncate text-sm font-semibold"><span class="text-white">mtrx</span><span class="text-emerald-400">AI</span></span>
+          <button type="button" @click="sidebarCollapsed = !sidebarCollapsed" x-show="!mobileSurface"
             class="ml-auto rounded-md p-1 text-slate-500 hover:bg-slate-800 hover:text-slate-300"
             :title="sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'">
             <svg class="h-4 w-4 transition-transform" :class="sidebarCollapsed ? 'rotate-180' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -833,7 +1084,7 @@
           </button>
         </div>
         <nav class="flex-1 space-y-0.5 overflow-y-auto p-2">
-          <button @click="switchDashboardTab('hardware')"
+          <button @click="switchDashboardTab('hardware')" x-show="!mobileSurface"
             :class="dashboardTab === 'hardware'
               ? 'border-l-2 border-blue-500 bg-slate-800 text-slate-100'
               : 'border-l-2 border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'"
@@ -842,9 +1093,9 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
             </svg>
-            <span x-show="!sidebarCollapsed">Hardware</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Hardware</span>
           </button>
-          <button @click="switchDashboardTab('llm')"
+          <button @click="switchDashboardTab('llm')" x-show="!mobileSurface"
             :class="dashboardTab === 'llm'
               ? 'border-l-2 border-blue-500 bg-slate-800 text-slate-100'
               : 'border-l-2 border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'"
@@ -853,9 +1104,9 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3V6a3 3 0 013-3h13.5a3 3 0 013 3v5.25m-18 0A3 3 0 006 16.5h12.75A3 3 0 0021 14.25m-18 0v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75v-2.25" />
             </svg>
-            <span x-show="!sidebarCollapsed">LLM Servers</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">LLM Servers</span>
           </button>
-          <button @click="switchDashboardTab('models')"
+          <button @click="switchDashboardTab('models')" x-show="!mobileSurface"
             :class="dashboardTab === 'models'
               ? 'border-l-2 border-blue-500 bg-slate-800 text-slate-100'
               : 'border-l-2 border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'"
@@ -864,7 +1115,18 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M6.429 9.75L2.25 12l4.179 2.25m0-4.5l5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 0L21.75 12l-4.179 2.25m0 0l4.179 2.25L12 21.75 2.25 16.5l4.179-2.25m11.142 0l-4.179 2.25" />
             </svg>
-            <span x-show="!sidebarCollapsed">Models</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Models</span>
+          </button>
+          <button @click="switchDashboardTab('chat')"
+            :class="dashboardTab === 'chat'
+              ? 'border-l-2 border-blue-500 bg-slate-800 text-slate-100'
+              : 'border-l-2 border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'"
+            class="flex w-full items-center gap-3 rounded-r-md px-3 py-2 text-sm font-medium transition"
+            title="Chat">
+            <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 01.865-.501 48.172 48.172 0 003.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z" />
+            </svg>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Chat</span>
           </button>
           <button @click="switchDashboardTab('clusters')"
             :class="dashboardTab === 'clusters'
@@ -875,7 +1137,7 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 21a9.004 9.004 0 008.716-6.747M12 21a9.004 9.004 0 01-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 017.843 4.582M12 3a8.997 8.997 0 00-7.843 4.582m15.686 0A11.953 11.953 0 0112 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0121 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0112 16.5a17.92 17.92 0 01-8.716-2.247m0 0A8.966 8.966 0 013 12c0-1.264.26-2.468.732-3.562" />
             </svg>
-            <span x-show="!sidebarCollapsed">Clusters</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Clusters</span>
           </button>
           <button @click="switchDashboardTab('swarms')"
             :class="dashboardTab === 'swarms'
@@ -886,7 +1148,7 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M7.217 10.907a2.25 2.25 0 100 2.186m0-2.186c.18.324.283.696.283 1.093s-.103.77-.283 1.093m0-2.186l9.566-5.314m-9.566 7.5l9.566 5.314m0 0a2.25 2.25 0 103.935 2.186 2.25 2.25 0 00-3.935-2.186zm0-12.814a2.25 2.25 0 103.935-2.186 2.25 2.25 0 00-3.935 2.186z" />
             </svg>
-            <span x-show="!sidebarCollapsed">Swarms</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Swarms</span>
           </button>
           <button @click="switchDashboardTab('peers')"
             :class="dashboardTab === 'peers'
@@ -897,7 +1159,7 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
             </svg>
-            <span x-show="!sidebarCollapsed">Peers</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Peers</span>
           </button>
           <button @click="switchDashboardTab('activity')"
             :class="dashboardTab === 'activity'
@@ -908,7 +1170,7 @@
             <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
               <path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z" />
             </svg>
-            <span x-show="!sidebarCollapsed">Activity</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Activity</span>
           </button>
         </nav>
         <div class="border-t border-slate-800 p-2 space-y-1">
@@ -917,7 +1179,7 @@
             :title="lobbyStatusTitle()">
             <span class="block h-2 w-2 shrink-0 rounded-full"
               :class="status.lobby_connected ? 'bg-emerald-500' : 'bg-amber-500'"></span>
-            <span x-show="!sidebarCollapsed" class="text-slate-400 truncate" x-text="lobbyStatusLabel()"></span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label text-slate-400 truncate" x-text="lobbyStatusLabel()"></span>
           </button>
           <button type="button" @click="settingsPanel.open = true"
             class="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-slate-400 transition hover:bg-slate-800/50 hover:text-slate-200"
@@ -926,13 +1188,16 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c-.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
-            <span x-show="!sidebarCollapsed">Settings</span>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Settings</span>
           </button>
         </div>
       </aside>
 
       <!-- Main area -->
-      <div class="flex flex-1 flex-col transition-all duration-200" :class="sidebarCollapsed ? 'ml-14' : 'ml-56'">
+      <div class="dashboard-main-col flex min-h-0 min-w-0 flex-1 flex-col transition-all duration-200 overflow-x-hidden"
+        :class="(sidebarCollapsed || mobileSurface)
+          ? 'ml-14 w-[calc(100%-3.5rem)] max-w-[calc(100%-3.5rem)]'
+          : 'ml-56 w-[calc(100%-14rem)] max-w-[calc(100%-14rem)]'">
 
         <!-- Topbar -->
         <header class="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-4 border-b border-slate-800 bg-slate-900 px-6">
@@ -1062,10 +1327,13 @@
           </div>
         </header>
 
-        <main class="flex-1 overflow-y-auto overflow-x-hidden min-w-0 p-6 space-y-6">
+        <main class="flex-1 min-h-0 min-w-0 overflow-x-hidden"
+          :class="dashboardTab === 'chat'
+            ? 'flex flex-col overflow-hidden p-2'
+            : 'overflow-y-auto p-6 space-y-6'">
 
       <!-- Dashboard -->
-      <section class="space-y-6">
+      <section :class="dashboardTab === 'chat' ? 'flex min-h-0 flex-1 flex-col gap-2' : 'space-y-6'">
 
         <!-- Incoming model start offers (local tab alert) -->
         <div x-show="!status.auto_approve_run_model_request && (status.incoming_model_offers?.length > 0)"
@@ -1430,7 +1698,16 @@
                     </button>
                     <div class="flex items-center gap-1 shrink-0">
                       <template x-for="chip in entry.originChips" :key="entry.name + '-' + chip.kind + '-' + chip.id">
-                        <span class="rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-slate-300 max-w-[9rem] truncate" :title="chip.label" x-text="chip.short"></span>
+                        <span class="inline-flex items-center gap-1 rounded bg-slate-900/80 px-1.5 py-0.5 text-[10px] text-slate-300 max-w-[10rem]"
+                          :title="chip.label">
+                          <svg x-show="chip.location === 'local'" class="h-3 w-3 shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
+                          </svg>
+                          <svg x-show="chip.location === 'remote'" class="h-3 w-3 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z" />
+                          </svg>
+                          <span class="truncate" x-text="chip.short"></span>
+                        </span>
                       </template>
                       <button type="button" @click="setModelVisibility(entry.name, !entry.visible)"
                         :title="entry.visible ? 'Hide from proxy & advertise' : 'Show in proxy & advertise'"
@@ -1486,6 +1763,212 @@
           </div>
         </div>
 
+        <!-- Chat tab -->
+        <div x-show="dashboardTab === 'chat'" class="chat-shell" x-cloak
+          :class="{
+            'chat-compact-list': chatCompact && chat.pane === 'list',
+            'chat-compact-thread': chatCompact && chat.pane === 'thread'
+          }">
+          <!-- Thread rail / chat list -->
+          <aside class="chat-rail" x-show="!chatCompact || chat.pane === 'list'" x-cloak>
+            <div class="flex items-center justify-between gap-2 px-2 py-2 border-b border-slate-800 shrink-0">
+              <h3 class="text-sm font-medium text-slate-100">Chats</h3>
+              <button type="button" class="btn-icon btn-icon-primary" title="New chat" @click="createChatSession()"
+                :disabled="chat.saving || chat.streaming">
+                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                </svg>
+              </button>
+            </div>
+            <div class="chat-rail-scroll flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+              <template x-for="s in chat.sessions" :key="'sess-' + s.id">
+                <div class="group flex items-start gap-1 rounded-md px-2 py-2 cursor-pointer transition"
+                  :class="chat.sessionId === s.id ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200'"
+                  @click="selectChatSession(s.id)">
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-xs font-medium" x-text="s.title || 'New chat'"></div>
+                    <div class="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500">
+                      <span class="truncate max-w-[7rem]" x-text="s.model || 'No model'"></span>
+                      <span>·</span>
+                      <span class="shrink-0" x-text="formatChatTime(s.updated_at_unix)"></span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn-icon btn-icon-danger opacity-70 hover:opacity-100 shrink-0"
+                    title="Delete chat" @click.stop="deleteChatSession(s.id)"
+                    :disabled="chat.saving || chat.streaming">
+                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                    </svg>
+                  </button>
+                </div>
+              </template>
+              <p x-show="!chat.sessions.length" class="px-2 py-4 text-xs text-slate-500 text-center">No chats yet</p>
+            </div>
+          </aside>
+
+          <!-- Main conversation -->
+          <div class="chat-thread-pane" x-show="!chatCompact || chat.pane === 'thread'" x-cloak>
+            <div class="flex flex-wrap items-center gap-2 border-b border-slate-800 px-2 py-2 shrink-0">
+              <button type="button" x-show="chatCompact" class="btn-icon btn-icon-ghost shrink-0" title="Back to chats"
+                @click="backToChatList()">
+                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+                </svg>
+              </button>
+              <span x-show="chatCompact" class="min-w-0 flex-1 truncate text-sm font-medium text-slate-100"
+                x-text="chat.sessionTitle || 'New chat'"></span>
+              <!-- Desktop: model picker stays in the header -->
+              <div x-show="!chatCompact" class="relative min-w-0 flex-1" @click.outside="chat.pickerOpen = false">
+                <button type="button" @click="chat.pickerOpen = !chat.pickerOpen"
+                  class="chat-model-picker flex w-full max-w-xl items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left text-sm text-slate-100 hover:border-slate-600 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/40">
+                  <template x-if="selectedChatModel()?.location === 'local'">
+                    <svg class="h-4 w-4 shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
+                    </svg>
+                  </template>
+                  <template x-if="selectedChatModel()?.location === 'remote'">
+                    <svg class="h-4 w-4 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z" />
+                    </svg>
+                  </template>
+                  <template x-if="!selectedChatModel()">
+                    <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+                    </svg>
+                  </template>
+                  <span class="min-w-0 flex-1 truncate" x-text="selectedChatModel()?.name || 'Select a model…'"></span>
+                  <span x-show="selectedChatModel()" class="hidden sm:inline shrink-0 text-[10px] text-slate-500 truncate max-w-[8rem]"
+                    x-text="selectedChatModel()?.source_label || selectedChatModel()?.source_kind"></span>
+                  <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" />
+                  </svg>
+                </button>
+                <div x-show="chat.pickerOpen" x-transition
+                  class="absolute left-0 right-0 top-full z-30 mt-1 max-h-72 overflow-y-auto rounded-md border border-slate-700 bg-slate-900 py-1 shadow-xl max-w-xl">
+                  <input type="search" x-model="chat.modelFilter" placeholder="Filter models…"
+                    class="mx-2 mb-1 mt-1 w-[calc(100%-1rem)] rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none" />
+                  <template x-for="m in filteredChatModels()" :key="'chat-m-desk-' + m.name">
+                    <button type="button" @click="selectChatModel(m.name)"
+                      class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-slate-800"
+                      :class="chat.model === m.name ? 'bg-slate-800/80 text-slate-100' : 'text-slate-300'">
+                      <template x-if="m.location === 'local'">
+                        <svg class="h-4 w-4 shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
+                        </svg>
+                      </template>
+                      <template x-if="m.location === 'remote'">
+                        <svg class="h-4 w-4 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z" />
+                        </svg>
+                      </template>
+                      <span class="min-w-0 flex-1 break-all" x-text="m.name"></span>
+                      <span class="shrink-0 text-[10px] text-slate-500" x-text="m.source_label || m.source_kind"></span>
+                    </button>
+                  </template>
+                  <p x-show="!filteredChatModels().length" class="px-3 py-2 text-xs text-slate-500">No models available</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0 ml-auto">
+                <button type="button" x-show="!chatCompact" class="btn-icon btn-icon-ghost" title="Refresh models"
+                  @click="loadChatModels()" :disabled="chat.loadingModels">
+                  <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                    :class="chat.loadingModels ? 'animate-spin' : ''">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+                  </svg>
+                </button>
+                <button type="button" class="btn-icon btn-icon-danger" title="Clear messages"
+                  @click="clearChat()" :disabled="(!chat.messages.length && !chat.error) || chat.streaming">
+                  <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-3" x-ref="chatMessages"
+              @scroll="onChatScroll()">
+              <p x-show="!chat.messages.length && !chat.streaming" class="text-sm text-slate-500 text-center py-8">
+                Send a message to start chatting with the selected model.
+              </p>
+              <template x-for="(msg, idx) in chat.messages" :key="'msg-' + idx + '-' + (msg.role || '')">
+                <div class="flex" :class="msg.role === 'user' ? 'justify-end' : 'justify-start'">
+                  <div class="text-sm"
+                    :class="msg.role === 'user'
+                      ? 'chat-user-bubble max-w-[min(85%,42rem)] rounded-2xl bg-blue-600/85 text-white px-4 py-3'
+                      : 'w-full max-w-3xl rounded-2xl bg-slate-800/70 text-slate-100 px-4 py-3'">
+                    <div x-show="msg.role === 'assistant' && chat.streaming && idx === chat.messages.length - 1 && !(msg.content || '').trim()"
+                      class="chat-loader">
+                      <span class="chat-loader-spin" aria-hidden="true"></span>
+                      <span>Waiting for model…</span>
+                    </div>
+                    <div class="chat-md"
+                      x-show="!(msg.role === 'assistant' && chat.streaming && idx === chat.messages.length - 1 && !(msg.content || '').trim())"
+                      x-html="renderChatMarkdown(msg.content || '')"></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <p x-show="chat.error" class="px-2 pb-1 text-xs text-red-400 break-words shrink-0" x-text="chat.error"></p>
+            <div class="chat-composer border-t border-slate-800 p-2 space-y-2 shrink-0 min-w-0 max-w-full">
+              <textarea x-model="chat.input" rows="3"
+                @keydown.enter.exact.prevent="sendChatMessage()"
+                :disabled="chat.streaming || !chat.model || !chat.sessionId"
+                placeholder="Type a message… (Enter to send, Shift+Enter for newline)"
+                class="w-full min-w-0 max-w-full box-border resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/40 disabled:opacity-50"></textarea>
+              <div class="chat-composer-toolbar flex min-w-0 w-full max-w-full items-center gap-1.5">
+                <!-- Compact/mobile: model picker trigger; list opens as fixed bottom sheet -->
+                <div x-show="chatCompact" class="relative min-w-0 flex-1">
+                  <button type="button" @click="chat.pickerOpen = !chat.pickerOpen"
+                    class="chat-model-picker flex w-full min-w-0 max-w-full items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-left text-sm text-slate-100 hover:border-slate-600 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500/40">
+                    <template x-if="selectedChatModel()?.location === 'local'">
+                      <svg class="h-4 w-4 shrink-0 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25" />
+                      </svg>
+                    </template>
+                    <template x-if="selectedChatModel()?.location === 'remote'">
+                      <svg class="h-4 w-4 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z" />
+                      </svg>
+                    </template>
+                    <template x-if="!selectedChatModel()">
+                      <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+                      </svg>
+                    </template>
+                    <span class="min-w-0 flex-1 truncate" x-text="selectedChatModel()?.name || 'Select a model…'"></span>
+                    <svg class="h-4 w-4 shrink-0 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5" />
+                    </svg>
+                  </button>
+                </div>
+                <button type="button" x-show="chatCompact" class="btn-icon btn-icon-ghost shrink-0" title="Refresh models"
+                  @click="loadChatModels()" :disabled="chat.loadingModels">
+                  <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"
+                    :class="chat.loadingModels ? 'animate-spin' : ''">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
+                  </svg>
+                </button>
+                <div class="flex items-center gap-1.5 shrink-0" :class="chatCompact ? '' : 'ml-auto'">
+                  <button type="button" x-show="chat.streaming" @click="stopChatStream()"
+                    class="btn-icon btn-icon-warn" title="Stop">
+                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+                    </svg>
+                  </button>
+                  <button type="button" @click="sendChatMessage()"
+                    :disabled="chat.streaming || !chat.model || !chat.sessionId || !(chat.input || '').trim()"
+                    class="btn-icon btn-icon-primary" title="Send">
+                    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M6 12L3.269 3.126A59.768 59.768 0 0121.485 12 59.77 59.77 0 013.27 20.876L5.999 12zm0 0h7.5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Clusters tab -->
         <div x-show="dashboardTab === 'clusters'" class="space-y-6">
           <div x-show="status.network_disconnected || status.network_paused"
@@ -1515,6 +1998,8 @@
                   <span :class="r.lobby_connected ? 'text-green-400' : 'text-amber-400'"
                     x-text="r.connected ? (r.lobby_connected ? 'cluster online' : 'connecting…') : 'disconnected'"></span>
                   <div class="text-slate-500"><span x-text="r.inbound_peers"></span> in · <span x-text="r.outbound_peers"></span> out</div>
+                  <div x-show="r.connected && !r.lobby_connected && r.last_error"
+                    class="text-red-400 max-w-[14rem] break-words" x-text="r.last_error"></div>
                   <div x-show="!r.accepting_jobs" class="text-amber-400">maintenance</div>
                   <div x-show="r.thermal_paused" class="text-red-400">GPU thermal pause</div>
                   <div x-show="r.schedule_enabled && !r.schedule_inside_window" class="text-slate-400">scheduled off-hours</div>
@@ -1922,6 +2407,15 @@
                 class="rounded-md px-2.5 py-1" x-text="opt.label"></button>
             </template>
           </div>
+          <div x-show="(activity.stats?.local_tokens ?? 0) > 0 || (activity.stats?.swarm_tokens ?? 0) > 0"
+            class="flex flex-wrap gap-4 text-xs text-slate-400">
+            <span x-show="(activity.stats?.local_tokens ?? 0) > 0">
+              Local inference: <strong class="text-slate-200" x-text="activity.stats?.local_tokens ?? 0"></strong> tokens
+            </span>
+            <span x-show="(activity.stats?.swarm_tokens ?? 0) > 0">
+              Swarm inference: <strong class="text-slate-200" x-text="activity.stats?.swarm_tokens ?? 0"></strong> tokens
+            </span>
+          </div>
           <div class="grid gap-6 lg:grid-cols-2">
             <div class="rounded-lg border border-slate-800 bg-slate-900/80 p-4 space-y-3">
               <h3 class="font-medium">Credits by model</h3>
@@ -1995,15 +2489,44 @@
 
   <script>
     function mtrxaiApp() {
+      const mobileSurface = new URLSearchParams(window.location.search).get('surface') === 'mobile';
+      if (mobileSurface) {
+        document.documentElement.classList.add('mobile-surface');
+      }
+      const defaultTab = mobileSurface
+        ? 'chat'
+        : (localStorage.getItem('mtrxai_dashboard_tab') || 'hardware');
+      const chatCompactInit = mobileSurface || window.innerWidth < 768;
       return {
+        mobileSurface,
+        chatCompact: chatCompactInit,
         setup: { complete: false, step: 1, has_peer: false, has_clusters: false, has_swarms: false, p2p_mode: 'cluster', has_llm: false },
+        setupFinishing: false,
         status: {},
-        dashboardTab: localStorage.getItem('mtrxai_dashboard_tab') || 'hardware',
-        sidebarCollapsed: false,
+        dashboardTab: defaultTab,
+        sidebarCollapsed: mobileSurface ? true : false,
         searchQuery: '',
         searchDropdownOpen: false,
         modelsSearchQuery: '',
         modelsSectionFilter: 'all',
+        chat: {
+          model: '',
+          models: [],
+          messages: [],
+          input: '',
+          streaming: false,
+          error: '',
+          loadingModels: false,
+          pickerOpen: false,
+          modelFilter: '',
+          abort: null,
+          sessions: [],
+          sessionId: null,
+          sessionTitle: 'New chat',
+          saving: false,
+          stickToBottom: true,
+          pane: 'list',
+        },
         expandedModelDetails: {},
         expandedModelGroups: {},
         expandedModelRaw: {},
@@ -2584,6 +3107,18 @@
           return (this.status.hidden_models ?? []).includes(name);
         },
 
+        isHostedRemoteKind(kind) {
+          const k = String(kind || '').toLowerCase();
+          return k === 'openai' || k === 'custom' || k === 'customendpoint';
+        },
+
+        originLocation(kind, sourceKind) {
+          if (kind === 'local') {
+            return this.isHostedRemoteKind(sourceKind) ? 'remote' : 'local';
+          }
+          return 'remote';
+        },
+
         unifiedModelsList() {
           const hidden = new Set(this.status.hidden_models ?? []);
           const byName = new Map();
@@ -2606,11 +3141,14 @@
             const srv = (this.status.llm_servers ?? []).find(
               (s) => String(s.id) === String(m._source_server ?? ''),
             );
+            const sourceKind = srv?.kind || m._source_kind || 'local';
             entry.origins.push({
               kind: 'local',
               id: String(m._source_server || 'local'),
               label: srv ? this.serverDisplayLabel(srv) : (m._source_kind || 'Local'),
               short: srv?.label || m._source_kind || 'Local',
+              sourceKind,
+              location: this.originLocation('local', sourceKind),
             });
           }
 
@@ -2627,6 +3165,8 @@
                 id: c.cluster_id,
                 label: `Cluster · ${label}`,
                 short: label,
+                sourceKind: 'cluster',
+                location: 'remote',
               });
               addedRemote = true;
             }
@@ -2638,6 +3178,8 @@
                 id: s.swarm_id,
                 label: `Swarm · ${label}`,
                 short: label,
+                sourceKind: 'swarm',
+                location: 'remote',
               });
               addedRemote = true;
             }
@@ -2647,6 +3189,8 @@
                 id: 'network',
                 label: 'Network',
                 short: 'Network',
+                sourceKind: 'network',
+                location: 'remote',
               });
             }
           }
@@ -2736,6 +3280,393 @@
             this.status = { ...this.status, hidden_models: data.hidden_models ?? [] };
           } catch (e) {
             console.error(e);
+          }
+        },
+
+        async loadChatModels() {
+          this.chat.loadingModels = true;
+          try {
+            const r = await fetch('/api/client/chat/models');
+            if (!r.ok) {
+              const t = await r.text();
+              this.chat.error = t || ('Failed to load models (' + r.status + ')');
+              return;
+            }
+            const data = await r.json();
+            this.chat.models = data.models ?? [];
+            if (this.chat.model && !this.chat.models.some((m) => m.name === this.chat.model)) {
+              // keep selected model name even if temporarily missing from list
+            } else if (!this.chat.model && this.chat.models.length) {
+              this.chat.model = this.chat.models[0].name;
+            }
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          } finally {
+            this.chat.loadingModels = false;
+          }
+        },
+
+        selectedChatModel() {
+          return (this.chat.models || []).find((m) => m.name === this.chat.model) || null;
+        },
+
+        filteredChatModels() {
+          const q = (this.chat.modelFilter || '').trim().toLowerCase();
+          const list = this.chat.models || [];
+          if (!q) return list;
+          return list.filter((m) =>
+            (m.name || '').toLowerCase().includes(q)
+            || (m.source_label || '').toLowerCase().includes(q)
+            || (m.source_kind || '').toLowerCase().includes(q)
+            || (m.location || '').toLowerCase().includes(q)
+          );
+        },
+
+        async selectChatModel(name) {
+          this.chat.model = name;
+          this.chat.pickerOpen = false;
+          this.chat.modelFilter = '';
+          if (this.chat.sessionId) {
+            await this.persistChatSession();
+          }
+        },
+
+        renderChatMarkdown(text) {
+          const raw = text == null ? '' : String(text);
+          if (!raw) return '';
+          try {
+            const html = (typeof marked !== 'undefined' && marked.parse)
+              ? marked.parse(raw, { breaks: true, gfm: true })
+              : raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+            if (typeof DOMPurify !== 'undefined' && DOMPurify.sanitize) {
+              return DOMPurify.sanitize(html);
+            }
+            return html;
+          } catch (e) {
+            console.error(e);
+            return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          }
+        },
+
+        formatChatTime(unix) {
+          if (!unix) return '';
+          const d = new Date(unix * 1000);
+          const now = Date.now();
+          const diff = now - d.getTime();
+          if (diff < 60_000) return 'just now';
+          if (diff < 3_600_000) return Math.floor(diff / 60_000) + 'm';
+          if (diff < 86_400_000) return Math.floor(diff / 3_600_000) + 'h';
+          return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        },
+
+        updateChatCompact() {
+          this.chatCompact = this.mobileSurface || window.innerWidth < 768;
+        },
+
+        backToChatList() {
+          this.chat.pane = 'list';
+          this.chat.pickerOpen = false;
+        },
+
+        async loadChatSessions() {
+          try {
+            const r = await fetch('/api/client/chat/sessions');
+            if (!r.ok) {
+              const t = await r.text();
+              this.chat.error = t || ('Failed to load chats (' + r.status + ')');
+              return;
+            }
+            const data = await r.json();
+            this.chat.sessions = data.sessions ?? [];
+            if (this.chatCompact) {
+              // Compact: stay on the list; do not auto-open a conversation.
+              if (this.chat.sessionId && this.chat.sessions.some((s) => s.id === this.chat.sessionId)) {
+                return;
+              }
+              this.chat.sessionId = null;
+              this.chat.messages = [];
+              this.chat.sessionTitle = 'New chat';
+              this.chat.pane = 'list';
+              return;
+            }
+            if (this.chat.sessionId && this.chat.sessions.some((s) => s.id === this.chat.sessionId)) {
+              return;
+            }
+            if (this.chat.sessions.length) {
+              await this.selectChatSession(this.chat.sessions[0].id);
+            } else {
+              await this.createChatSession();
+            }
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          }
+        },
+
+        async createChatSession() {
+          if (this.chat.streaming) this.stopChatStream();
+          this.chat.saving = true;
+          this.chat.error = '';
+          try {
+            const r = await fetch('/api/client/chat/sessions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: this.chat.model || undefined,
+                title: 'New chat',
+              }),
+            });
+            if (!r.ok) {
+              const t = await r.text();
+              throw new Error(t || ('Create chat failed (' + r.status + ')'));
+            }
+            const session = await r.json();
+            this.chat.sessionId = session.id;
+            this.chat.sessionTitle = session.title || 'New chat';
+            this.chat.messages = session.messages ?? [];
+            if (session.model) this.chat.model = session.model;
+            else if (!this.chat.model && this.chat.models.length) this.chat.model = this.chat.models[0].name;
+            if (this.chatCompact) this.chat.pane = 'thread';
+            await this.refreshChatSessionList();
+            this.scrollChatToBottom(true);
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          } finally {
+            this.chat.saving = false;
+          }
+        },
+
+        async refreshChatSessionList() {
+          try {
+            const r = await fetch('/api/client/chat/sessions');
+            if (!r.ok) return;
+            const data = await r.json();
+            this.chat.sessions = data.sessions ?? [];
+          } catch (e) {
+            console.error(e);
+          }
+        },
+
+        async selectChatSession(id) {
+          if (!id) return;
+          if (id === this.chat.sessionId) {
+            if (this.chatCompact) this.chat.pane = 'thread';
+            return;
+          }
+          if (this.chat.streaming) this.stopChatStream();
+          this.chat.error = '';
+          try {
+            const r = await fetch('/api/client/chat/sessions/' + encodeURIComponent(id));
+            if (!r.ok) {
+              const t = await r.text();
+              throw new Error(t || ('Load chat failed (' + r.status + ')'));
+            }
+            const session = await r.json();
+            this.chat.sessionId = session.id;
+            this.chat.sessionTitle = session.title || 'New chat';
+            this.chat.messages = session.messages ?? [];
+            if (session.model) this.chat.model = session.model;
+            if (this.chatCompact) this.chat.pane = 'thread';
+            this.scrollChatToBottom(true);
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          }
+        },
+
+        async deleteChatSession(id) {
+          if (!id) return;
+          if (!confirm('Delete this chat?')) return;
+          if (this.chat.streaming && this.chat.sessionId === id) this.stopChatStream();
+          this.chat.saving = true;
+          try {
+            const r = await fetch('/api/client/chat/sessions/' + encodeURIComponent(id), {
+              method: 'DELETE',
+            });
+            if (!r.ok && r.status !== 204) {
+              const t = await r.text();
+              throw new Error(t || ('Delete failed (' + r.status + ')'));
+            }
+            const wasActive = this.chat.sessionId === id;
+            this.chat.sessions = (this.chat.sessions || []).filter((s) => s.id !== id);
+            if (wasActive) {
+              this.chat.sessionId = null;
+              this.chat.messages = [];
+              this.chat.sessionTitle = 'New chat';
+              if (this.chatCompact) {
+                this.chat.pane = 'list';
+              } else if (this.chat.sessions.length) {
+                await this.selectChatSession(this.chat.sessions[0].id);
+              } else {
+                await this.createChatSession();
+              }
+            }
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          } finally {
+            this.chat.saving = false;
+          }
+        },
+
+        async persistChatSession() {
+          if (!this.chat.sessionId) return;
+          this.chat.saving = true;
+          try {
+            const r = await fetch('/api/client/chat/sessions/' + encodeURIComponent(this.chat.sessionId), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                title: this.chat.sessionTitle || 'New chat',
+                model: this.chat.model || '',
+                messages: (this.chat.messages || []).map((m) => ({
+                  role: m.role,
+                  content: m.content || '',
+                })),
+              }),
+            });
+            if (!r.ok) {
+              const t = await r.text();
+              throw new Error(t || ('Save chat failed (' + r.status + ')'));
+            }
+            const session = await r.json();
+            this.chat.sessionTitle = session.title || this.chat.sessionTitle;
+            await this.refreshChatSessionList();
+          } catch (e) {
+            console.error(e);
+            this.chat.error = String(e?.message || e);
+          } finally {
+            this.chat.saving = false;
+          }
+        },
+
+        async clearChat() {
+          if (this.chat.streaming) this.stopChatStream();
+          this.chat.messages = [];
+          this.chat.error = '';
+          this.chat.sessionTitle = 'New chat';
+          await this.persistChatSession();
+        },
+
+        stopChatStream() {
+          try { this.chat.abort?.abort(); } catch (_) {}
+          this.chat.abort = null;
+          this.chat.streaming = false;
+        },
+
+        isChatNearBottom(threshold = 80) {
+          const el = this.$refs.chatMessages;
+          if (!el) return true;
+          return (el.scrollHeight - el.scrollTop - el.clientHeight) <= threshold;
+        },
+
+        onChatScroll() {
+          this.chat.stickToBottom = this.isChatNearBottom();
+        },
+
+        scrollChatToBottom(force = false) {
+          this.$nextTick(() => {
+            const el = this.$refs.chatMessages;
+            if (!el) return;
+            if (!force && !this.chat.stickToBottom) return;
+            el.scrollTop = el.scrollHeight;
+            this.chat.stickToBottom = true;
+          });
+        },
+
+        async sendChatMessage() {
+          const text = (this.chat.input || '').trim();
+          if (!text || !this.chat.model || !this.chat.sessionId || this.chat.streaming) return;
+
+          this.chat.error = '';
+          this.chat.messages.push({ role: 'user', content: text });
+          this.chat.input = '';
+          const history = this.chat.messages.map((m) => ({ role: m.role, content: m.content }));
+          this.chat.messages.push({ role: 'assistant', content: '' });
+          this.chat.stickToBottom = true;
+          this.scrollChatToBottom(true);
+
+          const abort = new AbortController();
+          this.chat.abort = abort;
+          this.chat.streaming = true;
+
+          try {
+            const r = await fetch('/api/client/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: abort.signal,
+              body: JSON.stringify({
+                model: this.chat.model,
+                messages: history,
+                stream: true,
+              }),
+            });
+            if (!r.ok) {
+              const t = await r.text();
+              throw new Error(t || ('Chat failed (' + r.status + ')'));
+            }
+
+            const reader = r.body?.getReader();
+            if (!reader) {
+              const data = await r.json();
+              const content = data?.message?.content ?? data?.response ?? '';
+              this.chat.messages[this.chat.messages.length - 1].content = content;
+              this.scrollChatToBottom();
+              return;
+            }
+
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split('\n');
+              buffer = lines.pop() ?? '';
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed) continue;
+                let chunk;
+                try { chunk = JSON.parse(trimmed); } catch (_) { continue; }
+                const delta = chunk?.message?.content;
+                if (typeof delta === 'string' && delta.length) {
+                  const last = this.chat.messages[this.chat.messages.length - 1];
+                  last.content = (last.content || '') + delta;
+                  this.scrollChatToBottom();
+                }
+                if (chunk?.error) {
+                  throw new Error(typeof chunk.error === 'string' ? chunk.error : JSON.stringify(chunk.error));
+                }
+              }
+            }
+            if (buffer.trim()) {
+              try {
+                const chunk = JSON.parse(buffer.trim());
+                const delta = chunk?.message?.content;
+                if (typeof delta === 'string' && delta.length) {
+                  const last = this.chat.messages[this.chat.messages.length - 1];
+                  last.content = (last.content || '') + delta;
+                }
+              } catch (_) {}
+            }
+          } catch (e) {
+            if (e?.name === 'AbortError') {
+              // user stopped — keep partial reply
+            } else {
+              console.error(e);
+              this.chat.error = String(e?.message || e);
+              const last = this.chat.messages[this.chat.messages.length - 1];
+              if (last?.role === 'assistant' && !last.content) {
+                this.chat.messages.pop();
+              }
+            }
+          } finally {
+            this.chat.streaming = false;
+            this.chat.abort = null;
+            this.scrollChatToBottom();
+            await this.persistChatSession();
           }
         },
 
@@ -2985,6 +3916,7 @@
             this.pollTimer = null;
           }
           if (!this.setup.complete) return;
+          if (document.hidden) return;
           const ms = ['clusters', 'swarms', 'peers'].includes(this.dashboardTab) ? 3000 : 10000;
           this.pollTimer = setInterval(() => this.refreshStatus(), ms);
         },
@@ -3094,6 +4026,8 @@
           const map = {
             settled: 'bg-emerald-500/20 text-emerald-300',
             pending: 'bg-amber-500/20 text-amber-300',
+            local: 'bg-blue-500/20 text-blue-300',
+            swarm: 'bg-violet-500/20 text-violet-300',
             mismatched: 'bg-red-500/20 text-red-300',
             rejected: 'bg-red-500/20 text-red-300',
           };
@@ -3387,7 +4321,18 @@
         },
 
         async init() {
+          if (this.mobileSurface) {
+            document.title = 'mtrxAI';
+            const hidden = new Set(['hardware', 'llm', 'models']);
+            if (hidden.has(this.dashboardTab)) {
+              this.dashboardTab = 'chat';
+            }
+            this.sidebarCollapsed = true;
+          }
+          this.updateChatCompact();
+
           this._gpuChartResizeHandler = () => {
+            this.updateChatCompact();
             this.resizeGpuChart();
             this._txModelChart?.resize();
             this._txPeerChart?.resize();
@@ -3424,18 +4369,29 @@
             this.expandServersMatchingSearch(value);
           });
 
+          this._visibilityHandler = () => {
+            if (document.hidden) {
+              if (this.pollTimer) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+              }
+            } else if (this.setup.complete) {
+              this.refreshStatus();
+              this.updateStatusPollInterval();
+            }
+          };
+          document.addEventListener('visibilitychange', this._visibilityHandler);
+
           await this.loadLobbyConfig();
           await this.loadPublicClusters();
           await this.refreshSetup();
           await this.refreshClusters();
           await this.refreshStatus();
           if (this.setup.complete) {
-            await this.loadBlockedPeers();
-            await this.scanLlm();
-            this.updateStatusPollInterval();
-            this.subtitle = 'Dashboard';
-            this.scheduleGpuChartRender();
-            this.$nextTick(() => this.bindGpuChartResizeObserver());
+            await this.enterDashboardAfterSetup();
+          } else if (this.setup.step === 3 && this.mobileSurface) {
+            // Mobile consumer peers skip local model attachment by default.
+            await this.completeSetupWithoutLocalModel();
           } else if (this.setup.step === 3) {
             this.subtitle = 'Select LLM server';
             await this.scanLlm();
@@ -3443,6 +4399,24 @@
             this.subtitle = 'Set up clusters';
           } else {
             this.subtitle = 'First-time setup';
+          }
+        },
+
+        async enterDashboardAfterSetup() {
+          await this.loadBlockedPeers();
+          if (!this.mobileSurface) {
+            await this.scanLlm();
+          }
+          this.updateStatusPollInterval();
+          this.subtitle = this.mobileSurface ? 'Chat' : 'Dashboard';
+          if (!this.mobileSurface) {
+            this.scheduleGpuChartRender();
+            this.$nextTick(() => this.bindGpuChartResizeObserver());
+          }
+          if (this.mobileSurface) {
+            this.dashboardTab = 'chat';
+            await this.loadChatModels();
+            await this.loadChatSessions();
           }
         },
 
@@ -3597,6 +4571,9 @@
         },
 
         async switchDashboardTab(tab) {
+          if (this.mobileSurface && ['hardware', 'llm', 'models'].includes(tab)) {
+            tab = 'chat';
+          }
           if (this.dashboardTab === 'activity' && tab !== 'activity') {
             this.stopActivityPolling();
           }
@@ -3606,7 +4583,11 @@
           }
           this.stopActivityPolling();
           this.dashboardTab = tab;
-          try { localStorage.setItem('mtrxai_dashboard_tab', tab); } catch (_) {}
+          try {
+            if (!this.mobileSurface) {
+              localStorage.setItem('mtrxai_dashboard_tab', tab);
+            }
+          } catch (_) {}
           if (tab === 'hardware') {
             await this.refreshStatus();
             this.scheduleGpuChartRender();
@@ -3625,6 +4606,13 @@
           if (tab === 'models') {
             await this.refreshStatus();
             this.expandModelGroupsMatchingSearch();
+            this.updateStatusPollInterval();
+            return;
+          }
+          if (tab === 'chat') {
+            await this.refreshStatus();
+            await this.loadChatModels();
+            await this.loadChatSessions();
             this.updateStatusPollInterval();
             return;
           }
@@ -4028,6 +5016,29 @@
           await this.scanLlm();
         },
 
+        async completeSetupWithoutLocalModel() {
+          if (this.setupFinishing) return;
+          this.setupFinishing = true;
+          this.llm.error = '';
+          this.clusters.error = '';
+          try {
+            const r = await fetch('/api/client/setup/complete', { method: 'POST' });
+            const text = await r.text();
+            if (!r.ok) {
+              throw new Error(this.apiErrorText(text, r.statusText));
+            }
+            this.setup = JSON.parse(text);
+            await this.refreshStatus();
+            await this.enterDashboardAfterSetup();
+          } catch (e) {
+            const msg = e.message || 'Could not finish setup';
+            this.llm.error = msg;
+            this.clusters.error = msg;
+          } finally {
+            this.setupFinishing = false;
+          }
+        },
+
         async createCluster() {
           this.clusters.loading = true;
           this.clusters.error = '';
@@ -4428,9 +5439,23 @@
             this.llm.error = 'Attach at least one server';
             return;
           }
-          this.setup.complete = true;
-          this.subtitle = 'Dashboard';
-          this.pollTimer = setInterval(() => this.refreshStatus(), 10000);
+          if (this.setupFinishing) return;
+          this.setupFinishing = true;
+          this.llm.error = '';
+          try {
+            const r = await fetch('/api/client/setup/complete', { method: 'POST' });
+            const text = await r.text();
+            if (!r.ok) {
+              throw new Error(this.apiErrorText(text, r.statusText));
+            }
+            this.setup = JSON.parse(text);
+            await this.refreshStatus();
+            await this.enterDashboardAfterSetup();
+          } catch (e) {
+            this.llm.error = e.message || 'Could not finish setup';
+          } finally {
+            this.setupFinishing = false;
+          }
         },
 
         async selectLlm(srv) {

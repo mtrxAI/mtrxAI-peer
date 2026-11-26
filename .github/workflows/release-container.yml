@@ -11,6 +11,10 @@ on:
         description: Push attested images to Docker Hub (mtrxai/mtrx-peer)
         type: boolean
         default: true
+      common_ref:
+        description: mtrxAI-common git ref (branch, tag, or SHA). Example version/0.4.0. Empty uses the repo variable MTRXAI_COMMON_REF, then this workflow branch.
+        required: false
+        type: string
   push:
     tags:
       - "v*"
@@ -32,6 +36,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       client_image: ${{ steps.meta.outputs.client_image }}
+      common_ref: ${{ steps.meta.outputs.common_ref }}
     steps:
       - name: Checkout peer
         uses: actions/checkout@v4
@@ -42,6 +47,8 @@ jobs:
         id: meta
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMON_REF: ${{ inputs.common_ref }}
+          VAR_COMMON_REF: ${{ vars.MTRXAI_COMMON_REF }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -53,12 +60,23 @@ jobs:
           fi
           python3 scripts/sync_release_version.py sync "${VER}"
           eval "$(python3 scripts/sync_release_version.py print-env | sed 's/^/export /')"
+          if [[ -n "${INPUT_COMMON_REF}" ]]; then
+            COMMON_REF="${INPUT_COMMON_REF}"
+          elif [[ -n "${VAR_COMMON_REF}" ]]; then
+            COMMON_REF="${VAR_COMMON_REF}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            COMMON_REF="version/${VER}"
+          else
+            COMMON_REF="${GITHUB_REF_NAME}"
+          fi
           {
             echo "version=${MTRXAI_VERSION}"
             echo "client_image=${MTRXAI_DOCKER_CLIENT_IMAGE}"
+            echo "common_ref=${COMMON_REF}"
           } >> "${GITHUB_OUTPUT}"
           echo "Release version: ${MTRXAI_VERSION}"
           echo "Image: ${MTRXAI_DOCKER_CLIENT_IMAGE}"
+          echo "mtrxAI-common ref: ${COMMON_REF}"
 
   docker:
     name: Docker linux/${{ matrix.arch }}
@@ -93,7 +111,7 @@ jobs:
         with:
           repository: ${{ format('{0}/mtrxAI-common', github.repository_owner) }}
           path: mtrxAI-common
-          ref: ${{ vars.MTRXAI_COMMON_REF || 'main' }}
+          ref: ${{ needs.resolve-version.outputs.common_ref }}
           token: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
 
       - name: Sync package version
@@ -216,6 +234,7 @@ jobs:
       - name: Dispatch infra attestation publish
         env:
           GH_TOKEN: ${{ secrets.MTRXAI_INFRA_DISPATCH_TOKEN }}
+          VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
           if [[ -z "${GH_TOKEN}" ]]; then
@@ -225,15 +244,19 @@ jobs:
           if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            TAG="v${{ needs.resolve-version.outputs.version }}"
+            TAG="v${VERSION}"
           fi
-          gh api "repos/${{ github.repository_owner }}/mtrxAI-infra/dispatches" \
-            -f event_type=client-release \
-            -f "client_payload[tag]=${TAG}" \
-            -f "client_payload[run_id]=${GITHUB_RUN_ID}" \
-            -f "client_payload[app_repo]=${{ github.repository }}" \
-            -f "client_payload[scope]=docker"
-          echo "Dispatched attestation publish to mtrxAI-infra: tag=${TAG} run_id=${GITHUB_RUN_ID} scope=docker"
+          # See release.yml: repository_dispatch only runs infra main, which
+          # omits the Android APK artifact. Target the matching version branch.
+          INFRA_REF="version/${VERSION}"
+          gh api --method POST \
+            "repos/${{ github.repository_owner }}/mtrxAI-infra/actions/workflows/publish-allowlist.yml/dispatches" \
+            -f "ref=${INFRA_REF}" \
+            -f "inputs[app_release_tag]=${TAG}" \
+            -f "inputs[app_workflow_run_id]=${GITHUB_RUN_ID}" \
+            -f "inputs[app_repo]=${{ github.repository }}" \
+            -f "inputs[scope]=docker"
+          echo "Dispatched attestation publish to mtrxAI-infra ref=${INFRA_REF}: tag=${TAG} run_id=${GITHUB_RUN_ID} scope=docker"
 
   release-summary:
     name: Release summary
