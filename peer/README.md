@@ -1,5 +1,9 @@
 # mtrxAI CLI Client
 
+User setup (start the client, attach an LLM, join a cluster, point other tools at the proxy) is the [repository README](../README.md). Build layout and coding standards are in [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md).
+
+The binary crate is `peer` (`cargo run -p peer`). This page is the runtime reference for that process.
+
 Runs two concurrent services:
 
 1. **LLM HTTP proxy** — Ollama-compatible API on `proxy_port` (default `11345`)
@@ -8,11 +12,11 @@ Runs two concurrent services:
 ## Running
 
 ```bash
-# From repo root
-cargo run -p client
+# From the mtrxAI-peer repo root
+cargo run -p peer
 
 # With arguments: [proxy_port] [lobby_host] [ollama_host]
-cargo run -p client -- 11346 127.0.0.1:8080 127.0.0.1:11434
+cargo run -p peer -- 11346 127.0.0.1:8080 http://127.0.0.1:11434
 ```
 
 Requires the lobby server (with PostgreSQL) to be running for peer registration and remote routing.
@@ -97,10 +101,13 @@ When a request arrives for a model not in `local_models`:
 
 ## Docker
 
+Build from the org root (the directory that contains `mtrxAI-peer/` and `mtrxAI-common/`):
+
 ```bash
-docker build -f client/Dockerfile -t mtrxai/mtrx-peer:latest .
-docker compose up -d peerai-peer1
+docker build -f mtrxAI-peer/Dockerfile -t mtrxai/mtrx-peer:latest .
 ```
+
+Day-to-day Compose is documented in [mtrxAI-infra/deploy/production/peer/README.md](../../mtrxAI-infra/deploy/production/peer/README.md).
 
 Docker peers use `MTRXAI_CLUSTER_NAME` (or `MTRXAI_ROOM_GROUP`), `MTRXAI_CONFIG_PATH`, and optional `MTRXAI_PROXY_PORT` / `MTRXAI_LOBBY_HOST` / `MTRXAI_OLLAMA_HOST`.
 
@@ -108,5 +115,6 @@ When the lobby requires service registration (`register` / `invitation` mode), t
 
 ## Related documentation
 
-- [Root README](../README.md)
-- [Server README](../server/README.md)
+- [Repository README](../README.md) — start the client, attach an LLM, join clusters, connect tools
+- [Development](../docs/DEVELOPMENT.md) — build, layout, coding standards
+- [Server README](../../mtrxAI-server/server/README.md) — lobby API and database
