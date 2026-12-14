@@ -26,6 +26,7 @@ pub mod network_actions;
 pub mod network_catalog;
 pub mod network_scheduler;
 pub mod ollama_client;
+pub mod ollama_openai;
 pub mod p2p_manager;
 pub mod p2p_protocol;
 pub mod p2p_proxy;
