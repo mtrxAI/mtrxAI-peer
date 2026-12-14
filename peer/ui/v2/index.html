@@ -980,17 +980,13 @@
           <p x-show="!clusters.list.length" class="text-slate-500 text-sm">No clusters yet.</p>
         </div>
 
-        <button x-show="!mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
-          class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
-          Next: select LLM server
-        </button>
-        <button x-show="mobileSurface" @click="completeSetupWithoutLocalModel()" :disabled="!clusters.list.length || setupFinishing"
+        <button @click="completeSetupWithoutLocalModel()" :disabled="!clusters.list.length || setupFinishing"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
           <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
         </button>
-        <button x-show="mobileSurface" @click="goToLlm()" :disabled="!clusters.list.length"
+        <button @click="goToLlm()" :disabled="!clusters.list.length"
           class="w-full rounded-lg bg-slate-800 px-4 py-3 text-sm font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50">
-          Add a local model
+          <span x-text="mobileSurface ? 'Add a local model' : 'Select LLM server (optional)'"></span>
         </button>
         <p x-show="clusters.error" class="text-red-400 text-sm" x-text="clusters.error"></p>
       </section>
@@ -1055,7 +1051,7 @@
             </button>
           </div>
         </div>
-        <button @click="finishLlmSetup()" :disabled="!(status.attached_server_count > 0) || setupFinishing"
+        <button @click="finishLlmSetup()" :disabled="setupFinishing"
           class="w-full rounded-lg bg-blue-500 px-4 py-3 font-medium hover:bg-blue-600 disabled:opacity-50">
           <span x-text="setupFinishing ? 'Finishing…' : 'Finish setup'"></span>
         </button>
@@ -5437,10 +5433,6 @@
         },
 
         async finishLlmSetup() {
-          if (!(this.status.attached_server_count > 0)) {
-            this.llm.error = 'Attach at least one server';
-            return;
-          }
           if (this.setupFinishing) return;
           this.setupFinishing = true;
           this.llm.error = '';
