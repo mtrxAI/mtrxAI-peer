@@ -3,7 +3,8 @@
 //! Remote clients speak Ollama `/api/chat`; inference cells (llama.cpp) only expose
 //! `/v1/chat/completions`. The provider translates plaintext responses in
 //! `forward_chat_stream`; for sealed requests only the consumer can see the response, so it
-//! runs the same translator after opening the envelope.
+//! translates after opening the envelope. Mirrors the provider's translation; merge the two
+//! once the shared `ollama_openai` module lands.
 
 use crate::token_usage::{extract_openai_stream_text, parse_usage_from_value, TokenUsage};
 use serde_json::{json, Value};
