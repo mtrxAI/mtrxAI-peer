@@ -169,6 +169,11 @@ async fn provider_relays_only_ciphertext_and_consumer_reads_answer() {
         .await
         .expect("provider advertises the cell key");
     assert_eq!(advert.e2ee.public_key, keys.public_key_b64());
+    // Cluster path: the provider sends it as JSON in RespondConnectOffer and the lobby relays it
+    // unchanged in ConnectUpdate.provider_cell_e2ee.
+    let via_lobby: sealed_cell::SealedCellAdvert =
+        serde_json::from_value(serde_json::to_value(&advert).unwrap()).unwrap();
+    assert_eq!(via_lobby, advert);
 
     // Consumer seals an Ollama /api/chat request to that key.
     let client_body = json!({

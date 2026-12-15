@@ -13,8 +13,12 @@ consumer peer ──(swarm proxy, optional room E2EE)──▶ provider peer ─
 
 1. **Advertise.** The provider reads `/mtrxai/v1/info` from its first attached inference cell
    (llama.cpp engine) and publishes `cell_e2ee` (public key, key id, optional attestation
-   evidence) in its swarm catalog.
-2. **Seal.** When the consumer routes a request to that provider, it checks the key and
+   evidence):
+   - **swarms**: in its catalog (`CatalogSync` / `CatalogUpdate`);
+   - **clusters**: in `RespondConnectOffer.cell_e2ee` when it accepts a connection; the lobby
+     relays it unchanged in the approved `ConnectUpdate.provider_cell_e2ee`.
+2. **Seal.** When the consumer routes a request to that provider (swarm `send_outbound_proxy`,
+   cluster `connect_and_proxy`), it checks the key and
    evidence, enforces the pin (below) and encrypts the request with
    [`mtrxai-sealed-v1`](../../mtrxAI-common/mtrxai-sealed) (X25519 + HKDF-SHA256 +
    ChaCha20-Poly1305). Ollama `/api/chat` is mapped to `/v1/chat/completions` inside the
@@ -55,6 +59,7 @@ the lobby (phase 2).
 - A TPM quote proves which machine and boot state hold the cell, not that the host's root user
   cannot read process memory. Only a confidential VM (TDX / SEV-SNP) isolates memory from the
   host; icell's guard (no ptrace, no exec, key wiped on intrusion) raises the bar otherwise.
-- Swarm routing is covered. Cluster (WebRTC) routing needs the lobby catalog to carry the cell
-  key and is not sealed yet.
+- Both swarm and cluster (WebRTC) routing are covered. In clusters the cell key reaches the
+  consumer through the lobby, which only relays it (same trust as the swarm catalog: the claim
+  comes from the provider; evidence and pins are what make it trustworthy).
 - The provider still sees the model name, timing, sizes (padded) and token counts.
