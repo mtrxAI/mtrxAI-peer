@@ -563,25 +563,9 @@ async fn finish_register(
         app.credit_balance = reg.credit_balance;
     }
 
-    let setup_complete = {
-        let mut cfg = state.client_config.write().await;
-        cfg.setup_complete = cfg.peer_id.is_some()
-            && cfg.service_id.is_some()
-            && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        cfg.setup_complete
-    };
-
-    if setup_complete {
-        state
-            .setup_complete
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = state
-            .runtime_event_tx
-            .send(RuntimeEvent::SetupComplete)
-            .await;
-    }
+    // Keep setup_complete as-is after register. First-time peers stay in the
+    // wizard (cluster step). Peers that already finished without a local LLM
+    // must not have setup revoked just because none is attached.
 
     Ok(Json(RegisterResponse {
         peer_id: reg.peer_id.to_string(),
@@ -1170,15 +1154,23 @@ async fn post_llm_select(
             .attach(&mut cfg, &server_id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-        cfg.setup_complete = cfg.peer_id.is_some()
+        // Only promote setup_complete when attaching during the wizard; never revoke it.
+        if !cfg.setup_complete
+            && cfg.peer_id.is_some()
             && cfg.service_id.is_some()
             && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
+            && has_attached_llm_servers(&cfg)
+        {
+            cfg.setup_complete = true;
+        }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         sync_registry_after_config_change(&state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
+        state
+            .setup_complete
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = state
             .runtime_event_tx
             .send(RuntimeEvent::SetupComplete)
@@ -1398,15 +1390,23 @@ async fn post_llm_server_attach(
             .attach(&mut cfg, &id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-        cfg.setup_complete = cfg.peer_id.is_some()
+        // Only promote setup_complete when attaching during the wizard; never revoke it.
+        if !cfg.setup_complete
+            && cfg.peer_id.is_some()
             && cfg.service_id.is_some()
             && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
+            && has_attached_llm_servers(&cfg)
+        {
+            cfg.setup_complete = true;
+        }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         sync_registry_after_config_change(&state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
+        state
+            .setup_complete
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = state
             .runtime_event_tx
             .send(RuntimeEvent::SetupComplete)

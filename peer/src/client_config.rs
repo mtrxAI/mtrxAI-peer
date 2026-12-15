@@ -1067,17 +1067,13 @@ async fn complete_docker_bootstrap_after_registration(
     }
     config.setup_complete = config.peer_id.is_some()
         && config.service_id.is_some()
-        && !config.clusters.is_empty()
-        && has_attached_llm_servers(config);
+        && !config.clusters.is_empty();
     save_client_config(config)?;
 
     println!(
         "Docker bootstrap: peer {} joined public cluster {} ({})",
         reg.peer_id, cluster_name, join.cluster_id
     );
-    if !config.setup_complete {
-        println!("⏳ Attach an LLM server in the web UI to finish setup");
-    }
     Ok(())
 }
 
