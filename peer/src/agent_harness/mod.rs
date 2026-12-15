@@ -1,0 +1,767 @@
+//! Coding-agent harness: chat sessions whose tools (read/write/edit files, grep, shell) run in a
+//! dedicated Docker sandbox with user-selected bind mounts. Models are reached through this peer's
+//! own OpenAI-compatible endpoint, so local backends and remote mesh peers both work.
+//!
+//! Sessions can be driven from the local UI or, over the swarm P2P transport, from a paired
+//! device (e.g. the Android app) — see [`remote`]. Voice input/output lives in [`speech`].
+
+pub mod api;
+pub mod config;
+pub mod context;
+pub mod link;
+pub mod mcp;
+pub mod mounts;
+pub mod remote;
+pub mod sandbox;
+pub mod schedule;
+pub mod session;
+pub mod speech;
+pub mod tools;
+
+use crate::llm_proxy::ProxyState;
+use config::{now_secs, AgentHarnessConfig, ApprovalMode};
+use mounts::{validate_container_path, validate_mounts, MountPolicy, MountRequest};
+use once_cell::sync::OnceCell;
+use sandbox::{container_name_for, SandboxSpec};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use session::{EventKind, Session, SessionData, SessionMeta, SessionStatus};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, RwLock};
+
+static HARNESS: OnceCell<Arc<AgentHarness>> = OnceCell::new();
+
+/// Process-wide harness bound to the running peer's proxy state.
+pub fn harness(state: &ProxyState) -> Arc<AgentHarness> {
+    HARNESS
+        .get_or_init(|| Arc::new(AgentHarness::new(state.clone())))
+        .clone()
+}
+
+pub struct AgentHarness {
+    pub state: ProxyState,
+    pub config: RwLock<AgentHarnessConfig>,
+    sessions: RwLock<HashMap<String, Arc<Session>>>,
+    pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
+    pub http: reqwest::Client,
+    pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct CreateSessionRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub mounts: Vec<MountRequest>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
+    /// Optional first prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// MCP server names to enable (default: all enabled servers).
+    #[serde(default)]
+    pub mcp_servers: Option<Vec<String>>,
+    #[serde(skip)]
+    pub schedule_id: Option<String>,
+}
+
+const LLM_TIMEOUT: Duration = Duration::from_secs(900);
+const MAX_TRANSCRIPT_CHARS: usize = 160_000;
+
+impl AgentHarness {
+    pub fn new(state: ProxyState) -> Self {
+        let cfg = config::load();
+        let dir = config::sessions_dir();
+        let mut sessions = HashMap::new();
+        for d in session::load_all(&dir) {
+            let id = d.meta.id.clone();
+            sessions.insert(id, Arc::new(Session::new(d, &dir)));
+        }
+        Self {
+            state,
+            config: RwLock::new(cfg),
+            sessions: RwLock::new(sessions),
+            schedules: RwLock::new(schedule::load()),
+            http: reqwest::Client::builder()
+                .timeout(LLM_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
+            nonces: tokio::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub async fn save_config(&self, cfg: AgentHarnessConfig) -> Result<(), String> {
+        config::save(&cfg).map_err(|e| e.to_string())?;
+        *self.config.write().await = cfg;
+        Ok(())
+    }
+
+    /// Base URL of this peer's own HTTP server (UI API + OpenAI-compatible proxy).
+    pub fn local_base_url(&self) -> String {
+        let bind = self.state.proxy_bind.trim();
+        let host = match bind {
+            "" | "0.0.0.0" | "::" | "[::]" => "127.0.0.1".to_string(),
+            h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
+            h => h.to_string(),
+        };
+        format!("http://{host}:{}", self.state.proxy_port)
+    }
+
+    pub async fn local_proxy_token(&self) -> Option<String> {
+        crate::security::local_auth::local_proxy_token()
+            .or(self.state.client_config.read().await.proxy_token.clone())
+    }
+
+    pub async fn sandbox_spec(&self, meta: &SessionMeta) -> SandboxSpec {
+        let cfg = self.config.read().await;
+        let mut mounts = meta.mounts.clone();
+        let skills = cfg.effective_skills_dir();
+        if skills.is_dir() && !mounts.iter().any(|m| m.container == context::SKILLS_MOUNT) {
+            if let Ok(canon) = std::fs::canonicalize(&skills) {
+                mounts.push(mounts::MountSpec {
+                    host: canon.to_string_lossy().to_string(),
+                    container: context::SKILLS_MOUNT.to_string(),
+                    mode: mounts::MountMode::Ro,
+                });
+            }
+        }
+        SandboxSpec {
+            docker_bin: cfg.docker_bin.clone(),
+            runtime: cfg.docker_runtime.clone(),
+            container_name: meta.container.clone(),
+            session_id: meta.id.clone(),
+            image: meta.image.clone(),
+            network: meta.network.clone(),
+            mounts,
+            workdir: meta.workdir.clone(),
+            memory: cfg.memory_limit.clone(),
+            cpus: cfg.cpu_limit.clone(),
+            pids_limit: cfg.pids_limit,
+            run_as_host_user: cfg.run_as_host_user,
+        }
+    }
+
+    pub async fn list_sessions(&self) -> Vec<SessionMeta> {
+        let sessions: Vec<Arc<Session>> = self.sessions.read().await.values().cloned().collect();
+        let mut out = Vec::with_capacity(sessions.len());
+        for s in sessions {
+            out.push(s.meta().await);
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    }
+
+    pub async fn get(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions.read().await.get(id).cloned()
+    }
+
+    pub async fn create_session(
+        self: &Arc<Self>,
+        req: CreateSessionRequest,
+        remote_device: Option<String>,
+    ) -> Result<SessionMeta, String> {
+        let cfg = self.config.read().await.clone();
+        if !cfg.enabled {
+            return Err("the agent harness is disabled on this peer".into());
+        }
+        let model = req
+            .model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .or(cfg.default_model.clone())
+            .ok_or("model is required")?;
+        let mounts = validate_mounts(
+            &req.mounts,
+            &MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+            },
+        )?;
+        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
+            Some(w) => validate_container_path(w)?,
+            None => mounts
+                .first()
+                .map(|m| m.container.clone())
+                .unwrap_or_else(|| "/workspace".to_string()),
+        };
+        let network = req
+            .network
+            .clone()
+            .unwrap_or_else(|| cfg.default_network.clone());
+        if !matches!(network.as_str(), "bridge" | "none") {
+            return Err("network must be 'bridge' or 'none'".into());
+        }
+        let image = req
+            .image
+            .clone()
+            .filter(|i| !i.trim().is_empty())
+            .unwrap_or_else(|| cfg.default_image.clone());
+        if image.starts_with('-') || image.chars().any(char::is_whitespace) {
+            return Err("invalid image name".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let title = req
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| req.prompt.as_ref().map(|p| p.chars().take(60).collect()))
+            .unwrap_or_else(|| "New agent session".to_string());
+        let now = now_secs();
+        let meta = SessionMeta {
+            container: container_name_for(&id),
+            id: id.clone(),
+            title,
+            model,
+            image,
+            network,
+            mounts,
+            workdir,
+            approval_mode: req.approval_mode.clone().unwrap_or(cfg.default_approval.clone()),
+            created_at: now,
+            updated_at: now,
+            status: SessionStatus::Idle,
+            last_error: None,
+            origin_device: remote_device,
+            tool_calls: 0,
+            mcp_servers: req.mcp_servers.clone(),
+            schedule_id: req.schedule_id.clone(),
+            todos: Vec::new(),
+        };
+        let session = Arc::new(Session::new(
+            SessionData::new(meta.clone()),
+            &config::sessions_dir(),
+        ));
+        session.persist().await;
+        self.sessions.write().await.insert(id.clone(), session);
+        if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
+            self.send_message(&id, prompt, false).await?;
+        }
+        Ok(self.get(&id).await.ok_or("session vanished")?.meta().await)
+    }
+
+    pub async fn send_message(self: &Arc<Self>, id: &str, text: String, via_voice: bool) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if text.trim().is_empty() {
+            return Err("message is empty".into());
+        }
+        {
+            let mut d = session.data.lock().await;
+            d.messages.push(json!({"role": "user", "content": text}));
+        }
+        session.emit(EventKind::UserMessage { text, via_voice }).await;
+        let mut task = session.task.lock().await;
+        let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
+        if !running {
+            let me = self.clone();
+            let s = session.clone();
+            *task = Some(tokio::spawn(async move { me.run_loop(s).await }));
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_approval(&self, id: &str, call_id: &str, approved: bool, always: bool) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if always && approved {
+            session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
+        }
+        let tx = session.approvals.lock().await.remove(call_id);
+        match tx {
+            Some(tx) => {
+                let _ = tx.send(approved);
+                Ok(())
+            }
+            None => Err("no pending approval with that id".into()),
+        }
+    }
+
+    pub async fn cancel(&self, id: &str) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if let Some(h) = session.task.lock().await.take() {
+            h.abort();
+        }
+        for (call_id, tx) in session.approvals.lock().await.drain() {
+            let _ = tx.send(false);
+            session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
+        }
+        session::repair_tool_messages(&mut session.data.lock().await.messages);
+        // Drop MCP connections (stdio servers are killed with their `docker exec`).
+        *session.runtime.lock().await = None;
+        session.emit(EventKind::Error { message: "Cancelled by user".into() }).await;
+        session.set_status(SessionStatus::Idle).await;
+        Ok(())
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), String> {
+        let _ = self.cancel(id).await;
+        let session = self.sessions.write().await.remove(id).ok_or("session not found")?;
+        let meta = session.meta().await;
+        let docker = self.config.read().await.docker_bin.clone();
+        let _ = sandbox::remove(&docker, &meta.container).await;
+        session.delete_file().await;
+        Ok(())
+    }
+
+    pub async fn stop_container(&self, id: &str) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let meta = session.meta().await;
+        let docker = self.config.read().await.docker_bin.clone();
+        sandbox::stop(&docker, &meta.container).await
+    }
+
+    fn system_prompt(meta: &SessionMeta, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+        let mut mounts = String::new();
+        if meta.mounts.is_empty() {
+            mounts.push_str("- (no host folders mounted; files only live inside the sandbox)\n");
+        }
+        for m in &meta.mounts {
+            let mode = match m.mode {
+                mounts::MountMode::Ro => "read-only",
+                mounts::MountMode::Rw => "read-write",
+            };
+            mounts.push_str(&format!("- {} ({mode})\n", m.container));
+        }
+        let approval = match meta.approval_mode {
+            ApprovalMode::Auto => "Tool calls run without confirmation.",
+            ApprovalMode::AskWrites => "File writes, edits and shell commands need the user's approval; if one is denied, adapt instead of retrying the same call.",
+            ApprovalMode::ReadOnly => "This session is read-only: inspect and explain, do not try to modify files.",
+        };
+        let mut p = format!(
+            "You are a coding agent running on the user's own computer through the mtrxAI peer. \
+Your tools execute inside an isolated Docker container (image `{image}`, network `{net}`).\n\
+Working directory: {wd}\nMounted host folders:\n{mounts}\
+Changes outside mounted read-write folders are lost when the session is deleted; read-only mounts cannot be changed.\n\
+{approval}\n\
+Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
+and run the project's build or tests with bash after changing code. The user may be following from a phone, \
+so finish with a short plain-language summary of what you did and anything they need to decide.",
+            image = meta.image,
+            net = meta.network,
+            wd = meta.workdir,
+        );
+        p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        if !rt.skills.is_empty() {
+            p.push_str("\n\nSkills available (call load_skill before using one):\n");
+            for sk in &rt.skills {
+                p.push_str(&format!("- {}: {}\n", sk.name, sk.description));
+            }
+        }
+        if !rt.mcp.is_empty() {
+            let names: Vec<&str> = rt.mcp.iter().map(|c| c.config.name.as_str()).collect();
+            p.push_str(&format!(
+                "\nMCP servers connected: {} (their tools are prefixed mcp__<server>__).",
+                names.join(", ")
+            ));
+        }
+        if let Some(extra) = extra.filter(|e| !e.trim().is_empty()) {
+            p.push_str("\n\n");
+            p.push_str(extra);
+        }
+        if let Some(instr) = rt.instructions.as_deref() {
+            p.push_str("\n\nProject instructions from the repository (follow them):\n");
+            p.push_str(instr);
+        }
+        p
+    }
+
+    /// Discover skills/instructions and connect MCP servers once per run.
+    async fn ensure_runtime(&self, session: &Arc<Session>, spec: &SandboxSpec) -> Arc<session::SessionRuntime> {
+        if let Some(rt) = session.runtime.lock().await.clone() {
+            return rt;
+        }
+        let (servers, wanted) = {
+            let cfg = self.config.read().await;
+            let wanted = session.data.lock().await.meta.mcp_servers.clone();
+            (cfg.mcp_servers.clone(), wanted)
+        };
+        let mut warnings = Vec::new();
+        let mut clients = Vec::new();
+        for sc in servers.into_iter().filter(|s| s.enabled) {
+            if let Some(w) = &wanted {
+                if !w.iter().any(|n| n == &sc.name) {
+                    continue;
+                }
+            }
+            match mcp::McpClient::connect(sc.clone(), spec, &self.http).await {
+                Ok(c) => clients.push(Arc::new(c)),
+                Err(e) => warnings.push(format!("MCP '{}': {e}", sc.name)),
+            }
+        }
+        let skills = context::discover_skills(spec).await;
+        let instructions = context::discover_instructions(spec).await;
+        let rt = Arc::new(session::SessionRuntime { mcp: clients, skills, instructions });
+        session
+            .emit(EventKind::Context {
+                skills: rt.skills.iter().map(|s| s.name.clone()).collect(),
+                mcp_tools: rt.mcp.iter().flat_map(|c| c.tools.iter().map(|t| t.qualified.clone())).collect(),
+                instructions: rt.instructions.is_some(),
+                warnings,
+            })
+            .await;
+        *session.runtime.lock().await = Some(rt.clone());
+        rt
+    }
+
+    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime) -> Vec<Value> {
+        let mut defs = tools::tool_definitions(mode);
+        if !rt.skills.is_empty() {
+            let names: Vec<String> = rt.skills.iter().map(|s| s.name.clone()).collect();
+            defs.push(tools::load_skill_definition(&names));
+        }
+        for c in &rt.mcp {
+            for t in &c.tools {
+                if *mode == ApprovalMode::ReadOnly && !t.trusted {
+                    continue;
+                }
+                defs.push(json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.qualified,
+                        "description": format!("[MCP {}] {}", t.server, t.description),
+                        "parameters": t.input_schema,
+                    }
+                }));
+            }
+        }
+        defs
+    }
+
+    /// Run one tool call (built-in, session-level or MCP). Returns None when the tool is unknown.
+    async fn dispatch_tool(
+        &self,
+        session: &Arc<Session>,
+        rt: &session::SessionRuntime,
+        spec: &SandboxSpec,
+        name: &str,
+        args: &Value,
+        timeout_secs: u64,
+    ) -> tools::ToolOutcome {
+        match name {
+            "todo_write" => {
+                let todos: Vec<session::Todo> = args
+                    .get("todos")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                let summary = todos
+                    .iter()
+                    .map(|t| format!("[{}] {}", t.status, t.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                session.data.lock().await.meta.todos = todos.clone();
+                session.emit(EventKind::Todos { todos }).await;
+                tools::ToolOutcome { ok: true, output: format!("Task list updated:\n{summary}") }
+            }
+            "load_skill" => {
+                let wanted = args.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                match rt.skills.iter().find(|s| s.name == wanted) {
+                    Some(sk) => match tools::read_whole_file(spec, &sk.path).await {
+                        Ok(text) => {
+                            let dir = sk.path.trim_end_matches("/SKILL.md");
+                            tools::ToolOutcome {
+                                ok: true,
+                                output: tools::truncate_chars(
+                                    &format!("Skill folder: {dir}\n\n{text}"),
+                                    tools::MAX_TOOL_OUTPUT_CHARS,
+                                ),
+                            }
+                        }
+                        Err(e) => tools::ToolOutcome { ok: false, output: e },
+                    },
+                    None => tools::ToolOutcome { ok: false, output: format!("unknown skill '{wanted}'") },
+                }
+            }
+            "schedule_task" => {
+                let meta = session.meta().await;
+                let mut req: schedule::ScheduleRequest = match serde_json::from_value(args.clone()) {
+                    Ok(r) => r,
+                    Err(e) => return tools::ToolOutcome { ok: false, output: format!("invalid arguments: {e}") },
+                };
+                req.model = Some(meta.model.clone());
+                req.image = Some(meta.image.clone());
+                req.network = Some(meta.network.clone());
+                req.mounts = Some(
+                    meta.mounts
+                        .iter()
+                        .map(|m| mounts::MountRequest::Object {
+                            host: m.host.clone(),
+                            container: Some(m.container.clone()),
+                            mode: Some(m.mode),
+                            readonly: None,
+                        })
+                        .collect(),
+                );
+                if req.approval_mode.is_none() {
+                    req.approval_mode = Some(meta.approval_mode.clone());
+                }
+                match schedule::create(self, req, meta.origin_device.clone()).await {
+                    Ok(t) => tools::ToolOutcome {
+                        ok: true,
+                        output: format!(
+                            "Scheduled '{}' (id {}). Next run: {}",
+                            t.name,
+                            t.id,
+                            t.next_run_at
+                                .and_then(|ts| chrono::DateTime::from_timestamp(ts as i64, 0))
+                                .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %Z").to_string())
+                                .unwrap_or_else(|| "none".into())
+                        ),
+                    },
+                    Err(e) => tools::ToolOutcome { ok: false, output: e },
+                }
+            }
+            n if n.starts_with("mcp__") => {
+                let hit = rt
+                    .mcp
+                    .iter()
+                    .find_map(|c| c.tools.iter().find(|t| t.qualified == n).map(|t| (c.clone(), t.name.clone())));
+                match hit {
+                    Some((client, tool)) => match client.call_tool(&tool, args).await {
+                        Ok((is_err, text)) => tools::ToolOutcome {
+                            ok: !is_err,
+                            output: tools::truncate_chars(&text, tools::MAX_TOOL_OUTPUT_CHARS),
+                        },
+                        Err(e) => tools::ToolOutcome { ok: false, output: e },
+                    },
+                    None => tools::ToolOutcome { ok: false, output: format!("unknown MCP tool '{n}'") },
+                }
+            }
+            _ => tools::execute(spec, name, args, timeout_secs).await,
+        }
+    }
+
+    fn mcp_trusted(rt: &session::SessionRuntime, name: &str) -> bool {
+        rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
+    }
+
+    async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Vec<Value>) -> Result<Value, String> {
+        let body = json!({
+            "model": model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "stream": false,
+        });
+        let mut req = self
+            .http
+            .post(format!("{}/v1/chat/completions", self.local_base_url()))
+            .json(&body);
+        if let Some(tok) = self.local_proxy_token().await {
+            req = req.bearer_auth(tok);
+        }
+        let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let preview: String = text.chars().take(400).collect();
+            return Err(format!("model returned {status}: {preview}"));
+        }
+        let parsed = crate::agent_compat::parse_chat_response_body(&text);
+        if let Some(err) = parsed.get("error") {
+            return Err(format!("model error: {err}"));
+        }
+        parsed
+            .pointer("/choices/0/message")
+            .cloned()
+            .ok_or_else(|| {
+                let preview: String = text.chars().take(300).collect();
+                format!("unexpected model response: {preview}")
+            })
+    }
+
+    async fn run_loop(self: Arc<Self>, session: Arc<Session>) {
+        let (max_steps, timeout_secs, extra) = {
+            let c = self.config.read().await;
+            (c.max_steps, c.command_timeout_secs, c.system_prompt_extra.clone())
+        };
+        session.set_status(SessionStatus::Starting).await;
+        let meta = session.meta().await;
+        let spec = self.sandbox_spec(&meta).await;
+        if let Err(e) = sandbox::ensure_running(&spec).await {
+            session.emit(EventKind::Error { message: format!("Sandbox failed to start: {e}") }).await;
+            session.set_status(SessionStatus::Error).await;
+            return;
+        }
+        session.set_status(SessionStatus::Running).await;
+        let rt = self.ensure_runtime(&session, &spec).await;
+
+        let mut steps = 0u32;
+        loop {
+            if steps >= max_steps {
+                session
+                    .emit(EventKind::Error {
+                        message: format!("Stopped after {max_steps} model steps; send a message to continue."),
+                    })
+                    .await;
+                break;
+            }
+            steps += 1;
+            let (model, mode, messages) = {
+                let mut d = session.data.lock().await;
+                session::repair_tool_messages(&mut d.messages);
+                session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
+                let mut msgs = vec![json!({
+                    "role": "system",
+                    "content": Self::system_prompt(&d.meta, extra.as_deref(), &rt),
+                })];
+                msgs.extend(d.messages.iter().cloned());
+                (d.meta.model.clone(), d.meta.approval_mode.clone(), msgs)
+            };
+            let reply = match self.call_llm(&model, messages, Self::tool_list(&mode, &rt)).await {
+                Ok(m) => m,
+                Err(e) => {
+                    session.emit(EventKind::Error { message: e }).await;
+                    session.set_status(SessionStatus::Error).await;
+                    return;
+                }
+            };
+            let content = reply
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tool_calls = normalize_tool_calls(reply.get("tool_calls"));
+            {
+                let mut d = session.data.lock().await;
+                let mut msg = json!({"role": "assistant", "content": content});
+                if !tool_calls.is_empty() {
+                    msg["tool_calls"] = Value::Array(
+                        tool_calls
+                            .iter()
+                            .map(|(id, name, args)| {
+                                json!({
+                                    "id": id,
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": args.to_string()}
+                                })
+                            })
+                            .collect(),
+                    );
+                }
+                d.messages.push(msg);
+            }
+            if !content.trim().is_empty() {
+                session.emit(EventKind::AssistantMessage { text: content }).await;
+            }
+            if tool_calls.is_empty() {
+                break;
+            }
+            for (call_id, name, args) in tool_calls {
+                session
+                    .emit(EventKind::ToolCall {
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: args.clone(),
+                    })
+                    .await;
+                let mode = session.data.lock().await.meta.approval_mode.clone();
+                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                let outcome = if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                    tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
+                } else {
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
+                        self.wait_for_approval(&session, &call_id, &name, &args).await
+                    } else {
+                        true
+                    };
+                    if approved {
+                        self.dispatch_tool(&session, &rt, &spec, &name, &args, timeout_secs).await
+                    } else {
+                        tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }
+                    }
+                };
+                {
+                    let mut d = session.data.lock().await;
+                    d.meta.tool_calls += 1;
+                    d.messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": outcome.output,
+                    }));
+                }
+                session
+                    .emit(EventKind::ToolResult {
+                        call_id,
+                        name,
+                        ok: outcome.ok,
+                        output: tools::truncate_chars(&outcome.output, 8000),
+                    })
+                    .await;
+            }
+        }
+        session.set_status(SessionStatus::Idle).await;
+    }
+
+    async fn wait_for_approval(&self, session: &Arc<Session>, call_id: &str, name: &str, args: &Value) -> bool {
+        let (tx, rx) = oneshot::channel();
+        session.approvals.lock().await.insert(call_id.to_string(), tx);
+        session
+            .emit(EventKind::ApprovalRequired {
+                call_id: call_id.to_string(),
+                name: name.to_string(),
+                arguments: args.clone(),
+            })
+            .await;
+        session.set_status(SessionStatus::WaitingApproval).await;
+        let approved = rx.await.unwrap_or(false);
+        session
+            .emit(EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
+            .await;
+        session.set_status(SessionStatus::Running).await;
+        approved
+    }
+}
+
+/// `(id, name, arguments)` from an OpenAI `tool_calls` array (arguments may be a JSON string).
+pub fn normalize_tool_calls(v: Option<&Value>) -> Vec<(String, String, Value)> {
+    let Some(arr) = v.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|c| {
+            let f = c.get("function")?;
+            let name = f.get("name")?.as_str()?.to_string();
+            let args = match f.get("arguments") {
+                Some(Value::String(s)) if s.trim().is_empty() => json!({}),
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({"_raw": s})),
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            let id = c
+                .get("id")
+                .and_then(|i| i.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple()));
+            Some((id, name, args))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_tool_calls() {
+        let v = json!([
+            {"id":"1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}},
+            {"function":{"name":"bash","arguments":{"command":"ls"}}},
+            {"function":{"name":"list_dir","arguments":""}}
+        ]);
+        let calls = normalize_tool_calls(Some(&v));
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].2["path"], "a");
+        assert_eq!(calls[1].2["command"], "ls");
+        assert!(calls[1].0.starts_with("call_"));
+        assert_eq!(calls[2].2, json!({}));
+    }
+}

@@ -269,6 +269,10 @@ impl ProxyState {
         >,
         String,
     > {
+        // Agent remote-control / speech envelopes from paired devices (all P2P transports).
+        if crate::agent_harness::remote::is_control_path(path) {
+            return Ok(crate::agent_harness::remote::control_stream(self, body).await);
+        }
         let backend = self
             .llm_registry
             .inner
@@ -538,9 +542,11 @@ pub async fn run_proxy_server(host: &str, port: u16, state: ProxyState) -> Resul
     }
 
     let ui_state = state.clone();
+    let agent_state = state.clone();
     let proxy_routes = proxy_router(state);
 
     let app = crate::api::router(ui_state)
+        .merge(crate::agent_harness::api::router(agent_state))
         .merge(proxy_routes)
         .layer(middleware::from_fn(
             crate::security::local_auth::local_proxy_auth_middleware,
