@@ -100,6 +100,15 @@ impl LlmServerRegistry {
     }
 
     async fn load_api_key(&self, server_id: &str, config: &ClientConfig) -> Result<Option<String>> {
+        if let Some(entry) = config.llm_servers.iter().find(|s| s.id == server_id) {
+            if let Some(token) = crate::client_config::env_inference_cell_secret(
+                &entry.kind,
+                &entry.url,
+                crate::client_config::INFERENCE_CELL_TOKEN_ENV,
+            ) {
+                return Ok(Some(token));
+            }
+        }
         self.tx_store
             .get_server_api_key(
                 server_id,
@@ -437,6 +446,22 @@ impl LlmServerRegistry {
         ordered.first().map(|s| s.backend.clone())
     }
 
+    /// First attached inference cell that can terminate sealed requests (not an
+    /// Ollama-engine cell). Sealed requests are relayed here and its key is advertised.
+    pub async fn first_sealed_cell_backend(&self) -> Option<Arc<LlmBackend>> {
+        let inner = self.inner.read().await;
+        let mut ordered: Vec<_> = inner.servers.values().collect();
+        ordered.sort_by_key(|s| s.entry.order);
+        ordered
+            .iter()
+            .find(|s| {
+                is_inference_cell_kind(&s.entry.kind)
+                    && !s.backend.supports_ollama_native()
+                    && s.inference_engine.as_deref() != Some("ollama")
+            })
+            .map(|s| s.backend.clone())
+    }
+
     pub async fn first_ollama_backend(&self) -> Option<Arc<LlmBackend>> {
         let inner = self.inner.read().await;
         let mut ordered: Vec<_> = inner.servers.values().collect();
@@ -490,11 +515,17 @@ impl LlmServerRegistry {
                 .has_server_api_key(&entry.id)
                 .await
                 .unwrap_or(false);
-            let has_admin_token = self
-                .tx_store
-                .has_server_admin_token(&entry.id)
-                .await
-                .unwrap_or(false);
+            let has_admin_token = crate::client_config::env_inference_cell_secret(
+                &entry.kind,
+                &entry.url,
+                crate::client_config::INFERENCE_CELL_ADMIN_TOKEN_ENV,
+            )
+            .is_some()
+                || self
+                    .tx_store
+                    .has_server_admin_token(&entry.id)
+                    .await
+                    .unwrap_or(false);
             let runtime = inner.servers.get(&entry.id);
             let inference_engine = runtime.and_then(|r| r.inference_engine.clone());
             let ollama_backend = runtime

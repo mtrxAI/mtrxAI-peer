@@ -175,10 +175,23 @@ async fn resolve_inference_cell_server(
         return Err(anyhow!("server is not an inference-cell backend"));
     }
 
-    let admin_token = proxy_state
-        .tx_store
-        .get_server_admin_token(server_id, cfg.peer_id.as_deref(), cfg.service_id.as_deref())
-        .await?;
+    let admin_token = match crate::client_config::env_inference_cell_secret(
+        &entry.kind,
+        &entry.url,
+        crate::client_config::INFERENCE_CELL_ADMIN_TOKEN_ENV,
+    ) {
+        Some(token) => Some(token),
+        None => {
+            proxy_state
+                .tx_store
+                .get_server_admin_token(
+                    server_id,
+                    cfg.peer_id.as_deref(),
+                    cfg.service_id.as_deref(),
+                )
+                .await?
+        }
+    };
 
     Ok((entry.url.trim_end_matches('/').to_string(), admin_token))
 }

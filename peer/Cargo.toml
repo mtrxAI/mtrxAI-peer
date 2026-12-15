@@ -17,6 +17,8 @@ mtrxai-attestation = { path = "../../mtrxAI-common/mtrxai-attestation" }
 mtrxai-protocol = { path = "../../mtrxAI-common/mtrxai-protocol" }
 mtrxai-auth = { path = "../../mtrxAI-common/mtrxai-auth" }
 mtrxai-icell-api = { path = "../../mtrxAI-common/mtrxai-icell-api" }
+mtrxai-sealed = { path = "../../mtrxAI-common/mtrxai-sealed" }
+mtrxai-tpm = { path = "../../mtrxAI-common/mtrxai-tpm" }
 webrtc = "0.11.0"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
@@ -41,6 +43,7 @@ chrono = { version = "0.4", features = ["serde"] }
 # No `quic`: libp2p 0.54's quic → rcgen 0.11 → ring 0.16 breaks Windows ARM64 builds.
 libp2p = { version = "0.54", features = ["tcp", "dns", "identify", "kad", "gossipsub", "rendezvous", "autonat", "relay", "request-response", "macros", "noise", "yamux", "tokio"] }
 hex = "0.4.3"
+base64 = "0.22"
 async-trait = "0.1.89"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"

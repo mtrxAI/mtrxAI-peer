@@ -2681,11 +2681,25 @@ async fn inference_cell_model_action(
         .to_string();
 
     let cfg = state.client_config.read().await;
-    let admin_token = state
-        .tx_store
-        .get_server_admin_token(server_id, cfg.peer_id.as_deref(), cfg.service_id.as_deref())
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let env_admin = cfg
+        .llm_servers
+        .iter()
+        .find(|s| s.id == server_id)
+        .and_then(|s| {
+            crate::client_config::env_inference_cell_secret(
+                &s.kind,
+                &s.url,
+                crate::client_config::INFERENCE_CELL_ADMIN_TOKEN_ENV,
+            )
+        });
+    let admin_token = match env_admin {
+        Some(token) => Some(token),
+        None => state
+            .tx_store
+            .get_server_admin_token(server_id, cfg.peer_id.as_deref(), cfg.service_id.as_deref())
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?,
+    };
     drop(cfg);
 
     let client = state.ollama_http_client.read().await.clone();

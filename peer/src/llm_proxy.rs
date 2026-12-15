@@ -28,7 +28,7 @@ use crate::agent_compat::{
 };
 use crate::token_usage::{
     accumulate_and_parse_usage, extract_openai_stream_text, parse_usage_from_buffer,
-    parse_usage_from_value, record_local_inference_activity, TokenUsage,
+    record_local_inference_activity,
 };
 use crate::client_config::ClientConfig;
 use crate::llm_registry::RegistryHandle;
@@ -52,7 +52,7 @@ fn find_network_model<'a>(network_models: &'a [Value], model: &str) -> Option<&'
     })
 }
 
-fn normalize_openai_model_name(model: &str) -> String {
+pub(crate) fn normalize_openai_model_name(model: &str) -> String {
     model.strip_suffix(".gguf").unwrap_or(model).to_string()
 }
 
@@ -269,6 +269,12 @@ impl ProxyState {
         >,
         String,
     > {
+        // Sealed request: the body is an envelope only the inference cell can open. Relay it
+        // unread; the consumer translates the (still sealed) response itself.
+        if crate::sealed_cell::is_sealed_body(body) {
+            return crate::sealed_cell::relay_sealed(self, body).await;
+        }
+
         let backend = self
             .llm_registry
             .inner
@@ -337,47 +343,7 @@ impl ProxyState {
                 return;
             }
 
-            if !ct.contains("text/event-stream") {
-                // Non-streaming JSON completion → single Ollama chat object.
-                let mut buf = Vec::new();
-                while let Some(item) = stream_up.next().await {
-                    match item {
-                        Ok(chunk) => buf.extend_from_slice(&chunk),
-                        Err(e) => {
-                            yield Err(e);
-                            return;
-                        }
-                    }
-                }
-                let json: serde_json::Value =
-                    serde_json::from_slice(&buf).unwrap_or(serde_json::Value::Null);
-                let content = json
-                    .get("choices")
-                    .and_then(|c| c.as_array())
-                    .and_then(|arr| arr.first())
-                    .and_then(|c0| c0.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("");
-                let mut out = serde_json::json!({
-                    "model": model_name,
-                    "created_at": chrono::Utc::now().to_rfc3339(),
-                    "message": { "role": "assistant", "content": content },
-                    "done": true,
-                });
-                if let Some(usage) = parse_usage_from_value(&json) {
-                    out["prompt_eval_count"] = serde_json::json!(usage.prompt_tokens);
-                    out["eval_count"] = serde_json::json!(usage.completion_tokens);
-                }
-                yield Ok(axum::body::Bytes::from(
-                    serde_json::to_vec(&out).unwrap_or_default(),
-                ));
-                return;
-            }
-
-            let mut buf = String::new();
-            let mut latest_usage: Option<TokenUsage> = None;
-            let mut saw_done = false;
+            let mut translator = crate::ollama_translate::OllamaChatTranslator::new(&model_name, &ct);
             while let Some(item) = stream_up.next().await {
                 let chunk = match item {
                     Ok(c) => c,
@@ -386,47 +352,13 @@ impl ProxyState {
                         return;
                     }
                 };
-                buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(idx) = buf.find('\n') {
-                    let line = buf[..idx].trim().to_string();
-                    buf = buf[idx + 1..].to_string();
-                    if !line.starts_with("data:") {
-                        continue;
-                    }
-                    let payload = line.trim_start_matches("data:").trim();
-                    if payload == "[DONE]" {
-                        saw_done = true;
-                        continue;
-                    }
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
-                    if let Some(usage) = parse_usage_from_value(&parsed) {
-                        latest_usage = Some(usage);
-                        continue;
-                    }
-                    if let Some(delta) = extract_openai_stream_text(&parsed) {
-                        let out = serde_json::json!({
-                            "model": model_name,
-                            "message": { "role": "assistant", "content": delta },
-                            "done": false
-                        });
-                        yield Ok(axum::body::Bytes::from(
-                            serde_json::to_string(&out).unwrap_or_default() + "\n",
-                        ));
-                    }
-                }
-                if saw_done {
-                    break;
+                for line in translator.push(&chunk) {
+                    yield Ok(axum::body::Bytes::from(line));
                 }
             }
-            let mut done = serde_json::json!({"model": model_name, "done": true});
-            if let Some(usage) = latest_usage {
-                done["prompt_eval_count"] = serde_json::json!(usage.prompt_tokens);
-                done["eval_count"] = serde_json::json!(usage.completion_tokens);
+            for line in translator.finish() {
+                yield Ok(axum::body::Bytes::from(line));
             }
-            yield Ok(axum::body::Bytes::from(
-                serde_json::to_string(&done).unwrap_or_default() + "\n",
-            ));
         }))
     }
 }

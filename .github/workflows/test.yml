@@ -87,6 +87,7 @@ jobs:
           - network_controls
           - network_models
           - ollama_client
+          - sealed_inference
           - swarm_mode
           - token_usage
           - tx_db
