@@ -507,6 +507,8 @@ pub struct WebRTCManager {
     cluster_connected: Arc<Mutex<HashMap<String, bool>>>,
     last_cluster_state_version: AtomicU64,
     peer_attestation_hints: Arc<Mutex<HashMap<String, u64>>>,
+    /// Sealed inference cell each provider presented on its last connect approval.
+    provider_cell_adverts: Arc<Mutex<HashMap<String, crate::sealed_cell::SealedCellAdvert>>>,
     /// Peers currently going through outbound SDP offer / ICE setup.
     negotiating_peers: Arc<Mutex<HashSet<String>>>,
     /// Resolved ICE servers for this cluster session (STUN + optional TURN).
@@ -615,6 +617,7 @@ impl WebRTCManager {
             cluster_connected,
             last_cluster_state_version: AtomicU64::new(0),
             peer_attestation_hints: Arc::new(Mutex::new(HashMap::new())),
+            provider_cell_adverts: Arc::new(Mutex::new(HashMap::new())),
             negotiating_peers: Arc::new(Mutex::new(HashSet::new())),
             ice_servers: Arc::new(Mutex::new(ice_servers)),
         };
@@ -1295,8 +1298,21 @@ impl WebRTCManager {
                     .await;
             }
         }
-        self.send_protocol_message(&ProtocolMessage::RespondConnectOffer { req_id, accept })
-            .await
+        // On accept, hand the requester our inference cell's key (via the lobby) so it can
+        // encrypt to the cell instead of to this peer.
+        let cell_e2ee = if accept {
+            crate::sealed_cell::local_advert(&self.proxy_state)
+                .await
+                .and_then(|advert| serde_json::to_value(advert).ok())
+        } else {
+            None
+        };
+        self.send_protocol_message(&ProtocolMessage::RespondConnectOffer {
+            req_id,
+            accept,
+            cell_e2ee,
+        })
+        .await
     }
 
     async fn handle_connection_action(&self, action: ConnectionAction) -> anyhow::Result<()> {
@@ -1431,13 +1447,50 @@ impl WebRTCManager {
         self.connect_and_proxy(cmd, target_peer, None, 0).await
     }
 
+    /// Seal the request to the provider's inference cell (policy `MTRXAI_SEALED_INFERENCE`), so
+    /// the provider peer only relays ciphertext. Wraps the response channel to open the reply.
+    async fn seal_for_provider_cell(
+        &self,
+        cmd: &mut ProxyRequestCommand,
+        target_peer: &str,
+    ) -> Result<(), String> {
+        let advert = self
+            .provider_cell_adverts
+            .lock()
+            .await
+            .get(target_peer)
+            .cloned();
+        let Some(prepared) = crate::sealed_cell::prepare_outbound(
+            crate::sealed_cell::policy(),
+            target_peer,
+            advert.as_ref(),
+            &cmd.path,
+            &cmd.body,
+        )?
+        else {
+            return Ok(());
+        };
+        cmd.body = prepared.body;
+        cmd.response_tx = crate::sealed_cell::spawn_response_adapter(
+            prepared.opener,
+            prepared.translate_model,
+            cmd.response_tx.clone(),
+        );
+        println!("🔒 Cluster proxy to {target_peer} sealed to the provider cell");
+        Ok(())
+    }
+
     async fn connect_and_proxy(
         &self,
-        cmd: ProxyRequestCommand,
+        mut cmd: ProxyRequestCommand,
         target_peer: String,
         connect_req_id: Option<String>,
         attestation_flags: u64,
     ) -> anyhow::Result<()> {
+        if let Err(e) = self.seal_for_provider_cell(&mut cmd, &target_peer).await {
+            let _ = cmd.response_tx.send(Err(e)).await;
+            return Ok(());
+        }
         self.remove_stale_peer_if_needed(&target_peer).await;
         self.replace_incomplete_session_if_needed(&target_peer, connect_req_id.as_deref())
             .await;
@@ -1873,9 +1926,25 @@ impl WebRTCManager {
                 provider_peer,
                 message,
                 provider_attestation_flags,
+                provider_cell_e2ee,
             } => {
                 match status.as_str() {
                     "approved" => {
+                        if let Some(peer) = provider_peer.as_ref() {
+                            let advert = provider_cell_e2ee.and_then(|v| {
+                                serde_json::from_value::<crate::sealed_cell::SealedCellAdvert>(v)
+                                    .ok()
+                            });
+                            let mut adverts = self.provider_cell_adverts.lock().await;
+                            match advert {
+                                Some(advert) => {
+                                    adverts.insert(peer.clone(), advert);
+                                }
+                                None => {
+                                    adverts.remove(peer);
+                                }
+                            }
+                        }
                         if let Some(tx) =
                             self.pending_connect_approvals.lock().await.remove(&req_id)
                         {

@@ -3513,6 +3513,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mtrxai-sealed"
+version = "0.5.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "hkdf",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "mtrxai-tauri"
 version = "0.4.0"
 dependencies = [
@@ -3526,6 +3542,17 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "mtrxai-tpm"
+version = "0.5.0"
+dependencies = [
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -4228,6 +4255,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
  "ed25519-dalek",
@@ -4240,6 +4268,8 @@ dependencies = [
  "mtrxai-auth",
  "mtrxai-icell-api",
  "mtrxai-protocol",
+ "mtrxai-sealed",
+ "mtrxai-tpm",
  "native_db",
  "native_model",
  "once_cell",
@@ -4265,8 +4295,11 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "chrono",
+ "futures-util",
  "http-body-util",
  "mtrxai-attestation",
+ "mtrxai-icell-api",
+ "mtrxai-sealed",
  "peer",
  "reqwest 0.11.27",
  "serde_json",

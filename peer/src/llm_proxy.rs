@@ -52,7 +52,7 @@ fn find_network_model<'a>(network_models: &'a [Value], model: &str) -> Option<&'
     })
 }
 
-fn normalize_openai_model_name(model: &str) -> String {
+pub(crate) fn normalize_openai_model_name(model: &str) -> String {
     model.strip_suffix(".gguf").unwrap_or(model).to_string()
 }
 
@@ -269,6 +269,12 @@ impl ProxyState {
         >,
         String,
     > {
+        // Sealed request: the body is an envelope only the inference cell can open. Relay it
+        // unread; the consumer translates the (still sealed) response itself.
+        if crate::sealed_cell::is_sealed_body(body) {
+            return crate::sealed_cell::relay_sealed(self, body).await;
+        }
+
         let backend = self
             .llm_registry
             .inner

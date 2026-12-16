@@ -204,6 +204,27 @@ impl LlmBackend {
         req.send().await
     }
 
+    /// POST raw bytes with an explicit content type and extra headers (sealed envelopes).
+    pub async fn forward_post_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let url = format!("{}{}", self.base_url(), path);
+        let mut req = self
+            .client()
+            .post(&url)
+            .header("Content-Type", content_type)
+            .body(body);
+        for (name, value) in headers {
+            req = req.header(*name, value.as_str());
+        }
+        req = auth::apply_api_key(req, self.api_key());
+        req.send().await
+    }
+
     pub async fn forward_get(&self, path: &str) -> Result<reqwest::Response, reqwest::Error> {
         let url = format!("{}{}", self.base_url(), path);
         let mut req = self.client().get(&url);

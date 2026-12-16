@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Sealed inference over swarms and clusters (`mtrxai-sealed-v1`): providers advertise their inference cell's key (swarm catalog, or the cluster connect approval relayed by the lobby); consumers encrypt requests to the cell, so the provider peer only relays ciphertext. Policy via `MTRXAI_SEALED_INFERENCE` (`auto` default, `require`, `attested`, `off`). See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md).
+- Trust-on-first-use pinning of the cell's TPM identity and measured-boot digest per provider; a change (or a downgrade to no evidence) makes the consumer refuse to send.
+- `MTRXAI_INFERENCE_CELL_TOKEN` / `MTRXAI_INFERENCE_CELL_ADMIN_TOKEN` (and `_FILE`) for the cell set by `MTRXAI_INFERENCE_CELL_URL`.
+
 ### Changed
 - Branding in the UI shows only **mtrxAI** (no Client / Chat title suffix).
 - Dashboard styles now come from the shared UI kit in `mtrxAI-common/ui` (generated `mtrxai-shared-*` blocks, synced with `sync_ui.py`), so peer and server share the same tokens, focus ring, table headers, scrollbars and icon buttons.

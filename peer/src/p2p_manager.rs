@@ -75,6 +75,8 @@ struct PendingOutboundProxy {
     consumer_ephemeral_secret: Option<[u8; 32]>,
     provider_static_public: Option<[u8; 32]>,
     use_e2ee: bool,
+    /// Sealing to the provider's cell was decided (and applied, if any) on first send.
+    sealed_checked: bool,
 }
 
 const MAX_PROXY_SEND_ATTEMPTS: u32 = 8;
@@ -398,6 +400,7 @@ impl P2pManager {
     }
 
     async fn local_cached_record(&self) -> CachedPeerRecord {
+        let cell_e2ee = crate::sealed_cell::local_advert(&self.proxy_state).await;
         let state = self.shared_state.lock().await;
         let models = compact_models_for_gossip(&state.local_models_full);
         let peer_info = compact_peer_info_for_gossip(&state.peer_info);
@@ -450,6 +453,7 @@ impl P2pManager {
                 .as_ref()
                 .and_then(|g| g.name.clone()),
             provider_static_pk,
+            cell_e2ee,
         }
     }
 
@@ -942,6 +946,7 @@ impl P2pManager {
         trust_level: Option<String>,
         gpu_model: Option<String>,
         provider_static_pk: Option<String>,
+        cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
     ) {
         if peer_id == self.peer_id {
             return;
@@ -970,6 +975,7 @@ impl P2pManager {
                 trust_level,
                 gpu_model,
                 provider_static_pk,
+                cell_e2ee,
             },
         );
         println!(
@@ -1037,6 +1043,7 @@ impl P2pManager {
             attestation_expiry: None,
             trust_level: Some(trust_level.to_string()),
             provider_static_pk,
+            cell_e2ee: crate::sealed_cell::local_advert(&self.proxy_state).await,
         }
     }
 
@@ -1116,6 +1123,7 @@ impl P2pManager {
             attestation_expiry: None,
             trust_level: Some(trust_level.to_string()),
             provider_static_pk,
+            cell_e2ee: crate::sealed_cell::local_advert(&self.proxy_state).await,
         };
         fit_catalog_gossip(&mut msg);
         let model_count = match &msg {
@@ -1427,6 +1435,7 @@ impl P2pManager {
                     trust_level,
                     gpu_model,
                     provider_static_pk,
+                    cell_e2ee,
                     ..
                 } => {
                     self.apply_remote_catalog(
@@ -1441,6 +1450,7 @@ impl P2pManager {
                         trust_level,
                         gpu_model,
                         provider_static_pk,
+                        cell_e2ee,
                     )
                     .await;
                     let _ = swarm
@@ -1926,6 +1936,7 @@ impl P2pManager {
                 trust_level,
                 gpu_model,
                 provider_static_pk,
+                cell_e2ee,
                 ..
             } => {
                 self.apply_remote_catalog(
@@ -1940,6 +1951,7 @@ impl P2pManager {
                     trust_level,
                     gpu_model,
                     provider_static_pk,
+                    cell_e2ee,
                 )
                 .await;
             }
@@ -2121,6 +2133,7 @@ impl P2pManager {
             consumer_ephemeral_secret: None,
             provider_static_public: None,
             use_e2ee,
+            sealed_checked: false,
         };
 
         if !swarm.is_connected(&libp2p_peer) {
@@ -2162,6 +2175,13 @@ impl P2pManager {
         if !swarm.is_connected(&pending.libp2p_peer) {
             self.pending_outbound_proxies.lock().await.push(pending);
             return;
+        }
+
+        if !pending.sealed_checked {
+            if let Err(e) = self.seal_for_provider_cell(&mut pending).await {
+                self.fail_proxy_request(&pending.req_id, e).await;
+                return;
+            }
         }
 
         let message = if pending.use_e2ee {
@@ -2243,6 +2263,48 @@ impl P2pManager {
             .lock()
             .await
             .insert(outbound_id, pending);
+    }
+
+    /// Seal the request to the provider's inference cell when it advertises one (policy
+    /// `MTRXAI_SEALED_INFERENCE`). The provider then only relays ciphertext; the response
+    /// channel is wrapped so the client still receives plaintext lines.
+    async fn seal_for_provider_cell(&self, pending: &mut PendingOutboundProxy) -> Result<(), String> {
+        pending.sealed_checked = true;
+        let advert = self
+            .peer_cache
+            .lock()
+            .await
+            .get(&pending.target_mtrxai_peer)
+            .and_then(|r| r.cell_e2ee.clone());
+        let prepared = crate::sealed_cell::prepare_outbound(
+            crate::sealed_cell::policy(),
+            &pending.target_mtrxai_peer,
+            advert.as_ref(),
+            &pending.path,
+            &pending.body,
+        )?;
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
+        let mut by_req = self.pending_proxy_by_req_id.lock().await;
+        let Some(client_tx) = by_req.remove(&pending.req_id) else {
+            return Err("request no longer pending".into());
+        };
+        by_req.insert(
+            pending.req_id.clone(),
+            crate::sealed_cell::spawn_response_adapter(
+                prepared.opener,
+                prepared.translate_model,
+                client_tx,
+            ),
+        );
+        drop(by_req);
+        pending.body = prepared.body;
+        println!(
+            "🔒 Swarm {} sealed proxy {} to provider cell",
+            self.swarm_id, pending.req_id
+        );
+        Ok(())
     }
 
     async fn handle_encrypted_stream_chunk(

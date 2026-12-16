@@ -213,6 +213,7 @@ mod tests {
             trust_level: None,
             gpu_model: None,
             provider_static_pk: None,
+            cell_e2ee: None,
         }
     }
 
@@ -231,6 +232,7 @@ mod tests {
                 trust_level: None,
                 gpu_model: None,
                 provider_static_pk: None,
+                cell_e2ee: None,
             },
             CachedPeerRecord {
                 peer_id: "far".into(),
@@ -243,6 +245,7 @@ mod tests {
                 trust_level: None,
                 gpu_model: None,
                 provider_static_pk: None,
+                cell_e2ee: None,
             },
         ];
         let latency = HashMap::from([("near".into(), 5), ("far".into(), 200)]);
