@@ -33,6 +33,13 @@ impl OpenAiCompatBackend {
         let mut req = self.client.get(format!("{}/v1/models", self.base_url));
         req = crate::llm_backend::auth::apply_api_key(req, self.api_key.as_deref());
         let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            // e.g. 401 from a wrong API key: surface it instead of reporting zero models.
+            let body = resp.text().await.unwrap_or_default();
+            let preview: String = body.chars().take(200).collect();
+            anyhow::bail!("{} /v1/models returned {}: {}", self.label, status, preview);
+        }
         let json: Value = resp.json().await.map_err(|e| anyhow::anyhow!(e))?;
         let data = json
             .get("data")

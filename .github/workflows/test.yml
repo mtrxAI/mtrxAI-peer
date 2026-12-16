@@ -92,6 +92,7 @@ jobs:
           - llm_proxy
           - llm_proxy_multi
           - llm_registry
+          - llm_server_integrations
           - network_controls
           - network_models
           - ollama_client
