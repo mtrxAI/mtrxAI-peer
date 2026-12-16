@@ -2,7 +2,7 @@
 #
 # Build from mtrxAI-org root:
 #   docker build -f mtrxAI-peer/Dockerfile.vault -t mtrxai/mtrx-peer:vault .
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.92-bookworm AS builder
 
 WORKDIR /usr/src/mtrxai
 

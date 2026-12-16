@@ -1,6 +1,6 @@
 # Build from mtrxAI-org root (sibling of mtrxAI-peer/ and mtrxAI-common/):
 #   docker build -f mtrxAI-peer/Dockerfile -t mtrxai/mtrx-peer .
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.92-bookworm AS builder
 
 WORKDIR /usr/src/mtrxai
 
