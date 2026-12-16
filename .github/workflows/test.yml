@@ -58,6 +58,14 @@ jobs:
         with:
           workspaces: mtrxAI-peer
 
+      - name: Shared UI kit in sync with mtrxAI-common
+        run: |
+          if [ -f ../mtrxAI-common/ui/sync_ui.py ]; then
+            python3 ../mtrxAI-common/ui/sync_ui.py --root .. --check
+          else
+            echo "mtrxAI-common/ui/sync_ui.py not found on this ref; skipping"
+          fi
+
       - name: cargo test -p peer
         run: cargo test -p peer --all-targets
 
