@@ -1,4 +1,5 @@
 pub mod agent_compat;
+pub mod agent_harness;
 pub mod api;
 pub mod attestation;
 pub mod chat_models;
@@ -564,6 +565,10 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
     });
+
+    // Personal device link (phone ↔ desktop agent control), independent of clusters/swarms.
+    agent_harness::link::spawn((*proxy_state).clone());
+    agent_harness::schedule::spawn((*proxy_state).clone());
 
     let proxy_state_for_server = (*proxy_state).clone();
     let sidecar_state = proxy_state.clone();

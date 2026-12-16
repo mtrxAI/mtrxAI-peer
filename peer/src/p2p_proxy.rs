@@ -156,19 +156,22 @@ pub async fn dispatch_swarm_proxy_request(
                 );
 
                 let local_peer_id = proxy_state.shared_state.lock().await.peer_id.clone();
-                let _ = proxy_state
-                    .tx_store
-                    .record_swarm_report(
-                        req_id.clone(),
-                        "provider",
-                        &local_peer_id,
-                        consumer_peer_id.clone(),
-                        model.clone(),
-                        usage.prompt_tokens,
-                        usage.completion_tokens,
-                        usage.total_tokens,
-                    )
-                    .await;
+                // Agent control calls are not inference: no usage report.
+                if !crate::agent_harness::remote::is_control_path(&path) {
+                    let _ = proxy_state
+                        .tx_store
+                        .record_swarm_report(
+                            req_id.clone(),
+                            "provider",
+                            &local_peer_id,
+                            consumer_peer_id.clone(),
+                            model.clone(),
+                            usage.prompt_tokens,
+                            usage.completion_tokens,
+                            usage.total_tokens,
+                        )
+                        .await;
+                }
 
                 let _ = respond(StreamMessage::ProxyResponse {
                     req_id,

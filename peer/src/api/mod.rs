@@ -846,7 +846,7 @@ struct SwarmActionResponse {
     p2p_token: String,
 }
 
-async fn notify_swarms_changed(state: &ProxyState) {
+pub(crate) async fn notify_swarms_changed(state: &ProxyState) {
     sync_swarm_status_for_proxy(state).await;
     state.bump_cluster_state();
     let _ = state.swarm_notify_tx.send(()).await;
