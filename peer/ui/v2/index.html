@@ -21,6 +21,7 @@
   </script>
   <script src="/assets/qrcode.js"></script>
   <script src="/assets/agents.js"></script>
+  <script src="/assets/camera.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -1136,6 +1137,18 @@
               <path stroke-linecap="round" stroke-linejoin="round" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0021 18V6a2.25 2.25 0 00-2.25-2.25H5.25A2.25 2.25 0 003 6v12a2.25 2.25 0 002.25 2.25z" />
             </svg>
             <span x-show="!sidebarCollapsed" class="sidebar-label">Agents</span>
+          </button>
+          <button @click="switchDashboardTab('camera')"
+            :class="dashboardTab === 'camera'
+              ? 'border-l-2 border-blue-500 bg-slate-800 text-slate-100'
+              : 'border-l-2 border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'"
+            class="flex w-full items-center gap-3 rounded-r-md px-3 py-2 text-sm font-medium transition"
+            title="Camera">
+            <svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+            </svg>
+            <span x-show="!sidebarCollapsed" class="sidebar-label">Camera</span>
           </button>
           <button @click="switchDashboardTab('clusters')"
             :class="dashboardTab === 'clusters'
@@ -2428,6 +2441,137 @@
               </div>
             </div>
             <div x-show="pairing.msg" class="text-xs text-slate-300" x-text="pairing.msg"></div>
+          </div>
+        </div>
+
+        <!-- Camera tab: live object detection, tap a box for OCR / AI (inference on peers) -->
+        <div x-show="dashboardTab === 'camera'" x-cloak x-data="cameraPanel()" x-init="init(mobileSurface)"
+          x-effect="onActive(dashboardTab === 'camera')" class="camera-shell space-y-3">
+
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-base font-semibold mr-auto">Camera</h2>
+            <span class="text-xs text-slate-400" x-text="engineSummary()"></span>
+            <button type="button" x-show="!mobile" class="rounded-md border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              @click="openSettings()">Settings</button>
+          </div>
+
+          <!-- Settings (this peer's engines) -->
+          <div x-show="showSettings" x-cloak class="rounded-lg border border-slate-700 bg-slate-900/60 p-3 space-y-3 text-sm">
+            <template x-if="vcfg">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="flex items-center gap-2"><input type="checkbox" x-model="vcfg.enabled"> Run detection and OCR on this peer</label>
+                <label class="flex items-center gap-2"><input type="checkbox" x-model="vcfg.use_paired_remotes"> Use paired peers when this one cannot</label>
+                <label class="space-y-1"><span class="text-xs text-slate-400">Detection model</span>
+                  <select class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" x-model="vcfg.detect_model">
+                    <template x-for="m in (status && status.engine && status.engine.detect_models) || []" :key="m.id">
+                      <option :value="m.id" x-text="m.name"></option>
+                    </template>
+                  </select></label>
+                <label class="space-y-1"><span class="text-xs text-slate-400">Minimum confidence</span>
+                  <input type="number" min="0.05" max="0.99" step="0.05" class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" x-model="vcfg.score_threshold"></label>
+                <label class="space-y-1"><span class="text-xs text-slate-400">Model for image questions (vision)</span>
+                  <select class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" x-model="vcfg.chat_model">
+                    <option value="">Automatic (first vision model)</option>
+                    <template x-for="m in models" :key="m.name"><option :value="m.name" x-text="modelLabel(m)"></option></template>
+                  </select></label>
+                <label class="space-y-1"><span class="text-xs text-slate-400">Model for text questions</span>
+                  <select class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" x-model="vcfg.text_model">
+                    <option value="">Automatic</option>
+                    <template x-for="m in models" :key="m.name"><option :value="m.name" x-text="modelLabel(m)"></option></template>
+                  </select></label>
+                <label class="space-y-1 sm:col-span-2"><span class="text-xs text-slate-400">External vision endpoint (optional, same /detect and /ocr contract)</span>
+                  <input type="url" placeholder="http://127.0.0.1:9000" class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" x-model="vcfg.endpoint.url"></label>
+                <div class="sm:col-span-2 flex flex-wrap items-center gap-2">
+                  <button type="button" class="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500" @click="saveSettings()">Save</button>
+                  <button type="button" class="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    :disabled="preparing" @click="prepare()">Download and load engines</button>
+                  <span class="text-xs text-slate-400" x-text="settingsMsg"></span>
+                </div>
+                <p class="sm:col-span-2 text-xs text-slate-500">RF-DETR (detection, 80 COCO classes) and PP-OCRv5 (English OCR), both Apache-2.0, run with ONNX Runtime on this peer's CPU. Camera frames are processed in memory and never stored; they are only sent to your own paired devices, never to swarm members.</p>
+              </div>
+            </template>
+          </div>
+
+          <!-- Live view -->
+          <div class="rounded-lg border border-slate-800 bg-black/60 p-2">
+            <div class="relative mx-auto overflow-hidden rounded-md bg-black" :style="frameStyle()">
+              <video x-ref="video" class="absolute inset-0 h-full w-full" style="object-fit: fill" playsinline muted autoplay></video>
+              <template x-for="d in detections" :key="d.key">
+                <button type="button" class="absolute rounded border-2 border-emerald-400/90 bg-emerald-400/10 text-left hover:bg-emerald-400/25 focus:outline-none"
+                  :style="boxStyle(d)" @click="openRegion(d)" :title="'Analyze ' + d.label">
+                  <span class="absolute left-0 top-0 max-w-full truncate whitespace-nowrap rounded-t bg-emerald-500 px-1 text-[11px] font-medium text-black"
+                    :class="d.box[1] < 0.06 ? 'rounded-b' : '-translate-y-full'"
+                    x-text="d.label + ' ' + Math.round(d.score * 100) + '%'"></span>
+                </button>
+              </template>
+              <div x-show="!running" class="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center text-sm text-slate-300">
+                <button type="button" class="rounded-md bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                  :disabled="starting" @click="startCamera()" x-text="starting ? 'Opening camera…' : 'Start camera'"></button>
+                <span class="px-4 text-xs text-slate-400">Boxes appear on detected objects: tap one to read its text or ask AI about it.</span>
+              </div>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              <button type="button" x-show="running" class="rounded-md border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800" @click="stopCamera()">Stop</button>
+              <button type="button" x-show="running" class="rounded-md border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800" @click="flipCamera()">Flip</button>
+              <button type="button" x-show="running" class="rounded-md border px-2.5 py-1.5"
+                :class="live ? 'border-emerald-600 text-emerald-300' : 'border-slate-700 text-slate-300'" @click="toggleLive()"
+                x-text="live ? 'Live detection on' : 'Live detection off'"></button>
+              <button type="button" x-show="running" class="rounded-md bg-blue-600 px-2.5 py-1.5 font-medium text-white hover:bg-blue-500" @click="openRegion(null)">Analyze frame</button>
+              <label x-show="running" class="flex items-center gap-1 text-slate-400">Min
+                <input type="range" min="0.1" max="0.95" step="0.05" :value="threshold" @change="setThreshold($event.target.value)">
+                <span x-text="Math.round(threshold * 100) + '%'"></span></label>
+              <span x-show="running && lastMs" class="ml-auto text-slate-500" x-text="lastMs + ' ms · ' + fps.toFixed(1) + ' fps' + (source ? ' · ' + source : '')"></span>
+            </div>
+            <div x-show="error" class="mt-2 rounded bg-red-900/40 px-2 py-1 text-xs text-red-200" x-text="error"></div>
+          </div>
+
+          <!-- Tap sheet: OCR / AI on the selected region -->
+          <div x-show="sheet.open" x-cloak class="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center" @click.self="closeSheet()">
+            <div class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-xl border border-slate-700 bg-slate-900 p-4 sm:rounded-xl space-y-3">
+              <div class="flex items-center gap-2">
+                <h3 class="mr-auto text-sm font-semibold" x-text="sheet.label ? 'Analyze: ' + sheet.label : 'Analyze frame'"></h3>
+                <button type="button" class="text-slate-400 hover:text-slate-200" @click="closeSheet()">Close</button>
+              </div>
+              <img :src="sheet.crop" alt="Selected region" class="max-h-48 w-full rounded object-contain bg-black">
+              <div class="grid grid-cols-2 gap-2">
+                <template x-for="m in modes" :key="m.id">
+                  <button type="button" class="rounded-md border px-2 py-2 text-left text-xs"
+                    :class="sheet.mode === m.id ? 'border-blue-500 bg-blue-500/10 text-slate-100' : 'border-slate-700 text-slate-300 hover:bg-slate-800'"
+                    @click="setMode(m.id)">
+                    <span class="block font-medium" x-text="m.label"></span>
+                    <span class="block text-[11px] text-slate-400" x-text="m.hint"></span>
+                  </button>
+                </template>
+              </div>
+              <div x-show="modeNeedsLlm()" class="space-y-2">
+                <input type="text" class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm" x-model="sheet.prompt"
+                  placeholder="Question (optional), e.g. What is the expiry date?" @keydown.enter="analyze()">
+                <select class="w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" :value="sheet.model" @change="setModel($event.target.value)">
+                  <option value="">Model: automatic</option>
+                  <template x-for="m in models" :key="m.name"><option :value="m.name" x-text="modelLabel(m)"></option></template>
+                </select>
+              </div>
+              <button type="button" class="w-full rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+                :disabled="sheet.busy" @click="analyze()" x-text="sheet.busy ? 'Working…' : 'Run'"></button>
+              <div x-show="sheet.error" class="rounded bg-red-900/40 px-2 py-1 text-xs text-red-200" x-text="sheet.error"></div>
+              <template x-if="sheet.result">
+                <div class="space-y-2 text-sm">
+                  <div x-show="sheet.result.answer" class="rounded-md bg-slate-800/60 p-2">
+                    <div class="mb-1 text-[11px] text-slate-400" x-text="'AI' + (sheet.result.model ? ' · ' + sheet.result.model : '')"></div>
+                    <div class="whitespace-pre-wrap" x-text="sheet.result.answer"></div>
+                  </div>
+                  <div x-show="sheet.result.ocr" class="rounded-md bg-slate-800/60 p-2">
+                    <div class="mb-1 text-[11px] text-slate-400">Text (OCR)</div>
+                    <div class="whitespace-pre-wrap font-mono text-xs" x-text="(sheet.result.ocr && sheet.result.ocr.text) || 'No text found.'"></div>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
+                    <button type="button" class="rounded-md border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800" @click="copy(resultText())">Copy</button>
+                    <button type="button" class="rounded-md border border-slate-700 px-2.5 py-1.5 text-slate-200 hover:bg-slate-800" @click="speak(sheet.result.answer || (sheet.result.ocr && sheet.result.ocr.text))">Read aloud</button>
+                    <span class="ml-auto text-slate-500" x-text="sheet.result.elapsed_ms + ' ms · ' + sheet.result.source"></span>
+                  </div>
+                </div>
+              </template>
+            </div>
           </div>
         </div>
 

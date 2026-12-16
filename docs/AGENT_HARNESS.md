@@ -87,6 +87,12 @@ Mobile records with MediaRecorder, transcribes and sends the text as a message. 
 be read aloud (server TTS, falling back to the browser's `speechSynthesis`). Limits: 8 MB
 audio, 4000 TTS characters.
 
+## Camera vision
+
+The mobile app's **Camera** tab sends frames over the same device link to the paired desktop
+for object detection, OCR and image questions (paired devices only, never swarms). See
+[CAMERA_VISION.md](CAMERA_VISION.md).
+
 ## Files
 
 `<data_dir>` = `MTRXAI_AGENT_DATA_DIR` or the folder of the client config.
