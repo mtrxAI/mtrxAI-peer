@@ -17,6 +17,7 @@ pub mod schedule;
 pub mod session;
 pub mod speech;
 pub mod tools;
+pub mod vision;
 
 use crate::llm_proxy::ProxyState;
 use config::{now_secs, AgentHarnessConfig, ApprovalMode};

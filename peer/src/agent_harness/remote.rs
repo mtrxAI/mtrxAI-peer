@@ -124,6 +124,15 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
     if speech {
         return true;
     }
+    // Camera vision: paired devices only (images never go to swarm members).
+    if m == "POST"
+        && matches!(p, "/api/client/vision/detect" | "/api/client/vision/ocr" | "/api/client/vision/analyze")
+    {
+        return true;
+    }
+    if m == "GET" && p == "/api/client/vision/status" {
+        return true;
+    }
     if m == "GET"
         && matches!(
             p,
@@ -604,6 +613,11 @@ mod tests {
         assert!(!remote_route_allowed("GET", "/api/client/agent/sessions", false));
         assert!(remote_route_allowed("POST", "/api/client/speech/transcribe", false));
         assert!(!remote_route_allowed("GET", "/api/client/speech/transcribe", false));
+        assert!(remote_route_allowed("POST", "/api/client/vision/analyze", true));
+        assert!(remote_route_allowed("POST", "/api/client/vision/detect", true));
+        assert!(remote_route_allowed("GET", "/api/client/vision/status", true));
+        assert!(!remote_route_allowed("POST", "/api/client/vision/prepare", true));
+        assert!(!remote_route_allowed("POST", "/api/client/vision/detect", false), "never over swarms");
     }
 
     #[test]

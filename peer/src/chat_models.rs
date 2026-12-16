@@ -21,6 +21,9 @@ pub struct ChatModelEntry {
     pub source_label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loaded: Option<bool>,
+    /// The model accepts images (Ollama `vision` capability or a `vision` flag on the entry).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
 }
 
 fn model_name(m: &Value) -> Option<&str> {
@@ -45,6 +48,21 @@ fn is_chat_capable(m: &Value) -> bool {
         return !is_embed_only(Some(m));
     }
     true
+}
+
+/// `Some(true)` when the catalog says the model takes images, `Some(false)` when it lists
+/// capabilities without `vision`, `None` when unknown.
+pub fn vision_flag(m: &Value) -> Option<bool> {
+    for v in [m.get("vision"), m.pointer("/_status/vision")].into_iter().flatten() {
+        if let Some(b) = v.as_bool() {
+            return Some(b);
+        }
+    }
+    let caps = m
+        .pointer("/_show_info/capabilities")
+        .or_else(|| m.get("capabilities"))
+        .and_then(|c| c.as_array())?;
+    Some(caps.iter().any(|c| c.as_str().map(|s| s.eq_ignore_ascii_case("vision")).unwrap_or(false)))
 }
 
 fn loaded_flag(m: &Value) -> Option<bool> {
@@ -155,6 +173,7 @@ pub fn build_chat_models(
                 source_kind: kind,
                 source_label,
                 loaded: loaded_flag(m),
+                vision: vision_flag(m),
             },
         );
     }
@@ -177,6 +196,7 @@ pub fn build_chat_models(
                 source_kind,
                 source_label,
                 loaded: loaded_flag(m),
+                vision: vision_flag(m),
             },
         );
     }
@@ -190,6 +210,15 @@ pub fn build_chat_models(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vision_flag_from_capabilities_or_flag() {
+        assert_eq!(vision_flag(&json!({"_show_info": {"capabilities": ["completion", "vision"]}})), Some(true));
+        assert_eq!(vision_flag(&json!({"capabilities": ["completion"]})), Some(false));
+        assert_eq!(vision_flag(&json!({"vision": true})), Some(true));
+        assert_eq!(vision_flag(&json!({"_status": {"vision": false}})), Some(false));
+        assert_eq!(vision_flag(&json!({"name": "x"})), None);
+    }
 
     #[test]
     fn hosted_kinds_are_remote() {

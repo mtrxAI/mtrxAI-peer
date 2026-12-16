@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Camera vision** (`docs/CAMERA_VISION.md`, target 0.6.0): new **Camera** tab with live object detection on the camera video (RF-DETR, 80 COCO classes) and OCR (PP-OCRv5, English). Tap a box to read its text, ask a vision LLM about it, or both, or send only the recognized text to any chat model. Inference runs on peers with ONNX Runtime (downloaded on first use, SHA-256 checked); the phone uses its paired desktop over the device link. Never shared with swarms.
+- `/api/client/vision/{status,prepare,detect,ocr,analyze}`; chat model list marks models that accept images (`vision`).
 - Sealed inference over swarms and clusters (`mtrxai-sealed-v1`): providers advertise their inference cell's key (swarm catalog, or the cluster connect approval relayed by the lobby); consumers encrypt requests to the cell, so the provider peer only relays ciphertext. Policy via `MTRXAI_SEALED_INFERENCE` (`auto` default, `require`, `attested`, `off`). See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md).
 - Trust-on-first-use pinning of the cell's TPM identity and measured-boot digest per provider; a change (or a downgrade to no evidence) makes the consumer refuse to send.
 - `MTRXAI_INFERENCE_CELL_TOKEN` / `MTRXAI_INFERENCE_CELL_ADMIN_TOKEN` (and `_FILE`) for the cell set by `MTRXAI_INFERENCE_CELL_URL`.

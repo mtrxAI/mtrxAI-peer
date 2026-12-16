@@ -1,9 +1,12 @@
-//! HTTP routes for the agent harness, pairing/remote control and speech (`/api/client/agent/*`,
-//! `/api/client/speech/*`; `/api/peer/*` aliases work through the existing middleware).
+//! HTTP routes for the agent harness, pairing/remote control, speech and camera vision
+//! (`/api/client/agent/*`, `/api/client/speech/*`, `/api/client/vision/*`; `/api/peer/*` aliases
+//! work through the existing middleware).
 
-use super::config::{AgentHarnessConfig, ApprovalMode, SpeechConfig};
+use super::config::{AgentHarnessConfig, ApprovalMode, SpeechConfig, VisionConfig};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
+use super::vision;
+use mtrxai_protocol::vision::{AnalyzeRequest, DetectRequest, OcrRequest};
 use super::{harness, sandbox, CreateSessionRequest};
 use crate::llm_proxy::ProxyState;
 use axum::{
@@ -75,6 +78,14 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/speech/status", get(get_speech_status))
         .route("/api/client/speech/transcribe", post(post_transcribe))
         .route("/api/client/speech/synthesize", post(post_synthesize))
+        .route("/api/client/vision/status", get(get_vision_status))
+        .route("/api/client/vision/prepare", post(post_vision_prepare))
+        .route("/api/client/vision/detect", post(post_vision_detect))
+        .route("/api/client/vision/ocr", post(post_vision_ocr))
+        .route("/api/client/vision/analyze", post(post_vision_analyze))
+        .route("/assets/camera.js", get(camera_js))
+        // Camera frames are sent as base64 JSON (up to ~2 MB).
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -84,6 +95,13 @@ async fn agents_js() -> impl axum::response::IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
         include_str!("../../ui/v2/agents.js"),
+    )
+}
+
+async fn camera_js() -> impl axum::response::IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        include_str!("../../ui/v2/camera.js"),
     )
 }
 
@@ -140,8 +158,8 @@ fn redacted_config(cfg: &AgentHarnessConfig) -> Value {
             r.as_object_mut().map(|o| o.remove("secret"));
         }
     }
-    for k in ["stt", "tts"] {
-        if let Some(ep) = v.pointer_mut(&format!("/speech/{k}")).and_then(|e| e.as_object_mut()) {
+    for k in ["/speech/stt", "/speech/tts", "/vision/endpoint"] {
+        if let Some(ep) = v.pointer_mut(k).and_then(|e| e.as_object_mut()) {
             if ep.get("api_key").map(|k| !k.is_null()).unwrap_or(false) {
                 ep.insert("api_key".into(), json!("********"));
             }
@@ -176,6 +194,7 @@ struct ConfigUpdate {
     default_model: Option<String>,
     system_prompt_extra: Option<String>,
     speech: Option<SpeechConfig>,
+    vision: Option<VisionConfig>,
     mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     skills_dir: Option<String>,
     relay_addrs: Option<Vec<String>>,
@@ -255,6 +274,23 @@ async fn put_config(
             }
         }
         cfg.speech = sp;
+    }
+    if let Some(mut vi) = u.vision {
+        if vi.endpoint.api_key.as_deref() == Some("********") {
+            vi.endpoint.api_key = cfg.vision.endpoint.api_key.clone();
+        }
+        vi.score_threshold = vi.score_threshold.clamp(0.05, 0.99);
+        vi.threads = vi.threads.min(64);
+        if vision::catalog::detect_model(&vi.detect_model).is_none() {
+            return Err(bad(format!("unknown detection model '{}'", vi.detect_model)));
+        }
+        if vision::catalog::ocr_model(&vi.ocr_model).is_none() {
+            return Err(bad(format!("unknown OCR model '{}'", vi.ocr_model)));
+        }
+        for m in [&mut vi.chat_model, &mut vi.text_model] {
+            *m = m.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        cfg.vision = vi;
     }
     if let Some(servers) = u.mcp_servers {
         let mut names = std::collections::HashSet::new();
@@ -665,6 +701,61 @@ async fn post_synthesize(
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
 }
 
+// ------------------------------------------------------------------ vision
+
+/// Bad input (size, encoding) is the caller's fault; anything else is an upstream failure.
+fn vision_err(e: String) -> (StatusCode, Json<Value>) {
+    let status = if e.starts_with("image ") || e.starts_with("unsupported image") {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    err(status, e)
+}
+
+async fn get_vision_status(State(state): State<ProxyState>) -> ApiResult {
+    Ok(Json(vision::status(&state).await))
+}
+
+async fn post_vision_prepare(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
+    local_only(&headers)?;
+    let v = vision::prepare(&state).await.map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(v))
+}
+
+async fn post_vision_detect(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(req): Json<DetectRequest>,
+) -> ApiResult {
+    let r = vision::detect(&state, req, remote_device(&headers).is_some())
+        .await
+        .map_err(vision_err)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+async fn post_vision_ocr(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(req): Json<OcrRequest>,
+) -> ApiResult {
+    let r = vision::ocr(&state, req, remote_device(&headers).is_some())
+        .await
+        .map_err(vision_err)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
+async fn post_vision_analyze(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(req): Json<AnalyzeRequest>,
+) -> ApiResult {
+    let r = vision::analyze(&state, req, remote_device(&headers).is_some())
+        .await
+        .map_err(vision_err)?;
+    Ok(Json(serde_json::to_value(r).unwrap_or_default()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,8 +773,10 @@ mod tests {
             link_peer_id: None,
         });
         cfg.speech.stt.api_key = Some("k".into());
+        cfg.vision.endpoint.api_key = Some("visionsecret".into());
         let v = redacted_config(&cfg).to_string();
         assert!(!v.contains("topsecret"));
+        assert!(!v.contains("visionsecret"));
         assert!(v.contains("********"));
     }
 }

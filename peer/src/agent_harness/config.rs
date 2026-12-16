@@ -72,6 +72,9 @@ pub struct AgentHarnessConfig {
     pub relay_addrs: Vec<String>,
     #[serde(default)]
     pub speech: SpeechConfig,
+    /// Camera vision: object detection, OCR and image questions.
+    #[serde(default)]
+    pub vision: VisionConfig,
     /// MCP servers offered to agent sessions.
     #[serde(default)]
     pub mcp_servers: Vec<super::mcp::McpServerConfig>,
@@ -169,6 +172,80 @@ impl Default for SpeechConfig {
     fn default() -> Self {
         serde_json::from_str("{}").expect("defaults")
     }
+}
+
+/// Camera vision engines (see `super::vision`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisionConfig {
+    /// Run the built-in ONNX engines (detection + OCR) on this peer. On devices without a
+    /// supported ONNX Runtime (e.g. Android) requests go to paired peers instead.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Download ONNX Runtime and the models on first use (pinned URLs, SHA-256 checked).
+    #[serde(default = "default_true")]
+    pub auto_download: bool,
+    /// Folder for the runtime and models (default `<data dir>/vision`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<String>,
+    /// Use this ONNX Runtime library instead of downloading one (`ORT_DYLIB_PATH` also works).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ort_library: Option<String>,
+    /// Detection model id from the catalog.
+    #[serde(default = "default_detect_model")]
+    pub detect_model: String,
+    /// OCR model id from the catalog.
+    #[serde(default = "default_ocr_model")]
+    pub ocr_model: String,
+    /// Minimum detection confidence.
+    #[serde(default = "default_score_threshold")]
+    pub score_threshold: f32,
+    /// CPU threads per inference (0 = ONNX Runtime default).
+    #[serde(default)]
+    pub threads: usize,
+    /// External server implementing the same `/detect` and `/ocr` JSON contract (takes
+    /// precedence over the built-in engines when set).
+    #[serde(default)]
+    pub endpoint: VisionEndpoint,
+    /// Chat model for questions about images (must accept images); auto-picked when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_model: Option<String>,
+    /// Chat model for questions about recognized text only; auto-picked when empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_model: Option<String>,
+    /// Fall back to paired remotes (e.g. the desktop) when this peer cannot serve a request.
+    #[serde(default = "default_true")]
+    pub use_paired_remotes: bool,
+}
+
+impl Default for VisionConfig {
+    fn default() -> Self {
+        serde_json::from_str("{}").expect("defaults")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VisionEndpoint {
+    /// Base URL; the peer calls `<url>/detect` and `<url>/ocr`.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+impl VisionEndpoint {
+    pub fn is_configured(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+}
+
+fn default_detect_model() -> String {
+    "rfdetr-nano-int8".to_string()
+}
+fn default_ocr_model() -> String {
+    "ppocrv5-mobile-en".to_string()
+}
+fn default_score_threshold() -> f32 {
+    0.5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,6 +360,9 @@ mod tests {
         assert!(cfg.paired_devices.is_empty());
         assert!(!cfg.speech.share_with_swarm);
         assert!(cfg.speech.use_paired_remotes);
+        assert!(cfg.vision.enabled && cfg.vision.use_paired_remotes);
+        assert!(!cfg.vision.endpoint.is_configured());
+        assert_eq!(cfg.vision.detect_model, "rfdetr-nano-int8");
     }
 
     #[test]

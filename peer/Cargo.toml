@@ -50,6 +50,16 @@ chacha20poly1305 = "0.10"
 hmac = "0.12"
 rand = "0.8"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+# Camera vision (object detection + OCR): ONNX Runtime loaded at run time (no native build step).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde_yaml = "0.9"
+
+[features]
+default = ["vision-onnx"]
+# In-process ONNX engines for camera vision (detect / OCR). Without it, only external
+# vision endpoints and paired peers are used.
+vision-onnx = ["dep:ort"]
 
 [build-dependencies]
 uuid = { version = "1.23.3", features = ["v4"] }
