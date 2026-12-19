@@ -30,6 +30,9 @@ pub struct SessionMeta {
     pub network: String,
     pub mounts: Vec<MountSpec>,
     pub workdir: String,
+    /// Container sandbox (default for sessions saved before host mode existed) or host.
+    #[serde(default)]
+    pub execution: super::runtime::ExecutionMode,
     pub approval_mode: ApprovalMode,
     pub container: String,
     pub created_at: u64,
@@ -378,7 +381,7 @@ mod tests {
     fn events_are_capped_and_sequenced() {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
-            network: "none".into(), mounts: vec![], workdir: "/workspace".into(),
+            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(),
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![],

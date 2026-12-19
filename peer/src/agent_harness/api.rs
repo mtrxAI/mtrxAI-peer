@@ -7,7 +7,7 @@ use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
 use super::vision;
 use mtrxai_protocol::vision::{AnalyzeRequest, DetectRequest, OcrRequest};
-use super::{harness, sandbox, CreateSessionRequest};
+use super::{harness, CreateSessionRequest};
 use crate::llm_proxy::ProxyState;
 use axum::{
     extract::{Path, Query, State},
@@ -118,7 +118,10 @@ async fn qrcode_js() -> impl axum::response::IntoResponse {
 async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
     let h = harness(&state);
     let cfg = h.config.read().await.clone();
-    let docker = sandbox::docker_server_version(&cfg.docker_bin).await;
+    let engine = h.detect_container_engine().await;
+    let remote = remote_device(&headers).is_some();
+    let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
+    let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
     let peer_id = state.client_config.read().await.peer_id.clone();
     let has_remote_speech = cfg.speech.use_paired_remotes && !cfg.remotes.is_empty()
         || !cfg.speech.remote_peers.is_empty();
@@ -126,9 +129,17 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "enabled": cfg.enabled,
         "peer_id": peer_id,
         "remote_caller": remote_device(&headers).is_some(),
-        "docker": match docker {
-            Ok(v) => json!({"available": true, "version": v}),
+        // `docker` is kept for older clients; it describes whichever engine was found.
+        "docker": match &engine {
+            Ok(d) => json!({"available": true, "version": d.version, "engine": d.cli.flavor, "path": d.cli.program}),
             Err(e) => json!({"available": false, "error": e}),
+        },
+        "execution": {
+            "default": cfg.default_execution,
+            "host_allowed": host_allowed,
+            "host_available": host_allowed && host_shell.is_ok(),
+            "host_error": host_shell.as_ref().err(),
+            "remote_host_allowed": cfg.allow_host_for_remote,
         },
         "default_image": cfg.default_image,
         "default_network": cfg.default_network,
@@ -181,6 +192,10 @@ struct ConfigUpdate {
     enabled: Option<bool>,
     docker_bin: Option<String>,
     docker_runtime: Option<String>,
+    container_engine: Option<super::runtime::Engine>,
+    default_execution: Option<super::runtime::ExecutionMode>,
+    allow_host_for_remote: Option<bool>,
+    host_shell: Option<String>,
     default_image: Option<String>,
     default_network: Option<String>,
     run_as_host_user: Option<bool>,
@@ -213,6 +228,18 @@ async fn put_config(
     }
     if let Some(v) = u.docker_bin.filter(|s| !s.trim().is_empty()) {
         cfg.docker_bin = v.trim().to_string();
+    }
+    if let Some(v) = u.container_engine {
+        cfg.container_engine = v;
+    }
+    if let Some(v) = u.default_execution {
+        cfg.default_execution = v;
+    }
+    if let Some(v) = u.allow_host_for_remote {
+        cfg.allow_host_for_remote = v;
+    }
+    if let Some(v) = u.host_shell {
+        cfg.host_shell = Some(v.trim().to_string()).filter(|s| !s.is_empty());
     }
     if let Some(v) = u.docker_runtime {
         cfg.docker_runtime = Some(v.trim().to_string()).filter(|s| !s.is_empty());

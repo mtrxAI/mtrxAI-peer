@@ -1,7 +1,10 @@
-//! Docker sandbox lifecycle: one long-lived container per agent session, tools run through
-//! `docker exec` with arguments passed as argv (never through a host shell).
+//! Sandbox lifecycle: one long-lived container per agent session (Docker, Podman or nerdctl),
+//! tools run through `<cli> exec` with arguments passed as argv (never through a host shell).
+//! Sessions in host mode skip the container and run the same POSIX scripts with the host's `sh`
+//! in the session's working directory.
 
 use super::mounts::MountSpec;
+use super::runtime::{ContainerCli, Flavor, HostShell};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -11,14 +14,21 @@ use tokio::process::Command;
 pub const MAX_EXEC_OUTPUT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone)]
+pub enum Backend {
+    Container(ContainerCli),
+    Host(HostShell),
+}
+
+#[derive(Debug, Clone)]
 pub struct SandboxSpec {
-    pub docker_bin: String,
+    pub backend: Backend,
     pub runtime: Option<String>,
     pub container_name: String,
     pub session_id: String,
     pub image: String,
     pub network: String,
     pub mounts: Vec<MountSpec>,
+    /// Container path, or the host folder for host sessions.
     pub workdir: String,
     pub memory: String,
     pub cpus: String,
@@ -47,18 +57,18 @@ pub fn container_name_for(session_id: &str) -> String {
     format!("mtrxai-agent-{short}")
 }
 
-/// Returns the docker server version, or an error explaining why Docker is unusable.
-pub async fn docker_server_version(docker_bin: &str) -> Result<String, String> {
-    let out = run_docker(
-        docker_bin,
-        &["version", "--format", "{{.Server.Version}}"],
-        Duration::from_secs(10),
-    )
-    .await?;
-    if out.success() {
-        Ok(out.stdout.trim().to_string())
-    } else {
-        Err(first_line(&out.stderr).unwrap_or_else(|| "docker daemon not reachable".into()))
+impl SandboxSpec {
+    pub fn is_host(&self) -> bool {
+        matches!(self.backend, Backend::Host(_))
+    }
+
+    /// Path of a mount as the tools see it (host folder in host mode).
+    pub fn visible_path(&self, m: &MountSpec) -> String {
+        if self.is_host() {
+            m.host.clone()
+        } else {
+            m.container.clone()
+        }
     }
 }
 
@@ -66,8 +76,8 @@ fn first_line(s: &str) -> Option<String> {
     s.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string)
 }
 
-async fn run_docker(docker_bin: &str, args: &[&str], timeout: Duration) -> Result<ExecOutput, String> {
-    let mut cmd = Command::new(docker_bin);
+async fn run_cli(cli: &ContainerCli, args: &[&str], timeout: Duration) -> Result<ExecOutput, String> {
+    let mut cmd = cli.command();
     cmd.args(args);
     run_command(cmd, None, timeout).await
 }
@@ -156,8 +166,8 @@ fn host_user() -> Option<String> {
     None
 }
 
-/// Build `docker run` arguments for a session container.
-pub fn run_args(spec: &SandboxSpec) -> Vec<String> {
+/// Build `<cli> run` arguments for a session container.
+pub fn run_args(spec: &SandboxSpec, flavor: Flavor) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "run".into(),
         "-d".into(),
@@ -198,6 +208,10 @@ pub fn run_args(spec: &SandboxSpec) -> Vec<String> {
     }
     if spec.run_as_host_user {
         if let Some(user) = host_user() {
+            if flavor == Flavor::Podman {
+                // Rootless Podman: map the host user to the same uid inside the container.
+                args.push("--userns=keep-id".into());
+            }
             args.push("--user".into());
             args.push(user);
             // Arbitrary uids have no passwd entry / home in most images.
@@ -224,10 +238,17 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Start (or create) the session container.
+/// Start (or create) the session container; host sessions only need their folder.
 pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
-    let inspect = run_docker(
-        &spec.docker_bin,
+    let cli = match &spec.backend {
+        Backend::Host(_) => {
+            return std::fs::create_dir_all(&spec.workdir)
+                .map_err(|e| format!("working directory '{}' is not usable: {e}", spec.workdir));
+        }
+        Backend::Container(cli) => cli,
+    };
+    let inspect = run_cli(
+        cli,
         &["inspect", "-f", "{{.State.Running}}", &spec.container_name],
         Duration::from_secs(15),
     )
@@ -236,60 +257,98 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
         if inspect.stdout.trim() == "true" {
             return Ok(());
         }
-        let start = run_docker(
-            &spec.docker_bin,
-            &["start", &spec.container_name],
-            Duration::from_secs(60),
-        )
-        .await?;
+        let start = run_cli(cli, &["start", &spec.container_name], Duration::from_secs(60)).await?;
         if start.success() {
             return Ok(());
         }
         // Stale container (e.g. a mount source vanished): recreate.
-        let _ = remove(&spec.docker_bin, &spec.container_name).await;
+        let _ = remove(cli, &spec.container_name).await;
     }
-    let args = run_args(spec);
+    let args = run_args(spec, cli.flavor);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // First run may pull the image.
-    let out = run_docker(&spec.docker_bin, &arg_refs, Duration::from_secs(900)).await?;
+    let out = run_cli(cli, &arg_refs, Duration::from_secs(900)).await?;
     if out.success() {
         Ok(())
     } else {
         Err(format!(
-            "docker run failed: {}",
+            "{} run failed: {}",
+            cli.flavor.name(),
             first_line(&out.stderr).unwrap_or_else(|| format!("exit {:?}", out.code))
         ))
     }
 }
 
-pub async fn remove(docker_bin: &str, container: &str) -> Result<(), String> {
-    let out = run_docker(docker_bin, &["rm", "-f", container], Duration::from_secs(60)).await?;
-    if out.success() || out.stderr.contains("No such container") {
+fn is_missing_container(stderr: &str) -> bool {
+    let e = stderr.to_ascii_lowercase();
+    e.contains("no such container") || e.contains("no container with name or id") || e.contains("not found")
+}
+
+pub async fn remove(cli: &ContainerCli, container: &str) -> Result<(), String> {
+    let out = run_cli(cli, &["rm", "-f", container], Duration::from_secs(60)).await?;
+    if out.success() || is_missing_container(&out.stderr) {
         Ok(())
     } else {
         Err(first_line(&out.stderr).unwrap_or_default())
     }
 }
 
-pub async fn stop(docker_bin: &str, container: &str) -> Result<(), String> {
-    let _ = run_docker(docker_bin, &["stop", "-t", "2", container], Duration::from_secs(30)).await?;
+pub async fn stop(cli: &ContainerCli, container: &str) -> Result<(), String> {
+    let _ = run_cli(cli, &["stop", "-t", "2", container], Duration::from_secs(30)).await?;
     Ok(())
 }
 
-/// `docker exec -i -w <workdir> <container> argv...`
+/// Command that runs `argv` in the session: `<cli> exec -i -w <workdir> <container> argv…`, or
+/// on the host with `sh` from [`HostShell`] when `argv[0]` is `sh`.
+pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &[(String, String)]) -> Command {
+    match &spec.backend {
+        Backend::Container(cli) => {
+            let mut cmd = cli.command();
+            cmd.arg("exec");
+            if interactive {
+                cmd.arg("-i");
+            }
+            cmd.args(["-w", &spec.workdir]);
+            for (k, v) in env {
+                cmd.arg("-e").arg(format!("{k}={v}"));
+            }
+            cmd.arg(&spec.container_name);
+            cmd.args(argv);
+            cmd
+        }
+        Backend::Host(shell) => {
+            let mut cmd = match argv.first() {
+                Some(&"sh") | None => {
+                    let mut c = shell.command();
+                    c.args(argv.iter().skip(1));
+                    c
+                }
+                // Anything else goes through the shell too, so PATH lookup (and `.cmd`
+                // wrappers on Windows) behave like in a terminal.
+                Some(_) => {
+                    let mut c = shell.command();
+                    c.args(["-c", r#"exec "$@""#, "sh"]);
+                    c.args(argv);
+                    c
+                }
+            };
+            cmd.current_dir(&spec.workdir);
+            for (k, v) in env {
+                cmd.env(k, v);
+            }
+            cmd
+        }
+    }
+}
+
+/// Run `argv` in the session (container or host) and collect its output.
 pub async fn exec(
     spec: &SandboxSpec,
     argv: &[&str],
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<ExecOutput, String> {
-    let mut cmd = Command::new(&spec.docker_bin);
-    cmd.arg("exec");
-    if stdin.is_some() {
-        cmd.arg("-i");
-    }
-    cmd.args(["-w", &spec.workdir, &spec.container_name]);
-    cmd.args(argv);
+    let cmd = exec_command(spec, argv, stdin.is_some(), &[]);
     // docker exec itself gets a little extra headroom over the in-container `timeout`.
     run_command(cmd, stdin, timeout + Duration::from_secs(10)).await
 }
@@ -314,7 +373,11 @@ mod tests {
 
     fn spec() -> SandboxSpec {
         SandboxSpec {
-            docker_bin: "docker".into(),
+            backend: Backend::Container(ContainerCli {
+                program: "docker".into(),
+                flavor: Flavor::Docker,
+                extra_path: Vec::new(),
+            }),
             runtime: Some("runsc".into()),
             container_name: container_name_for("abc-123"),
             session_id: "abc-123".into(),
@@ -334,7 +397,7 @@ mod tests {
 
     #[test]
     fn run_args_are_hardened() {
-        let args = run_args(&spec());
+        let args = run_args(&spec(), Flavor::Docker);
         let joined = args.join(" ");
         assert!(joined.contains("--network none"));
         assert!(joined.contains("--cap-drop ALL"));
@@ -344,6 +407,38 @@ mod tests {
         assert!(joined.contains("type=bind,source=/data,target=/data,readonly"));
         assert!(!joined.contains("docker.sock"));
         assert_eq!(container_name_for("abc-123"), "mtrxai-agent-abc123");
+    }
+
+    #[test]
+    fn podman_keeps_host_user_mapping() {
+        let mut s = spec();
+        s.run_as_host_user = true;
+        let args = run_args(&s, Flavor::Podman).join(" ");
+        if super::host_user().is_some() {
+            assert!(args.contains("--userns=keep-id"));
+        }
+        assert!(!run_args(&s, Flavor::Docker).join(" ").contains("keep-id"));
+    }
+
+    #[tokio::test]
+    async fn host_backend_runs_scripts_in_workdir() {
+        if !cfg!(unix) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mtrxai-host-{}", std::process::id()));
+        let mut s = spec();
+        s.workdir = dir.to_string_lossy().to_string();
+        s.backend = Backend::Host(crate::agent_harness::runtime::find_host_shell(None).unwrap());
+        ensure_running(&s).await.unwrap();
+        let out = exec_script(&s, r#"printf '%s' "$1" > f.txt && pwd && cat f.txt"#, &["hi"], None, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(out.success(), "{out:?}");
+        assert!(out.stdout.contains("hi"));
+        assert!(dir.join("f.txt").is_file());
+        let out = exec(&s, &["echo", "argv"], None, Duration::from_secs(10)).await.unwrap();
+        assert_eq!(out.stdout.trim(), "argv");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

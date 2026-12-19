@@ -12,6 +12,7 @@ pub mod link;
 pub mod mcp;
 pub mod mounts;
 pub mod remote;
+pub mod runtime;
 pub mod sandbox;
 pub mod schedule;
 pub mod session;
@@ -48,6 +49,8 @@ pub struct AgentHarness {
     pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
     pub http: reqwest::Client,
     pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
+    /// Last container CLI that answered (cleared when the settings change or it stops working).
+    container_cli: RwLock<Option<runtime::ContainerCli>>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -66,6 +69,9 @@ pub struct CreateSessionRequest {
     pub workdir: Option<String>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
+    /// `container` (default from settings) or `host` (directly on this computer).
+    #[serde(default)]
+    pub execution: Option<runtime::ExecutionMode>,
     /// Optional first prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -98,13 +104,67 @@ impl AgentHarness {
                 .build()
                 .unwrap_or_default(),
             nonces: tokio::sync::Mutex::new(HashMap::new()),
+            container_cli: RwLock::new(None),
         }
     }
 
     pub async fn save_config(&self, cfg: AgentHarnessConfig) -> Result<(), String> {
         config::save(&cfg).map_err(|e| e.to_string())?;
         *self.config.write().await = cfg;
+        *self.container_cli.write().await = None;
         Ok(())
+    }
+
+    /// Probe the configured container engine (always fresh) and remember the result.
+    pub async fn detect_container_engine(&self) -> Result<runtime::Detected, String> {
+        let (engine, bin) = {
+            let c = self.config.read().await;
+            (c.container_engine, c.docker_bin.clone())
+        };
+        let res = runtime::detect(engine, &bin).await;
+        *self.container_cli.write().await = res.as_ref().ok().map(|d| d.cli.clone());
+        res
+    }
+
+    /// Container CLI to use, detecting it on first use.
+    pub async fn container_cli(&self) -> Result<runtime::ContainerCli, String> {
+        if let Some(c) = self.container_cli.read().await.clone() {
+            return Ok(c);
+        }
+        self.detect_container_engine().await.map(|d| d.cli)
+    }
+
+    /// Whether a caller may start a host session.
+    pub fn host_allowed(cfg: &AgentHarnessConfig, remote: bool) -> bool {
+        !remote || cfg.allow_host_for_remote
+    }
+
+    /// Host folder a host session works in: the mount holding the requested container workdir,
+    /// else a private scratch folder.
+    fn host_workdir(meta: &SessionMeta) -> String {
+        let wd = meta.workdir.trim_end_matches('/');
+        let hit = meta
+            .mounts
+            .iter()
+            .filter(|m| m.container != context::SKILLS_MOUNT)
+            .filter_map(|m| {
+                let c = m.container.trim_end_matches('/');
+                let rest = if wd == c {
+                    Some("")
+                } else {
+                    wd.strip_prefix(c).and_then(|r| r.strip_prefix('/'))
+                }?;
+                Some((c.len(), m, rest))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        match hit {
+            Some((_, m, "")) => m.host.clone(),
+            Some((_, m, rest)) => std::path::Path::new(&m.host)
+                .join(rest.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .to_string_lossy()
+                .to_string(),
+            None => config::workspaces_dir().join(&meta.id).to_string_lossy().to_string(),
+        }
     }
 
     /// Base URL of this peer's own HTTP server (UI API + OpenAI-compatible proxy).
@@ -123,7 +183,19 @@ impl AgentHarness {
             .or(self.state.client_config.read().await.proxy_token.clone())
     }
 
-    pub async fn sandbox_spec(&self, meta: &SessionMeta) -> SandboxSpec {
+    pub async fn sandbox_spec(&self, meta: &SessionMeta) -> Result<SandboxSpec, String> {
+        let backend = match meta.execution {
+            runtime::ExecutionMode::Host => {
+                let cfg = self.config.read().await;
+                if !Self::host_allowed(&cfg, meta.origin_device.is_some()) {
+                    return Err("running agents directly on this computer is not allowed for paired devices \
+(enable it in Agent settings on the desktop)"
+                        .into());
+                }
+                sandbox::Backend::Host(runtime::find_host_shell(cfg.host_shell.as_deref())?)
+            }
+            runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
+        };
         let cfg = self.config.read().await;
         let mut mounts = meta.mounts.clone();
         let skills = cfg.effective_skills_dir();
@@ -136,20 +208,24 @@ impl AgentHarness {
                 });
             }
         }
-        SandboxSpec {
-            docker_bin: cfg.docker_bin.clone(),
+        let workdir = match backend {
+            sandbox::Backend::Host(_) => Self::host_workdir(meta),
+            sandbox::Backend::Container(_) => meta.workdir.clone(),
+        };
+        Ok(SandboxSpec {
+            backend,
             runtime: cfg.docker_runtime.clone(),
             container_name: meta.container.clone(),
             session_id: meta.id.clone(),
             image: meta.image.clone(),
             network: meta.network.clone(),
             mounts,
-            workdir: meta.workdir.clone(),
+            workdir,
             memory: cfg.memory_limit.clone(),
             cpus: cfg.cpu_limit.clone(),
             pids_limit: cfg.pids_limit,
             run_as_host_user: cfg.run_as_host_user,
-        }
+        })
     }
 
     pub async fn list_sessions(&self) -> Vec<SessionMeta> {
@@ -195,13 +271,30 @@ impl AgentHarness {
                 .map(|m| m.container.clone())
                 .unwrap_or_else(|| "/workspace".to_string()),
         };
-        let network = req
-            .network
-            .clone()
-            .unwrap_or_else(|| cfg.default_network.clone());
-        if !matches!(network.as_str(), "bridge" | "none") {
-            return Err("network must be 'bridge' or 'none'".into());
+        let execution = req.execution.unwrap_or(cfg.default_execution);
+        if execution == runtime::ExecutionMode::Host {
+            if !Self::host_allowed(&cfg, remote_device.is_some()) {
+                return Err("this peer does not let paired devices run agents directly on the computer; \
+use a container session or enable it in Agent settings on the desktop"
+                    .into());
+            }
+            runtime::find_host_shell(cfg.host_shell.as_deref())?;
         }
+        let network = match execution {
+            // Host sessions share the computer's network; there is nothing to cut.
+            runtime::ExecutionMode::Host => "host".to_string(),
+            runtime::ExecutionMode::Container => {
+                let n = req
+                    .network
+                    .clone()
+                    .filter(|n| n != "host")
+                    .unwrap_or_else(|| cfg.default_network.clone());
+                if !matches!(n.as_str(), "bridge" | "none") {
+                    return Err("network must be 'bridge' or 'none'".into());
+                }
+                n
+            }
+        };
         let image = req
             .image
             .clone()
@@ -227,6 +320,7 @@ impl AgentHarness {
             network,
             mounts,
             workdir,
+            execution,
             approval_mode: req.approval_mode.clone().unwrap_or(cfg.default_approval.clone()),
             created_at: now,
             updated_at: now,
@@ -306,8 +400,15 @@ impl AgentHarness {
         let _ = self.cancel(id).await;
         let session = self.sessions.write().await.remove(id).ok_or("session not found")?;
         let meta = session.meta().await;
-        let docker = self.config.read().await.docker_bin.clone();
-        let _ = sandbox::remove(&docker, &meta.container).await;
+        if meta.execution == runtime::ExecutionMode::Container {
+            if let Ok(cli) = self.container_cli().await {
+                let _ = sandbox::remove(&cli, &meta.container).await;
+            }
+        } else {
+            // Scratch folder of a host session started without a folder (if any).
+            let scratch = config::workspaces_dir().join(&meta.id);
+            let _ = tokio::fs::remove_dir_all(scratch).await;
+        }
         session.delete_file().await;
         Ok(())
     }
@@ -315,40 +416,65 @@ impl AgentHarness {
     pub async fn stop_container(&self, id: &str) -> Result<(), String> {
         let session = self.get(id).await.ok_or("session not found")?;
         let meta = session.meta().await;
-        let docker = self.config.read().await.docker_bin.clone();
-        sandbox::stop(&docker, &meta.container).await
+        if meta.execution == runtime::ExecutionMode::Host {
+            return Ok(());
+        }
+        sandbox::stop(&self.container_cli().await?, &meta.container).await
     }
 
-    fn system_prompt(meta: &SessionMeta, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+        let host = spec.is_host();
         let mut mounts = String::new();
         if meta.mounts.is_empty() {
-            mounts.push_str("- (no host folders mounted; files only live inside the sandbox)\n");
+            mounts.push_str(if host {
+                "- (no folder chosen; the working directory is a scratch folder)\n"
+            } else {
+                "- (no host folders mounted; files only live inside the sandbox)\n"
+            });
         }
         for m in &meta.mounts {
             let mode = match m.mode {
                 mounts::MountMode::Ro => "read-only",
                 mounts::MountMode::Rw => "read-write",
             };
-            mounts.push_str(&format!("- {} ({mode})\n", m.container));
+            mounts.push_str(&format!("- {} ({mode})\n", spec.visible_path(m)));
         }
         let approval = match meta.approval_mode {
             ApprovalMode::Auto => "Tool calls run without confirmation.",
             ApprovalMode::AskWrites => "File writes, edits and shell commands need the user's approval; if one is denied, adapt instead of retrying the same call.",
             ApprovalMode::ReadOnly => "This session is read-only: inspect and explain, do not try to modify files.",
         };
-        let mut p = format!(
-            "You are a coding agent running on the user's own computer through the mtrxAI peer. \
-Your tools execute inside an isolated Docker container (image `{image}`, network `{net}`).\n\
+        let common = "Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
+and run the project's build or tests with bash after changing code. The user may be following from a phone, \
+so finish with a short plain-language summary of what you did and anything they need to decide.";
+        let mut p = if host {
+            let os = match std::env::consts::OS {
+                "windows" => "Windows (tools run in a POSIX sh from Git for Windows; Windows paths like C:/Users/... work)",
+                "macos" => "macOS",
+                other => other,
+            };
+            format!(
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
+Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
+every change is real and immediate, and the network is the computer's own.\n\
+Working directory: {wd}\nFolders the user chose:\n{mounts}\
+Stay inside these folders unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it. \
+Never touch credentials, SSH keys or system settings, and do not install software system-wide without asking.\n\
+{approval}\n{common}",
+                wd = spec.workdir,
+            )
+        } else {
+            format!(
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
+Your tools execute inside an isolated container (image `{image}`, network `{net}`).\n\
 Working directory: {wd}\nMounted host folders:\n{mounts}\
 Changes outside mounted read-write folders are lost when the session is deleted; read-only mounts cannot be changed.\n\
-{approval}\n\
-Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
-and run the project's build or tests with bash after changing code. The user may be following from a phone, \
-so finish with a short plain-language summary of what you did and anything they need to decide.",
-            image = meta.image,
-            net = meta.network,
-            wd = meta.workdir,
-        );
+{approval}\n{common}",
+                image = meta.image,
+                net = meta.network,
+                wd = meta.workdir,
+            )
+        };
         p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
         if !rt.skills.is_empty() {
             p.push_str("\n\nSkills available (call load_skill before using one):\n");
@@ -489,6 +615,7 @@ so finish with a short plain-language summary of what you did and anything they 
                 req.model = Some(meta.model.clone());
                 req.image = Some(meta.image.clone());
                 req.network = Some(meta.network.clone());
+                req.execution = Some(meta.execution);
                 req.mounts = Some(
                     meta.mounts
                         .iter()
@@ -585,8 +712,19 @@ so finish with a short plain-language summary of what you did and anything they 
         };
         session.set_status(SessionStatus::Starting).await;
         let meta = session.meta().await;
-        let spec = self.sandbox_spec(&meta).await;
+        let spec = match self.sandbox_spec(&meta).await {
+            Ok(s) => s,
+            Err(e) => {
+                session.emit(EventKind::Error { message: format!("Sandbox failed to start: {e}") }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+        };
         if let Err(e) = sandbox::ensure_running(&spec).await {
+            if !spec.is_host() {
+                // The engine may have gone away (Docker Desktop quit): detect again next time.
+                *self.container_cli.write().await = None;
+            }
             session.emit(EventKind::Error { message: format!("Sandbox failed to start: {e}") }).await;
             session.set_status(SessionStatus::Error).await;
             return;
@@ -611,7 +749,7 @@ so finish with a short plain-language summary of what you did and anything they 
                 session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
                 let mut msgs = vec![json!({
                     "role": "system",
-                    "content": Self::system_prompt(&d.meta, extra.as_deref(), &rt),
+                    "content": Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt),
                 })];
                 msgs.extend(d.messages.iter().cloned());
                 (d.meta.model.clone(), d.meta.approval_mode.clone(), msgs)

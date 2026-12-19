@@ -282,7 +282,7 @@ pub fn validate_mounts(
             return Err(format!("container path '{container}' is mounted twice"));
         }
         out.push(MountSpec {
-            host: canonical.to_string_lossy().to_string(),
+            host: super::runtime::plain_path(&canonical.to_string_lossy()),
             container,
             mode: raw.mode,
         });

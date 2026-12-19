@@ -62,13 +62,20 @@ fn unquote(v: &str) -> String {
 }
 
 pub fn skill_roots(spec: &SandboxSpec) -> Vec<String> {
-    let mut roots = vec![SKILLS_MOUNT.to_string()];
+    let mut roots = Vec::new();
+    match spec.mounts.iter().find(|m| m.container == SKILLS_MOUNT) {
+        Some(m) => roots.push(spec.visible_path(m)),
+        // Images may ship their own /skills.
+        None if !spec.is_host() => roots.push(SKILLS_MOUNT.to_string()),
+        None => {}
+    }
     for m in &spec.mounts {
         if m.container == SKILLS_MOUNT {
             continue;
         }
-        roots.push(format!("{}/.agents/skills", m.container));
-        roots.push(format!("{}/.claude/skills", m.container));
+        let base = spec.visible_path(m);
+        roots.push(format!("{base}/.agents/skills"));
+        roots.push(format!("{base}/.claude/skills"));
     }
     roots
 }
