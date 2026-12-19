@@ -137,6 +137,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "allowed_mount_roots": cfg.allowed_mount_roots,
         "approval_modes": ["auto", "ask_writes", "read_only"],
         "mcp_servers": cfg.mcp_servers.iter().filter(|m| m.enabled).map(|m| m.name.clone()).collect::<Vec<_>>(),
+        "multi_model_profiles": cfg.multi_model_profiles,
         "link_peer_id": super::link::get().map(|l| l.peer_id.to_string()),
         "speech": {
             "stt_local": cfg.speech.stt.is_configured(),
@@ -198,6 +199,7 @@ struct ConfigUpdate {
     mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     skills_dir: Option<String>,
     relay_addrs: Option<Vec<String>>,
+    multi_model_profiles: Option<Vec<super::multi_model::MultiModelProfile>>,
 }
 
 async fn put_config(
@@ -302,6 +304,10 @@ async fn put_config(
         }
         cfg.mcp_servers = servers;
     }
+    if let Some(mut profiles) = u.multi_model_profiles {
+        super::multi_model::validate_profiles(&mut profiles).map_err(bad)?;
+        cfg.multi_model_profiles = profiles;
+    }
     if let Some(d) = u.skills_dir {
         cfg.skills_dir = Some(d.trim().to_string()).filter(|d| !d.is_empty());
     }
@@ -386,6 +392,7 @@ async fn get_session(State(state): State<ProxyState>, Path(id): Path<String>) ->
         "session": d.meta,
         "last_seq": d.last_seq(),
         "pending_approvals": pending,
+        "plans": d.plans,
     })))
 }
 

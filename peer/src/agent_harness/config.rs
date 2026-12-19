@@ -78,6 +78,9 @@ pub struct AgentHarnessConfig {
     /// MCP servers offered to agent sessions.
     #[serde(default)]
     pub mcp_servers: Vec<super::mcp::McpServerConfig>,
+    /// Multi-model mode: named task-type → model configurations sessions can run with.
+    #[serde(default)]
+    pub multi_model_profiles: Vec<super::multi_model::MultiModelProfile>,
     /// Peer-wide skills folder (default `<data dir>/skills`), mounted read-only at `/skills`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills_dir: Option<String>,

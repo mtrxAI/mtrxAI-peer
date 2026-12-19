@@ -2113,7 +2113,7 @@
                   <div class="truncate text-sm font-medium" x-text="s.title"></div>
                   <div class="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-slate-500">
                     <span :class="statusClass(s.status)" x-text="statusLabel(s.status)"></span>
-                    <span x-text="s.model"></span>
+                    <span x-text="s.multi_model ? 'Multi-model · ' + s.multi_model.name : s.model"></span>
                     <span x-text="s.mounts.map(m => baseName(m.host) + ':' + m.mode).join(' · ')"></span>
                     <span x-text="fmtTime(s.updated_at)"></span>
                   </div>
@@ -2134,7 +2134,21 @@
               <h3 class="text-sm font-medium">New session on <span x-text="targetName()"></span></h3>
               <button type="button" class="text-xs text-slate-400 hover:text-slate-200" @click="view = 'list'">Cancel</button>
             </div>
-            <label class="block text-xs text-slate-400">Model
+            <div x-show="info && (info.multi_model_profiles || []).length" class="space-y-1">
+              <label class="block text-xs text-slate-400">Mode
+                <select x-model="form.multi_model" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100">
+                  <option value="">Single model</option>
+                  <template x-for="p in (info && info.multi_model_profiles) || []" :key="p.id">
+                    <option :value="p.id" x-text="'Multi-model: ' + p.name"></option>
+                  </template>
+                </select>
+              </label>
+              <div x-show="form.multi_model" class="rounded-md border border-violet-500/30 bg-violet-500/10 px-2.5 py-2 text-[11px] text-violet-100 space-y-0.5">
+                <div>A planner splits each request into subtasks and runs each one on the model chosen for its type and effort; large subtasks can be split again. The plan is shown as a chart in the session.</div>
+                <div class="font-mono text-violet-200/80" x-text="routeSummary(profileById(form.multi_model)).join(' · ')"></div>
+              </div>
+            </div>
+            <label class="block text-xs text-slate-400"><span x-text="form.multi_model ? 'Fallback model (types without a route)' : 'Model'"></span>
               <select x-show="models.length" x-model="form.model" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm text-slate-100">
                 <template x-for="m in models" :key="m"><option :value="m" x-text="m" :selected="m === form.model"></option></template>
               </select>
@@ -2225,7 +2239,7 @@
                 <div class="truncate text-sm font-medium" x-text="current && current.title"></div>
                 <div class="truncate text-[11px] text-slate-500">
                   <span :class="statusClass(status)" x-text="statusLabel(status)"></span> ·
-                  <span x-text="current && current.model"></span> ·
+                  <span x-text="current && (current.multi_model ? 'Multi-model · ' + current.multi_model.name : current.model)"></span> ·
                   <span x-text="current && current.mounts.map(m => m.container + ':' + m.mode).join(' ')"></span>
                 </div>
               </div>
@@ -2248,29 +2262,74 @@
                 </template>
               </ul>
             </div>
+            <div x-show="plans.length" class="border-b border-slate-800 px-3 py-1.5 text-[11px] text-slate-400 space-y-1.5">
+              <div class="flex items-center gap-2">
+                <button type="button" class="font-medium text-slate-300 hover:text-slate-100" @click="showPlan = !showPlan"
+                  x-text="'Plan ' + planProgress() + (showPlan ? ' ▾' : ' ▸')"></button>
+                <span x-show="currentPlan()" :class="statusClass(currentPlan() && currentPlan().status === 'failed' ? 'error' : (currentPlan() && ['running','planning'].includes(currentPlan().status) ? 'running' : ''))"
+                  x-text="currentPlan() ? taskStatusLabel(currentPlan().status) : ''"></span>
+                <select x-show="plans.length > 1" class="ml-auto max-w-[45%] rounded border border-slate-700 bg-slate-950 px-1 py-0.5 text-[11px]"
+                  :value="planIdx" @change="pickPlan($event.target.value)">
+                  <template x-for="(p, i) in plans" :key="p.id">
+                    <option :value="i" x-text="(i + 1) + '. ' + p.title" :selected="i === planIdx"></option>
+                  </template>
+                </select>
+              </div>
+              <div x-show="showPlan" class="space-y-1.5">
+                <div class="overflow-auto rounded-md border border-slate-800 bg-slate-950/70 p-1" :class="mobile ? 'max-h-[32dvh]' : 'max-h-[38vh]'"
+                  x-html="planSvg()" @click="onPlanClick($event)"></div>
+                <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-500">
+                  <span><span class="text-green-400">●</span> low</span><span><span class="text-amber-400">●</span> medium</span><span><span class="text-red-400">●</span> high effort</span>
+                  <span>Tap a box for details</span>
+                </div>
+                <template x-if="selectedTask && findTask(selectedTask)">
+                  <div class="rounded-md border border-slate-700 bg-slate-950/80 p-2 space-y-1 text-[11px]">
+                    <div class="flex items-start gap-2">
+                      <div class="min-w-0 flex-1">
+                        <div class="font-medium text-slate-200" x-text="findTask(selectedTask).title"></div>
+                        <div class="text-slate-500" x-text="taskStatusLabel(findTask(selectedTask).status) + ' · ' + (findTask(selectedTask).depth ? findTask(selectedTask).task + ' · ' + findTask(selectedTask).effort + ' effort · ' : '') + findTask(selectedTask).model + (taskDuration(findTask(selectedTask)) ? ' · ' + taskDuration(findTask(selectedTask)) : '') + ' · ' + findTask(selectedTask).tool_calls + ' tool call(s)'"></div>
+                        <div x-show="findTask(selectedTask).route_note" class="text-slate-500" x-text="'Why this model: ' + findTask(selectedTask).route_note"></div>
+                      </div>
+                      <button type="button" class="shrink-0 rounded border border-slate-600 px-2 py-0.5 text-slate-300 hover:bg-slate-800" @click="toggleTaskFilter()"
+                        x-text="taskFilter ? 'Show all activity' : 'Only this task'"></button>
+                    </div>
+                    <div x-show="findTask(selectedTask).description && findTask(selectedTask).depth" class="whitespace-pre-wrap text-slate-400" x-text="findTask(selectedTask).description"></div>
+                    <div x-show="findTask(selectedTask).result" class="chat-md max-h-40 overflow-y-auto rounded bg-slate-900 p-1.5 text-slate-300" x-html="renderMd(findTask(selectedTask).result || '')"></div>
+                    <div x-show="findTask(selectedTask).error" class="text-red-300" x-text="findTask(selectedTask).error"></div>
+                  </div>
+                </template>
+              </div>
+            </div>
             <div x-ref="agentScroll" class="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
-              <template x-for="it in items" :key="it.key">
+              <div x-show="taskFilter" class="sticky top-0 z-10 flex items-center gap-2 rounded-md border border-violet-500/30 bg-slate-900/95 px-2 py-1 text-[11px] text-violet-200">
+                <span class="truncate" x-text="'Showing only: ' + ((findTask(selectedTask) || {}).title || '')"></span>
+                <button type="button" class="ml-auto shrink-0 text-violet-300 hover:text-violet-100" @click="taskFilter = null">Show all</button>
+              </div>
+              <template x-for="row in visibleItems()" :key="row.it.key">
                 <div>
-                  <div x-show="it.kind === 'user'" class="ml-auto w-fit max-w-[85%] rounded-lg bg-blue-600/20 px-3 py-2 text-sm text-slate-100"><span x-show="it.voice" title="Voice message">🎙️ </span><span class="whitespace-pre-wrap" x-text="it.text"></span></div>
-                  <div x-show="it.kind === 'assistant'" class="chat-md max-w-[95%] text-sm text-slate-200" x-html="it.kind === 'assistant' ? renderMd(it.text) : ''"></div>
-                  <div x-show="it.kind === 'error'" class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-200" x-text="it.text"></div>
-                  <div x-show="it.kind === 'tool'" class="rounded-md border px-2.5 py-1.5 text-xs"
-                    :class="it.pending ? 'border-amber-500/50 bg-amber-500/10' : 'border-slate-800 bg-slate-950/60'">
-                    <button type="button" class="flex w-full items-center gap-2 text-left" @click="it.open = !it.open; items = items.slice()">
-                      <span x-text="it.ok === null ? (it.pending ? '⏸' : '⋯') : (it.ok ? '✓' : '✗')"
-                        :class="it.ok === null ? 'text-slate-400' : (it.ok ? 'text-green-400' : 'text-red-400')"></span>
-                      <span class="truncate font-mono text-slate-300" x-text="toolSummary(it)"></span>
+                  <button type="button" x-show="row.tag" class="mb-1 flex max-w-full items-center gap-1.5 truncate rounded-full border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 text-[10px] text-violet-200 hover:bg-violet-500/20"
+                    @click="showPlan = true; selectedTask = row.tag && row.tag.id"
+                    x-text="row.tag ? ('▸ ' + row.tag.title + ' · ' + row.tag.model) : ''"></button>
+                  <div x-show="row.it.kind === 'user'" class="ml-auto w-fit max-w-[85%] rounded-lg bg-blue-600/20 px-3 py-2 text-sm text-slate-100"><span x-show="row.it.voice" title="Voice message">🎙️ </span><span class="whitespace-pre-wrap" x-text="row.it.text"></span></div>
+                  <div x-show="row.it.kind === 'assistant'" class="chat-md max-w-[95%] text-sm text-slate-200" x-html="row.it.kind === 'assistant' ? renderMd(row.it.text) : ''"></div>
+                  <div x-show="row.it.kind === 'error'" class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-200" x-text="row.it.text"></div>
+                  <div x-show="row.it.kind === 'tool'" class="rounded-md border px-2.5 py-1.5 text-xs"
+                    :class="row.it.pending ? 'border-amber-500/50 bg-amber-500/10' : 'border-slate-800 bg-slate-950/60'">
+                    <button type="button" class="flex w-full items-center gap-2 text-left" @click="row.it.open = !row.it.open; items = items.slice()">
+                      <span x-text="row.it.ok === null ? (row.it.pending ? '⏸' : '⋯') : (row.it.ok ? '✓' : '✗')"
+                        :class="row.it.ok === null ? 'text-slate-400' : (row.it.ok ? 'text-green-400' : 'text-red-400')"></span>
+                      <span class="truncate font-mono text-slate-300" x-text="toolSummary(row.it)"></span>
                     </button>
-                    <div x-show="it.open" class="mt-1.5 space-y-1.5">
-                      <pre class="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-300" x-text="toolDetail(it)"></pre>
-                      <pre x-show="it.output !== null" class="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/40 p-2 font-mono text-[11px] text-slate-400" x-text="it.output"></pre>
+                    <div x-show="row.it.open" class="mt-1.5 space-y-1.5">
+                      <pre class="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-300" x-text="toolDetail(row.it)"></pre>
+                      <pre x-show="row.it.output !== null" class="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/40 p-2 font-mono text-[11px] text-slate-400" x-text="row.it.output"></pre>
                     </div>
-                    <div x-show="it.pending" class="mt-2 flex flex-wrap gap-2">
-                      <button type="button" class="rounded bg-green-600 px-3 py-1 text-xs font-medium text-white" @click="approve(it, true)">Approve</button>
-                      <button type="button" class="rounded bg-slate-700 px-3 py-1 text-xs text-slate-100" @click="approve(it, false)">Deny</button>
-                      <button type="button" class="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300" @click="approve(it, true, true)">Approve all in this session</button>
+                    <div x-show="row.it.pending" class="mt-2 flex flex-wrap gap-2">
+                      <button type="button" class="rounded bg-green-600 px-3 py-1 text-xs font-medium text-white" @click="approve(row.it, true)">Approve</button>
+                      <button type="button" class="rounded bg-slate-700 px-3 py-1 text-xs text-slate-100" @click="approve(row.it, false)">Deny</button>
+                      <button type="button" class="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300" @click="approve(row.it, true, true)">Approve all in this session</button>
                     </div>
-                    <div x-show="it.approved === false" class="mt-1 text-[11px] text-slate-500">Denied</div>
+                    <div x-show="row.it.approved === false" class="mt-1 text-[11px] text-slate-500">Denied</div>
                   </div>
                 </div>
               </template>
@@ -2348,6 +2407,14 @@
                 </select>
                 <input x-show="!models.length" x-model="form.model" placeholder="model name" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5" />
               </label>
+              <label x-show="info && (info.multi_model_profiles || []).length" class="block text-slate-400">Mode
+                <select x-model="sched.multi_model" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5">
+                  <option value="">Single model</option>
+                  <template x-for="p in (info && info.multi_model_profiles) || []" :key="p.id">
+                    <option :value="p.id" x-text="'Multi-model: ' + p.name"></option>
+                  </template>
+                </select>
+              </label>
               <template x-for="(m, i) in form.mounts" :key="'sm' + i">
                 <div class="flex items-center gap-1.5">
                   <input x-model="m.host" placeholder="host folder" class="min-w-0 flex-[3] rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono" />
@@ -2414,6 +2481,46 @@
                 <label class="flex items-center gap-2 text-xs text-slate-400"><input type="checkbox" x-model="settings.run_as_host_user" /> Run sandbox as my host user (keeps file ownership on rw mounts)</label>
                 <label class="block text-xs text-slate-400">Extra instructions for every session
                   <textarea x-model="settings.system_prompt_extra" rows="2" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"></textarea></label>
+
+                <h4 class="pt-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Multi-model profiles</h4>
+                <p class="text-[11px] text-slate-500">A planner model splits each request into subtasks, estimates their effort and gives each to the model you pick for that kind of task. Describe each task type in a few words: the planner reads the description to choose. Leave effort on "any" or add one route per effort level (e.g. a small model for low-effort coding, a large one for high). Subtasks estimated as high effort are split again up to the max depth.</p>
+                <datalist id="agentModelList"><template x-for="m in settingsModels" :key="m"><option :value="m"></option></template></datalist>
+                <template x-for="(p, pi) in settings.multi_model_profiles" :key="pi">
+                  <div class="space-y-2 rounded-md border border-violet-500/30 bg-slate-950/60 p-2.5">
+                    <div class="flex flex-wrap items-end gap-2">
+                      <label class="block min-w-[10rem] flex-[2] text-xs text-slate-400">Profile name
+                        <input x-model="p.name" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" /></label>
+                      <label class="block min-w-[10rem] flex-[2] text-xs text-slate-400">Planner model
+                        <input x-model="p.planner_model" list="agentModelList" placeholder="(session model)" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
+                      <label class="block w-24 text-xs text-slate-400" title="How many times a high-effort subtask may be split again (0 = flat plan)">Max depth
+                        <input type="number" min="0" max="4" x-model="p.max_depth" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" /></label>
+                      <label class="block w-24 text-xs text-slate-400" title="Maximum subtasks per plan level">Subtasks
+                        <input type="number" min="1" max="20" x-model="p.max_subtasks" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs" /></label>
+                      <button type="button" class="btn-icon btn-icon-danger" title="Remove profile" @click="removeProfile(pi)">
+                        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                      </button>
+                    </div>
+                    <div class="hidden grid-cols-12 gap-1 px-0.5 text-[10px] uppercase tracking-wide text-slate-500 sm:grid">
+                      <span class="col-span-2">Task type</span><span class="col-span-2">Effort</span><span class="col-span-3">Model</span><span class="col-span-4">Description</span>
+                    </div>
+                    <template x-for="(r, ri) in p.routes" :key="ri">
+                      <div class="grid grid-cols-12 gap-1">
+                        <input x-model="r.task" placeholder="coding" class="col-span-6 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs sm:col-span-2" />
+                        <select x-model="r.effort" class="col-span-5 rounded-md border border-slate-700 bg-slate-950 px-1 py-1 text-xs sm:col-span-2">
+                          <option value="">any effort</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
+                        </select>
+                        <input x-model="r.model" list="agentModelList" placeholder="model" class="col-span-11 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-xs sm:col-span-3" />
+                        <input x-model="r.description" placeholder="what this model should handle" class="col-span-11 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs sm:col-span-4" />
+                        <button type="button" class="col-span-1 text-slate-500 hover:text-red-300" title="Remove route" @click="removeRoute(p, ri)">✕</button>
+                      </div>
+                    </template>
+                    <button type="button" class="text-xs text-blue-300 hover:text-blue-200" @click="addRoute(p)">+ Add task type</button>
+                  </div>
+                </template>
+                <div class="flex flex-wrap gap-3 text-xs">
+                  <button type="button" class="text-blue-300 hover:text-blue-200" @click="addProfile(true)">+ Profile from template (plan · code · review)</button>
+                  <button type="button" class="text-blue-300 hover:text-blue-200" @click="addProfile(false)">+ Empty profile</button>
+                </div>
 
                 <h4 class="pt-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Skills &amp; MCP</h4>
                 <label class="block text-xs text-slate-400">Skills folder (each skill is a sub-folder with SKILL.md; mounted read-only at /skills). Projects can also ship skills in .agents/skills/.

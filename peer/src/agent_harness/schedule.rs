@@ -42,6 +42,9 @@ pub struct ScheduledTask {
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
     pub mcp_servers: Option<Vec<String>>,
+    /// Multi-model profile id (None = single model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_model: Option<String>,
     /// Continue one session across runs instead of starting a new one each time.
     #[serde(default)]
     pub reuse_session: bool,
@@ -86,6 +89,9 @@ pub struct ScheduleRequest {
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
     pub mcp_servers: Option<Vec<String>>,
+    /// Multi-model profile id; an empty string switches back to a single model.
+    #[serde(default)]
+    pub multi_model: Option<String>,
     #[serde(default)]
     pub reuse_session: Option<bool>,
 }
@@ -231,6 +237,7 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         mounts,
         approval_mode: req.approval_mode.clone(),
         mcp_servers: req.mcp_servers.clone(),
+        multi_model: req.multi_model.clone().filter(|m| !m.trim().is_empty()),
         reuse_session: req.reuse_session.unwrap_or(false),
         origin_device: remote_device,
         created_at: now,
@@ -285,6 +292,9 @@ pub async fn update(h: &AgentHarness, id: &str, req: ScheduleRequest, remote_dev
     }
     if let Some(v) = req.mcp_servers {
         task.mcp_servers = Some(v);
+    }
+    if let Some(v) = req.multi_model {
+        task.multi_model = Some(v).filter(|m| !m.trim().is_empty());
     }
     if let Some(v) = req.reuse_session {
         task.reuse_session = v;
@@ -364,6 +374,7 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 prompt: Some(task.prompt.clone()),
                 mcp_servers: task.mcp_servers.clone(),
                 schedule_id: Some(task.id.clone()),
+                multi_model: task.multi_model.clone(),
             },
             task.origin_device.clone(),
         )

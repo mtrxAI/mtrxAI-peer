@@ -187,7 +187,13 @@ async fn agent_runs_tools_in_docker_with_ro_and_rw_mounts() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/tags"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(common::ollama_tags_response()))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut tags = common::ollama_tags_response();
+            for m in ["planner-m", "coder-small", "coder-big", "reviewer-m"] {
+                tags["models"].as_array_mut().unwrap().push(json!({"name": m, "modified_at": "2024-01-01T00:00:00Z"}));
+            }
+            tags
+        }))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
@@ -318,6 +324,7 @@ async fn agent_runs_tools_in_docker_with_ro_and_rw_mounts() {
     let _ = http.delete(format!("{base}/api/client/agent/sessions/{id2}")).send().await.unwrap();
 
     harness_features(&server, &http, &base, &rw).await;
+    multi_model_mode(&server, &http, &base, &rw).await;
     swarm_is_speech_only(&state, &http, &base).await;
     device_link_between_processes(&http, &base, &tmp).await;
     device_link_through_relay(&http, &base, &tmp).await;
@@ -552,6 +559,141 @@ async fn harness_features(server: &MockServer, http: &reqwest::Client, base: &st
     let _ = http.post(format!("{base}/api/client/agent/sessions/{run_session}/cancel")).send().await;
     let _ = http.delete(format!("{base}/api/client/agent/sessions/{run_session}")).send().await;
     let _ = http.delete(format!("{base}/api/client/agent/schedules/{sid}")).send().await;
+    let _ = http.delete(format!("{base}/api/client/agent/sessions/{id}")).send().await;
+}
+
+/// Chat request facts used by the multi-model mocks.
+fn chat_parts(req: &Request) -> Option<(String, String, Vec<Value>, bool)> {
+    let v: Value = serde_json::from_slice(&req.body).ok()?;
+    let model = v["model"].as_str()?.to_string();
+    let msgs = v["messages"].as_array()?.clone();
+    let sys = msgs.first().and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+    Some((model, sys, msgs, v.get("tools").is_some()))
+}
+
+async fn mount_chat<F>(server: &MockServer, f: F, reply: Value)
+where
+    F: Fn(&str, &str, &[Value], bool) -> bool + Send + Sync + 'static,
+{
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(move |req: &Request| chat_parts(req).map(|(m, s, msgs, tools)| f(&m, &s, &msgs, tools)).unwrap_or(false))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
+fn last_is_user(msgs: &[Value]) -> bool {
+    msgs.last().map(|m| m["role"] == "user").unwrap_or(false)
+}
+
+fn last_tool(msgs: &[Value], id: &str) -> bool {
+    msgs.last().map(|m| m["role"] == "tool" && m["tool_call_id"] == id).unwrap_or(false)
+}
+
+/// Multi-model mode: planner splits the request, a high-effort subtask is split again, every
+/// leaf runs on the model its task type / effort routes to, and the plan tree is published.
+async fn multi_model_mode(server: &MockServer, http: &reqwest::Client, base: &str, rw: &std::path::Path) {
+    let proj = rw.parent().unwrap().join("multi-proj");
+    std::fs::create_dir_all(&proj).unwrap();
+
+    // Unknown profile ids and empty routes are refused.
+    let r = http
+        .put(format!("{base}/api/client/agent/config"))
+        .json(&json!({"multi_model_profiles": [{"name": "Broken", "routes": []}]}))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 400);
+    let r = http
+        .put(format!("{base}/api/client/agent/config"))
+        .json(&json!({"multi_model_profiles": [{
+            "name": "Team",
+            "planner_model": "planner-m",
+            "max_depth": 1,
+            "routes": [
+                {"task": "coding", "effort": "low", "model": "coder-small", "description": "Small code changes"},
+                {"task": "coding", "effort": "high", "model": "coder-big", "description": "Large features"},
+                {"task": "review", "model": "reviewer-m", "description": "Check the work"}
+            ]
+        }]}))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());
+    let info: Value = http.get(format!("{base}/api/client/agent/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["multi_model_profiles"][0]["id"], "team", "{info}");
+    let bad = http
+        .post(format!("{base}/api/client/agent/sessions"))
+        .json(&json!({"model": "llama3", "multi_model": "nope"}))
+        .send().await.unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Planner: top-level plan, then the split of the high-effort subtask, then the final reply.
+    let plan = json!({"subtasks": [
+        {"title": "Write greeting", "type": "coding", "effort": "high", "description": "Create greeting.txt"},
+        {"title": "Review greeting", "type": "review", "effort": "low", "description": "Check greeting.txt"}
+    ]});
+    mount_chat(server, |m, s, msgs, tools| {
+        m == "planner-m" && !tools && s.contains("You are the planner")
+            && !msgs.last().unwrap()["content"].as_str().unwrap_or("").contains("← YOU")
+    }, text_reply(&format!("```json\n{plan}\n```"))).await;
+    let split = json!({"subtasks": [
+        {"title": "Create file", "type": "coding", "effort": "low", "description": "write hello"},
+        {"title": "Append line", "type": "coding", "effort": "high", "description": "append world"}
+    ]});
+    mount_chat(server, |m, s, msgs, tools| {
+        m == "planner-m" && !tools && s.contains("You are the planner")
+            && msgs.last().unwrap()["content"].as_str().unwrap_or("").contains("← YOU")
+    }, text_reply(&split.to_string())).await;
+    mount_chat(server, |m, s, _, tools| m == "planner-m" && !tools && s.contains("final reply"),
+        text_reply("TEAM-DONE")).await;
+
+    // Executors.
+    mount_chat(server, |m, s, msgs, tools| m == "coder-small" && tools && s.contains("Multi-model mode") && last_is_user(msgs),
+        tool_call_reply("mm1", "write_file", json!({"path": "greeting.txt", "content": "hello\n"}))).await;
+    mount_chat(server, |m, _, msgs, _| m == "coder-small" && last_tool(msgs, "mm1"), text_reply("created greeting.txt")).await;
+    mount_chat(server, |m, s, msgs, tools| m == "coder-big" && tools && s.contains("created greeting.txt") && last_is_user(msgs),
+        tool_call_reply("mm2", "bash", json!({"command": "echo world >> greeting.txt"}))).await;
+    mount_chat(server, |m, _, msgs, _| m == "coder-big" && last_tool(msgs, "mm2"), text_reply("appended world")).await;
+    mount_chat(server, |m, _, msgs, tools| m == "reviewer-m" && tools && last_is_user(msgs),
+        tool_call_reply("mm3", "read_file", json!({"path": "greeting.txt"}))).await;
+    mount_chat(server, |m, _, msgs, _| m == "reviewer-m" && last_tool(msgs, "mm3"), text_reply("LGTM")).await;
+
+    let created: Value = http
+        .post(format!("{base}/api/client/agent/sessions"))
+        .json(&json!({
+            "model": "llama3",
+            "multi_model": "team",
+            "approval_mode": "auto",
+            "mounts": [format!("{}:/workspace", proj.display())],
+            "prompt": "Write a greeting file and review it",
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    let id = created["session"]["id"].as_str().unwrap_or_else(|| panic!("{created}")).to_string();
+    assert_eq!(created["session"]["multi_model"]["id"], "team");
+    let events = wait_idle(http, base, &id).await;
+
+    assert_eq!(std::fs::read_to_string(proj.join("greeting.txt")).unwrap(), "hello\nworld\n");
+    let root = &events.iter().rev().find(|e| e["type"] == "plan").unwrap_or_else(|| panic!("{events:#?}"))["root"];
+    assert_eq!(root["status"], "done", "{root:#}");
+    assert_eq!(root["model"], "planner-m");
+    let top = root["children"].as_array().unwrap();
+    assert_eq!(top.len(), 2, "{root:#}");
+    assert_eq!(top[0]["status"], "done");
+    let leaves = top[0]["children"].as_array().unwrap();
+    assert_eq!(leaves.len(), 2, "high-effort subtask should be split: {root:#}");
+    assert_eq!(leaves[0]["model"], "coder-small");
+    assert_eq!(leaves[1]["model"], "coder-big");
+    assert_eq!(leaves[1]["depth"], 2);
+    assert_eq!(top[1]["model"], "reviewer-m");
+    assert_eq!(top[1]["result"], "LGTM");
+    assert_eq!(root["result"], "TEAM-DONE");
+    // Tool events are tagged with their subtask.
+    let tagged: Vec<&Value> = events.iter().filter(|e| e["type"] == "tool_result").collect();
+    assert_eq!(tagged.len(), 3, "{events:#?}");
+    assert!(tagged.iter().all(|e| e["ok"] == true && e["task_id"].is_string()), "{tagged:#?}");
+    assert_eq!(tagged[2]["task_id"], top[1]["id"]);
+    assert!(events.iter().any(|e| e["type"] == "assistant_message" && e["text"] == "TEAM-DONE" && e.get("task_id").is_none()));
+    let s: Value = http.get(format!("{base}/api/client/agent/sessions/{id}")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(s["plans"].as_array().unwrap().len(), 1);
     let _ = http.delete(format!("{base}/api/client/agent/sessions/{id}")).send().await;
 }
 

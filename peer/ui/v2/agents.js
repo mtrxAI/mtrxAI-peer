@@ -18,7 +18,7 @@ function agentsPanel() {
     error: '',
     notice: '',
     models: [],
-    form: { title: '', model: '', approval_mode: '', network: '', image: '', prompt: '', mounts: [blankMount(0)], advanced: false },
+    form: { title: '', model: '', multi_model: '', approval_mode: '', network: '', image: '', prompt: '', mounts: [blankMount(0)], advanced: false },
     browse: { open: false, idx: 0, path: null, dirs: [], roots: [], error: '' },
     current: null,
     items: [],
@@ -29,8 +29,16 @@ function agentsPanel() {
     todos: [],
     ctx: null,
     showTodos: true,
+    // Multi-model mode: subtask trees of the open session (one per request), chart state.
+    plans: [],
+    planIdx: -1,
+    planPinned: false,
+    showPlan: true,
+    selectedTask: null,
+    taskFilter: null,
+    settingsModels: [],
     schedules: [],
-    sched: { name: '', prompt: '', kind: 'daily', time: '08:00', every_minutes: 60, days: [1, 2, 3, 4, 5], at: '', reuse_session: false, approval_mode: 'auto' },
+    sched: { multi_model: '', name: '', prompt: '', kind: 'daily', time: '08:00', every_minutes: 60, days: [1, 2, 3, 4, 5], at: '', reuse_session: false, approval_mode: 'auto' },
     settingsMcp: '',
     settingsRelays: '',
     pollGen: 0,
@@ -148,7 +156,7 @@ function agentsPanel() {
     // ---------------------------------------------------------------- new session
     async openNew() {
       this.form = {
-        title: '', model: '', approval_mode: (this.info && this.info.default_approval) || 'ask_writes',
+        title: '', model: '', multi_model: '', approval_mode: (this.info && this.info.default_approval) || 'ask_writes',
         network: (this.info && this.info.default_network) || 'bridge', image: '', prompt: '',
         mounts: [blankMount(0)], advanced: false,
       };
@@ -199,6 +207,7 @@ function agentsPanel() {
         image: this.form.image || undefined,
         mounts,
         prompt: this.form.prompt || undefined,
+        multi_model: this.form.multi_model || undefined,
       };
       this.sending = true;
       try {
@@ -221,6 +230,11 @@ function agentsPanel() {
       this.pendingApprovals = 0;
       this.todos = meta.todos || [];
       this.ctx = null;
+      this.plans = [];
+      this.planIdx = -1;
+      this.planPinned = false;
+      this.selectedTask = null;
+      this.taskFilter = null;
       this.view = 'session';
       this.input = '';
       this.startPolling(true);
@@ -274,11 +288,11 @@ function agentsPanel() {
           this.items.push({ key: 'e' + ev.seq, kind: 'user', text: ev.text, voice: ev.via_voice });
           break;
         case 'assistant_message':
-          this.items.push({ key: 'e' + ev.seq, kind: 'assistant', text: ev.text });
+          this.items.push({ key: 'e' + ev.seq, kind: 'assistant', text: ev.text, task_id: ev.task_id || null });
           if (live && this.voice.speak) this.speak(ev.text);
           break;
         case 'tool_call': {
-          const item = { key: 'e' + ev.seq, kind: 'tool', call_id: ev.call_id, name: ev.name, args: ev.arguments || {}, output: null, ok: null, pending: false, approved: null, open: false };
+          const item = { key: 'e' + ev.seq, task_id: ev.task_id || null, kind: 'tool', call_id: ev.call_id, name: ev.name, args: ev.arguments || {}, output: null, ok: null, pending: false, approved: null, open: false };
           this.toolIndex[ev.call_id] = item;
           this.items.push(item);
           break;
@@ -302,8 +316,15 @@ function agentsPanel() {
           break;
         }
         case 'error':
-          this.items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message });
+          this.items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null });
           break;
+        case 'plan': {
+          const i = this.plans.findIndex(p => p.id === ev.root.id);
+          if (i >= 0) this.plans.splice(i, 1, ev.root); else this.plans.push(ev.root);
+          if (!this.planPinned || this.planIdx < 0) this.planIdx = this.plans.length - 1;
+          this.plans = this.plans.slice();
+          break;
+        }
         case 'todos':
           this.todos = ev.todos || [];
           break;
@@ -359,6 +380,127 @@ function agentsPanel() {
       if (this.ctx.instructions) parts.push('AGENTS.md');
       return parts.join(' · ');
     },
+    // ---------------------------------------------------------------- multi-model plan chart
+    profileName(meta) { return meta && meta.multi_model ? meta.multi_model.name : ''; },
+    profileById(id) { return ((this.info && this.info.multi_model_profiles) || []).find(p => p.id === id) || null; },
+    routeSummary(p) {
+      if (!p) return [];
+      return (p.routes || []).map(r => r.task + (r.effort ? ' (' + r.effort + ')' : '') + ' → ' + r.model);
+    },
+    currentPlan() { return this.plans[this.planIdx] || null; },
+    pickPlan(i) { this.planIdx = Number(i); this.planPinned = this.planIdx !== this.plans.length - 1; this.selectedTask = null; this.taskFilter = null; },
+    findTask(id, node) {
+      node = node || this.currentPlan();
+      if (!node || !id) return null;
+      if (node.id === id) return node;
+      for (const c of node.children || []) { const f = this.findTask(id, c); if (f) return f; }
+      return null;
+    },
+    taskById(id) {
+      for (const p of this.plans) { const f = this.findTask(id, p); if (f) return f; }
+      return null;
+    },
+    subtreeIds(node) {
+      const out = [node.id];
+      (node.children || []).forEach(c => out.push(...this.subtreeIds(c)));
+      return out;
+    },
+    planLeaves(node) {
+      if (!node) return [];
+      if (!node.children || !node.children.length) return [node];
+      return node.children.flatMap(c => this.planLeaves(c));
+    },
+    planProgress() {
+      const leaves = this.planLeaves(this.currentPlan()).filter(n => n.depth > 0);
+      return leaves.filter(n => n.status === 'done').length + '/' + leaves.length;
+    },
+    taskStatusLabel(s) {
+      return ({ pending: 'Waiting', planning: 'Planning…', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' })[s] || s;
+    },
+    taskDuration(n) {
+      if (!n || !n.started_at) return '';
+      const end = n.finished_at || Math.floor(Date.now() / 1000);
+      const s = Math.max(0, end - n.started_at);
+      return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+    },
+    selectTask(id) {
+      this.selectedTask = this.selectedTask === id ? null : id;
+      if (!this.selectedTask) this.taskFilter = null;
+    },
+    toggleTaskFilter() {
+      const n = this.findTask(this.selectedTask);
+      this.taskFilter = this.taskFilter || !n ? null : this.subtreeIds(n);
+    },
+    onPlanClick(ev) {
+      const g = ev.target.closest('[data-task]');
+      if (g) this.selectTask(g.getAttribute('data-task'));
+    },
+    visibleItems() {
+      const f = this.taskFilter;
+      let prev = null;
+      const out = [];
+      for (const it of this.items) {
+        if (f && !(it.task_id && f.includes(it.task_id))) continue;
+        const tag = it.task_id && it.task_id !== prev ? this.taskById(it.task_id) : null;
+        if (it.task_id || it.kind === 'user' || (it.kind === 'assistant' && !it.task_id)) prev = it.task_id || null;
+        out.push({ it, tag });
+      }
+      return out;
+    },
+    // Tree chart as an SVG string: leaves get consecutive columns, parents sit centred above
+    // their children; colour = status, the dot = estimated effort.
+    planSvg() {
+      const root = this.currentPlan();
+      if (!root) return '';
+      const W = 176, H = 62, GX = 16, GY = 34, P = 8;
+      const esc = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+      const cut = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+      const pos = new Map();
+      let col = 0, maxD = 0;
+      const place = (n, d) => {
+        maxD = Math.max(maxD, d);
+        let cx;
+        const kids = n.children || [];
+        if (!kids.length) { cx = col; col += 1; } else {
+          const xs = kids.map(c => place(c, d + 1));
+          cx = (xs[0] + xs[xs.length - 1]) / 2;
+        }
+        pos.set(n.id, { x: P + cx * (W + GX), y: P + d * (H + GY), n });
+        return cx;
+      };
+      place(root, 0);
+      const width = P * 2 + col * (W + GX) - GX, height = P * 2 + (maxD + 1) * (H + GY) - GY;
+      const colors = {
+        pending: ['#1e293b', '#475569'], planning: ['#2e1065', '#a78bfa'], running: ['#172554', '#60a5fa'],
+        done: ['#052e16', '#4ade80'], failed: ['#450a0a', '#f87171'], skipped: ['#1e293b', '#64748b'], cancelled: ['#1e293b', '#64748b'],
+      };
+      const effortColor = { low: '#4ade80', medium: '#fbbf24', high: '#f87171' };
+      const icon = { pending: '○', planning: '✎', running: '▸', done: '✓', failed: '✗', skipped: '–', cancelled: '–' };
+      let edges = '', nodes = '';
+      for (const { x, y, n } of pos.values()) {
+        for (const c of n.children || []) {
+          const q = pos.get(c.id);
+          const x1 = x + W / 2, y1 = y + H, x2 = q.x + W / 2, y2 = q.y, my = (y1 + y2) / 2;
+          edges += '<path d="M' + x1 + ' ' + y1 + ' C' + x1 + ' ' + my + ' ' + x2 + ' ' + my + ' ' + x2 + ' ' + y2 + '" fill="none" stroke="#475569" stroke-width="1.5"/>';
+        }
+        const [fill, stroke] = colors[n.status] || colors.pending;
+        const sel = this.selectedTask === n.id;
+        const active = n.status === 'running' || n.status === 'planning';
+        const sub = n.depth === 0 ? 'request · planner' : (n.task + ' · ' + n.effort + ' effort');
+        nodes += '<g data-task="' + esc(n.id) + '" style="cursor:pointer">'
+          + '<title>' + esc(n.title + '\n' + this.taskStatusLabel(n.status) + ' · ' + n.model + (n.route_note ? ' (' + n.route_note + ')' : '')) + '</title>'
+          + '<rect x="' + x + '" y="' + y + '" width="' + W + '" height="' + H + '" rx="8" fill="' + fill + '" stroke="' + (sel ? '#f8fafc' : stroke) + '" stroke-width="' + (sel ? 2.5 : 1.5) + '">'
+          + (active ? '<animate attributeName="stroke-opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite"/>' : '') + '</rect>'
+          + '<text x="' + (x + 10) + '" y="' + (y + 18) + '" fill="' + stroke + '" font-size="12" font-weight="600">' + esc(icon[n.status] || '') + '</text>'
+          + '<text x="' + (x + 24) + '" y="' + (y + 18) + '" fill="#e2e8f0" font-size="12" font-weight="600">' + esc(cut(n.title, 20)) + '</text>'
+          + (n.depth > 0 ? '<circle cx="' + (x + W - 12) + '" cy="' + (y + 14) + '" r="4" fill="' + (effortColor[n.effort] || '#94a3b8') + '"/>' : '')
+          + '<text x="' + (x + 10) + '" y="' + (y + 36) + '" fill="#94a3b8" font-size="10.5">' + esc(cut(sub, 30)) + '</text>'
+          + '<text x="' + (x + 10) + '" y="' + (y + 52) + '" fill="#cbd5e1" font-size="10.5" font-family="ui-monospace,monospace">' + esc(cut(n.model, 26)) + '</text>'
+          + '</g>';
+      }
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '" role="img" aria-label="Subtask plan">' + edges + nodes + '</svg>';
+    },
+
     todoIcon(t) { return t.status === 'completed' ? '✓' : (t.status === 'in_progress' ? '▸' : '○'); },
     toolDetail(it) {
       if (!it || !it.name) return '';
@@ -474,6 +616,7 @@ function agentsPanel() {
       try {
         await this.api('POST', '/api/client/agent/schedules', {
           name: this.sched.name || undefined, prompt: this.sched.prompt, model: this.form.model,
+          multi_model: this.sched.multi_model || undefined,
           schedule, mounts, approval_mode: this.sched.approval_mode, reuse_session: this.sched.reuse_session,
         });
         this.sched.name = '';
@@ -634,9 +777,47 @@ function agentsPanel() {
         this.settingsRoots = (this.settings.allowed_mount_roots || []).join('\n');
         this.settingsMcp = JSON.stringify(this.settings.mcp_servers || [], null, 2);
         this.settingsRelays = (this.settings.relay_addrs || []).join('\n');
+        this.settings.multi_model_profiles = (this.settings.multi_model_profiles || []).map(p => this.editableProfile(p));
       } catch (e) {
         this.settingsMsg = e.message;
       }
+      try {
+        const d = await this.localApi('GET', '/api/client/chat/models');
+        this.settingsModels = (d.models || []).map(m => m.name).filter((v, i, a) => v && a.indexOf(v) === i);
+      } catch (_) { this.settingsModels = []; }
+    },
+    editableProfile(p) {
+      return {
+        id: p.id || '', name: p.name || '', description: p.description || '', planner_model: p.planner_model || '',
+        max_depth: p.max_depth == null ? 2 : p.max_depth, max_subtasks: p.max_subtasks || 6,
+        routes: (p.routes || []).map(r => ({ task: r.task || '', effort: r.effort || '', model: r.model || '', description: r.description || '' })),
+      };
+    },
+    addProfile(example) {
+      const m = (this.settings && this.settings.default_model) || this.settingsModels[0] || '';
+      const routes = example ? [
+        { task: 'planning', effort: '', model: m, description: 'Break down the work, design the approach, write specs' },
+        { task: 'coding', effort: 'low', model: m, description: 'Small, local code changes and fixes' },
+        { task: 'coding', effort: 'high', model: m, description: 'Large features, refactors across many files' },
+        { task: 'review', effort: '', model: m, description: 'Review the changes, run tests, report problems' },
+        { task: 'research', effort: '', model: m, description: 'Read docs or code and answer questions, no edits' },
+      ] : [{ task: 'coding', effort: '', model: m, description: '' }];
+      this.settings.multi_model_profiles.push(this.editableProfile({
+        name: example ? 'Plan · code · review' : 'New profile', planner_model: m, routes,
+      }));
+    },
+    removeProfile(i) { this.settings.multi_model_profiles.splice(i, 1); },
+    addRoute(p) { p.routes.push({ task: '', effort: '', model: '', description: '' }); },
+    removeRoute(p, i) { p.routes.splice(i, 1); },
+    cleanProfiles() {
+      return (this.settings.multi_model_profiles || []).map(p => ({
+        id: p.id || undefined, name: p.name, description: p.description || '',
+        planner_model: (p.planner_model || '').trim() || null,
+        max_depth: Number(p.max_depth) || 0, max_subtasks: Number(p.max_subtasks) || 6,
+        routes: p.routes.filter(r => (r.task || '').trim() || (r.model || '').trim()).map(r => ({
+          task: r.task, model: r.model, description: r.description || '', effort: r.effort || null,
+        })),
+      }));
     },
     async saveSettings() {
       let mcp;
@@ -661,12 +842,14 @@ function agentsPanel() {
         mcp_servers: mcp,
         skills_dir: s.skills_dir || '',
         relay_addrs: this.settingsRelays.split('\n').map(x => x.trim()).filter(Boolean),
+        multi_model_profiles: this.cleanProfiles(),
       };
       try {
         this.settings = await this.localApi('PUT', '/api/client/agent/config', body);
         this.settingsRoots = (this.settings.allowed_mount_roots || []).join('\n');
         this.settingsMcp = JSON.stringify(this.settings.mcp_servers || [], null, 2);
         this.settingsRelays = (this.settings.relay_addrs || []).join('\n');
+        this.settings.multi_model_profiles = (this.settings.multi_model_profiles || []).map(p => this.editableProfile(p));
         this.settingsMsg = 'Saved. MCP changes apply to new sessions.';
         if (!this.isRemote()) this.info = await this.localApi('GET', '/api/client/agent/info');
       } catch (e) {
