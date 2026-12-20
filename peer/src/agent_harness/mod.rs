@@ -847,7 +847,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 }
                 (d.meta.approval_mode.clone(), msgs)
             };
-            let reply = match self.call_llm(model, messages, Self::tool_list(&mode, rt)).await {
+            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, rt))).await {
                 Ok(m) => m,
                 Err(e) => return StepOutcome::Failed(e),
             };
