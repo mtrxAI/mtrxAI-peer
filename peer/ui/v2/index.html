@@ -2758,7 +2758,7 @@
                 <div class="space-y-2 text-sm">
                   <div x-show="sheet.result.answer" class="rounded-md bg-slate-800/60 p-2">
                     <div class="mb-1 text-[11px] text-slate-400" x-text="'AI' + (sheet.result.model ? ' · ' + sheet.result.model : '')"></div>
-                    <div class="whitespace-pre-wrap" x-text="sheet.result.answer"></div>
+                    <div class="chat-md" x-html="renderMd(sheet.result.answer)"></div>
                   </div>
                   <div x-show="sheet.result.ocr" class="rounded-md bg-slate-800/60 p-2">
                     <div class="mb-1 text-[11px] text-slate-400">Text (OCR)</div>
@@ -4148,7 +4148,8 @@
             if (typeof DOMPurify !== 'undefined' && DOMPurify.sanitize) {
               return DOMPurify.sanitize(html);
             }
-            return html;
+            // Never inject unsanitized model output: show it as text if DOMPurify did not load.
+            return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
           } catch (e) {
             console.error(e);
             return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

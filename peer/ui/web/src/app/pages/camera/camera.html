@@ -65,7 +65,7 @@
     @if (sheetError()) { <p class="error-text">{{ sheetError() }}</p> }
     @if (result(); as r) {
       <div class="result">
-        @if (r.answer) { <div class="label">AI{{ r.model ? ' · ' + r.model : '' }}</div><p class="ans">{{ r.answer }}</p> }
+        @if (r.answer) { <div class="label">AI{{ r.model ? ' · ' + r.model : '' }}</div><div class="ans md" [innerHTML]="r.answer | md"></div> }
         @if (r.ocr) { <div class="label">Text (OCR)</div><pre class="code">{{ r.ocr.text || 'No text found.' }}</pre> }
         <div class="row wrap">
           <button mat-button (click)="copyResult()"><mat-icon svgIcon="content_copy" /> Copy</button>
