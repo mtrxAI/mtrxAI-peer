@@ -13,6 +13,7 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { PageHeader } from '../../shared/page-header';
 import { Pill } from '../../shared/pill';
+import { MarkdownPipe, markdownToText } from '../../shared/markdown';
 import { Notify } from '../../core/notify';
 import { api, enc, errMsg } from '../../core/api';
 import { ChatModel } from '../../core/types';
@@ -38,7 +39,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Live object detection on the camera feed; tap a box for OCR or a question to a vision model. */
 @Component({
   selector: 'app-camera',
-  imports: [FormsModule, RouterLink, MatButtonModule, MatIconModule, MatSliderModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
+  imports: [FormsModule, RouterLink, MarkdownPipe, MatButtonModule, MatIconModule, MatSliderModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
     MatSelectModule, MatButtonToggleModule, MatProgressBarModule, MatTooltipModule, PageHeader, Pill],
   templateUrl: './camera.html',
   styleUrl: './camera.scss',
@@ -284,7 +285,7 @@ export class CameraPage implements OnInit, OnDestroy {
 
   async speak() {
     const r = this.result();
-    const text = (r?.answer || r?.ocr?.text || '').replace(/[*_`#>]/g, '').trim().slice(0, 1500);
+    const text = (r?.answer ? markdownToText(r.answer) : r?.ocr?.text || '').trim().slice(0, 1500);
     if (!text) return;
     try {
       const d = await api<{ mime?: string; audio_b64: string }>('POST', '/api/client/speech/synthesize', { text });

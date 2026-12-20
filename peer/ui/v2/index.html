@@ -2476,8 +2476,8 @@
                     <select x-model="settings.container_engine" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs">
                       <option value="auto">Auto (Docker, then Podman, then nerdctl)</option><option value="docker">Docker</option><option value="podman">Podman</option><option value="nerdctl">nerdctl</option>
                     </select></label>
-                  <label class="block text-xs text-slate-400">Container CLI (name or full path; "docker" = detect)
-                    <input x-model="settings.docker_bin" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
+                  <label class="block text-xs text-slate-400">Container runtime path (full path to docker, podman or nerdctl; "docker" = detect automatically)
+                    <input x-model="settings.docker_bin" placeholder="e.g. C:\Program Files\Docker\Docker\resources\bin\docker.exe or /usr/bin/podman" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
                   <label class="block text-xs text-slate-400">Run new sessions
                     <select x-model="settings.default_execution" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs">
                       <option value="container">In an isolated container</option><option value="host">Directly on this computer (no sandbox)</option>
@@ -2758,7 +2758,7 @@
                 <div class="space-y-2 text-sm">
                   <div x-show="sheet.result.answer" class="rounded-md bg-slate-800/60 p-2">
                     <div class="mb-1 text-[11px] text-slate-400" x-text="'AI' + (sheet.result.model ? ' · ' + sheet.result.model : '')"></div>
-                    <div class="whitespace-pre-wrap" x-text="sheet.result.answer"></div>
+                    <div class="chat-md" x-html="renderMd(sheet.result.answer)"></div>
                   </div>
                   <div x-show="sheet.result.ocr" class="rounded-md bg-slate-800/60 p-2">
                     <div class="mb-1 text-[11px] text-slate-400">Text (OCR)</div>
@@ -4148,7 +4148,8 @@
             if (typeof DOMPurify !== 'undefined' && DOMPurify.sanitize) {
               return DOMPurify.sanitize(html);
             }
-            return html;
+            // Never inject unsanitized model output: show it as text if DOMPurify did not load.
+            return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
           } catch (e) {
             console.error(e);
             return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
