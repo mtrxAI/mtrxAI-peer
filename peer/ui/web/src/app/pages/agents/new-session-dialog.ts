@@ -1,6 +1,7 @@
 import { Component, inject, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { MatDialogModule, MatDialogRef } from '@angular/material/dialog';
+import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
@@ -10,13 +11,14 @@ import { MatExpansionModule } from '@angular/material/expansion';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { AgentsState, Mount, blankMount } from './agents.state';
 import { MountsEditor } from './mounts-editor';
+import { AgentProject, ProjectsStore } from './projects';
 import { errMsg } from '../../core/api';
 
 @Component({
   selector: 'app-new-session-dialog',
-  imports: [FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor],
+  imports: [NgTemplateOutlet, FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor],
   template: `
-    <h2 mat-dialog-title>New agent session · {{ state.targetName() }}</h2>
+    <h2 mat-dialog-title>New agent session · {{ project?.name || state.targetName() }}</h2>
     <mat-dialog-content class="stack">
       <mat-form-field><mat-label>What should the agent do?</mat-label>
         <textarea matInput rows="3" [(ngModel)]="prompt" placeholder="e.g. Fix the failing tests in the api package"></textarea>
@@ -26,6 +28,22 @@ import { errMsg } from '../../core/api';
       </mat-form-field>
       @if (state.voiceError()) { <p class="error-text small">{{ state.voiceError() }}</p> }
 
+      @if (project) {
+        <div class="proj">
+          <mat-icon svgIcon="folder_special" />
+          <div class="min0">
+            <div>Uses the settings of <b>{{ project.name }}</b></div>
+            <div class="small muted ellipsis">{{ summary() }}</div>
+          </div>
+        </div>
+        <mat-expansion-panel class="adv">
+          <mat-expansion-panel-header><mat-panel-title>Change for this session only</mat-panel-title></mat-expansion-panel-header>
+          <div class="stack"><ng-container [ngTemplateOutlet]="settings" /></div>
+        </mat-expansion-panel>
+      } @else {
+        <ng-container [ngTemplateOutlet]="settings" />
+      }
+      <ng-template #settings>
       @if (state.profiles().length) {
         <mat-form-field><mat-label>Mode</mat-label>
           <mat-select [(ngModel)]="multi">
@@ -69,6 +87,7 @@ import { errMsg } from '../../core/api';
       @if (execution === 'host') {
         <div class="warnbox">The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.</div>
       }
+      </ng-template>
       <mat-expansion-panel class="adv">
         <mat-expansion-panel-header><mat-panel-title>Advanced</mat-panel-title></mat-expansion-panel-header>
         <mat-form-field class="full"><mat-label>Title</mat-label><input matInput [(ngModel)]="title" /></mat-form-field>
@@ -84,12 +103,17 @@ import { errMsg } from '../../core/api';
   styles: `
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
+    .proj { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--app-border); background: var(--app-card); }
+    .proj mat-icon { color: var(--mat-sys-primary); flex: none; }
+    .min0 { min-width: 0; }
     .adv { background: transparent; box-shadow: none !important; border: 1px solid var(--app-border); }
   `,
 })
 export class NewSessionDialog {
   readonly state = inject(AgentsState);
   private ref = inject(MatDialogRef<NewSessionDialog>);
+  private projects = inject(ProjectsStore);
+  readonly project: AgentProject | null = inject<{ project?: AgentProject } | null>(MAT_DIALOG_DATA, { optional: true })?.project ?? null;
   readonly info = this.state.info();
   prompt = '';
   title = '';
@@ -104,7 +128,26 @@ export class NewSessionDialog {
   readonly error = signal('');
 
   constructor() {
+    const p = this.project;
+    if (p) {
+      this.model = p.model || this.model;
+      this.multi = p.multi_model || '';
+      this.approval = p.approval_mode || this.approval;
+      this.network = p.network || this.network;
+      if (p.execution && this.hasExecution()) this.execution = p.execution;
+      this.image = p.image || '';
+      this.mounts = p.mounts.length ? structuredClone(p.mounts) : [blankMount(0)];
+    }
     void this.state.loadModels().then(() => { if (!this.model) this.model = this.state.models()[0] ?? ''; });
+  }
+
+  summary() {
+    const p = this.project!;
+    const prof = this.state.profiles().find((x) => x.id === p.multi_model);
+    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    const approvals: Record<string, string> = { ask_writes: 'asks before writes', auto: 'runs unattended', read_only: 'read-only' };
+    return [prof ? 'model per task: ' + prof.name : (p.model || 'default model'), folders || 'no folders', approvals[p.approval_mode] || p.approval_mode,
+      p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
   }
 
   hasExecution() { return !!this.state.info()?.execution; }
@@ -122,12 +165,13 @@ export class NewSessionDialog {
     this.busy.set(true);
     this.error.set('');
     try {
-      await this.state.createSession({
+      const meta = await this.state.createSession({
         title: this.title || undefined, model: this.model, multi_model: this.multi || undefined, approval_mode: this.approval,
         network: this.execution === 'host' ? undefined : this.network, execution: this.hasExecution() ? this.execution : undefined,
         image: this.image || undefined, prompt: this.prompt || undefined,
         mounts: this.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
       });
+      if (this.project) this.projects.linkSession(meta.id, this.project.id);
       this.ref.close(true);
     } catch (e) {
       this.error.set(errMsg(e));

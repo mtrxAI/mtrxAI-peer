@@ -64,3 +64,29 @@ textarea.code { width: 100%; box-sizing: border-box; resize: none; }
 .box textarea { flex: 1; resize: none; border: 0; outline: none; background: none; color: inherit; font: var(--mat-sys-body-large); padding: 10px 0; max-height: 180px; field-sizing: content; }
 .recording { color: var(--app-bad); }
 .rec { color: var(--app-bad); }
+
+/* projects */
+.pcard { background: var(--app-card); border: 1px solid var(--app-border); border-radius: 12px; padding: 10px 6px 12px 14px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 8px; outline: none; }
+.pcard:hover, .pcard:focus-visible { border-color: color-mix(in srgb, var(--mat-sys-primary) 55%, var(--app-border)); }
+.pcard.other { border-style: dashed; }
+.pcard .t { font: var(--mat-sys-title-medium); }
+.pic { color: var(--mat-sys-primary); flex: none; }
+.pcard.other .pic { color: var(--app-muted); }
+.chips { gap: 6px; }
+.stats { gap: 8px; padding-top: 6px; border-top: 1px solid var(--app-border); margin-right: 8px; }
+.lnk { min-width: 0; padding: 0 6px; height: 28px; }
+.ph { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ph-icon { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  background: color-mix(in srgb, var(--mat-sys-primary) 14%, transparent); color: var(--mat-sys-primary); }
+.ph-text { flex: 1; min-width: 200px; }
+.ph-text h1 { margin: 0; font: var(--mat-sys-headline-small); }
+.ph-text p { margin: 2px 0 0; color: var(--app-muted); font: var(--mat-sys-body-medium); }
+.crumb a { cursor: pointer; color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.ph-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.psettings { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 24px; padding: 12px 16px;
+  border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-card); }
+.psettings > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.psettings .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page { width: 100%; box-sizing: border-box; }
+.stats > * { white-space: nowrap; }

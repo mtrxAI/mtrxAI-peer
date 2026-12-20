@@ -15,12 +15,15 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { MatCardModule } from '@angular/material/card';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
+import { MatMenuModule } from '@angular/material/menu';
 import qrcode from 'qrcode-generator';
 import {
   AgentsState, Item, Mount, PlanNode, STATUS_LABEL, TASK_STATUS, Schedule, SessionMeta, blankMount, findTask, planLeaves, planSvg, scheduleText,
   subtreeIds, toolDetail, toolIcon, toolSummary,
 } from './agents.state';
 import { NewSessionDialog } from './new-session-dialog';
+import { ProjectDialog } from './project-dialog';
+import { AgentProject, ProjectsStore, UNSORTED } from './projects';
 import { MountsEditor } from './mounts-editor';
 import { MarkdownPipe } from '../../shared/markdown';
 import { EmptyState } from '../../shared/empty-state';
@@ -33,7 +36,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -43,7 +46,11 @@ export class AgentsPage implements OnInit, OnDestroy {
   private notify = inject(Notify);
   private san = inject(DomSanitizer);
   readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
-  readonly tab = signal(this.state.mobile && !this.state.remotes().length ? 2 : 0);
+  readonly projects = inject(ProjectsStore);
+  readonly UNSORTED = UNSORTED;
+  /** Top level: 0 = projects, 1 = devices. Inside a project: 0 = sessions, 1 = schedules. */
+  readonly topTab = signal(0);
+  readonly projTab = signal(0);
   readonly input = signal('');
   readonly showTodos = signal(true);
   readonly showPlan = signal(true);
@@ -113,7 +120,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.state.init();
     this.state.setActive(true);
     await this.state.refresh();
-    if (this.state.mobile && !this.state.remotes().length) this.tab.set(2);
+    if (this.state.mobile && !this.state.remotes().length && !this.projects.openId()) this.onTopTab(1);
   }
 
   ngOnDestroy() {
@@ -126,14 +133,90 @@ export class AgentsPage implements OnInit, OnDestroy {
     return ({ running: 'info', starting: 'info', waiting_approval: 'warn', error: 'bad', idle: 'neutral' } as Record<string, Tone>)[s] || 'neutral';
   }
 
-  onTab(i: number) {
-    this.tab.set(i);
-    if (i === 1) void this.notify.run(async () => { await this.state.loadSchedules(); if (!this.state.models().length) await this.state.loadModels(); this.sched.model ||= this.state.info()?.default_model || this.state.models()[0] || ''; this.schedMounts[0].host ||= this.state.info()?.allowed_mount_roots?.[0] ?? ''; });
-    if (i === 2) { void this.state.loadRemotes(); if (!this.state.mobile) void this.state.loadDevices(); }
+  onTopTab(i: number) {
+    this.topTab.set(i);
+    if (i === 1) { void this.state.loadRemotes(); if (!this.state.mobile) void this.state.loadDevices(); }
+  }
+
+  // ---- projects ----
+  readonly proj = computed(() => this.projects.open());
+  readonly projSessions = computed(() => this.projects.sessionsByProject().get(this.projects.openId() ?? '') ?? []);
+  readonly projSchedules = computed(() => this.projects.schedulesByProject().get(this.projects.openId() ?? '') ?? []);
+
+  projStats(id: string) {
+    const sessions = this.projects.sessionsByProject().get(id) ?? [];
+    return {
+      sessions: sessions.length,
+      active: sessions.filter((s) => s.status === 'running' || s.status === 'starting').length,
+      waiting: sessions.filter((s) => s.status === 'waiting_approval').length,
+      schedules: (this.projects.schedulesByProject().get(id) ?? []).length,
+    };
+  }
+
+  openProject(id: string) {
+    this.projects.openId.set(id);
+    this.projTab.set(0);
+    void (async () => {
+      if (!this.state.models().length) await this.state.loadModels();
+      this.sched.model ||= this.state.info()?.default_model || this.state.models()[0] || '';
+      this.schedMounts[0].host ||= this.state.info()?.allowed_mount_roots?.[0] ?? '';
+    })();
+  }
+
+  closeProject() { this.projects.openId.set(null); }
+
+  newProject() {
+    this.dialog.open(ProjectDialog, { width: '760px', maxWidth: '96vw', autoFocus: 'first-tabbable' }).afterClosed()
+      .subscribe((p?: AgentProject | null) => { if (p) this.openProject(p.id); });
+  }
+
+  editProject(p: AgentProject, ev?: Event) {
+    ev?.stopPropagation();
+    this.dialog.open(ProjectDialog, { width: '760px', maxWidth: '96vw', data: { project: p }, autoFocus: 'first-tabbable' });
+  }
+
+  moveTo(kind: 'session' | 'schedule', id: string, projectId: string | null) {
+    this.projects.assign(kind, id, projectId);
+  }
+
+  profileOf(p: AgentProject) { return p.multi_model ? this.state.profiles().find((x) => x.id === p.multi_model) ?? null : null; }
+  modelLabel(p: AgentProject) {
+    const pr = this.profileOf(p);
+    if (pr) return 'Model per task · ' + pr.name;
+    if (p.multi_model) return 'Model per task · ' + p.multi_model;
+    return p.model || this.state.info()?.default_model || 'Default model';
+  }
+  approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
+  folderText(p: AgentProject) {
+    return p.mounts.map((m) => m.host + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
+  }
+  projSummary(p: AgentProject) {
+    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    return [this.modelLabel(p), folders || 'no folders', p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
+  }
+
+  exportProjects() {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([this.projects.exportJson()], { type: 'application/json' }));
+    a.download = 'mtrxai-agent-projects.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  importProjects() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/json,.json';
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      if (!f) return;
+      try { this.notify.ok(this.projects.importJson(await f.text()) + ' project(s) imported'); } catch (e) { this.notify.error(e, 'Import failed'); }
+    };
+    input.click();
   }
 
   newSession() {
-    this.dialog.open(NewSessionDialog, { width: '720px', maxWidth: '96vw', autoFocus: 'first-tabbable' });
+    this.dialog.open(NewSessionDialog, { width: '720px', maxWidth: '96vw', autoFocus: 'first-tabbable', data: { project: this.proj() } });
   }
 
   open(s: SessionMeta) {
@@ -215,11 +298,20 @@ export class AgentsPage implements OnInit, OnDestroy {
     } else if (k === 'interval') schedule = { kind: 'interval', every_minutes: Number(this.sched.every_minutes) || 60 };
     else if (k === 'weekly') schedule = { kind: 'weekly', days: this.sched.days.slice().sort(), time: this.sched.time };
     else schedule = { kind: 'daily', time: this.sched.time };
-    const ok = await this.notify.run(() => this.state.createSchedule({
-      name: this.sched.name || undefined, prompt: this.sched.prompt, model: this.sched.model, multi_model: this.sched.multi_model || undefined, schedule,
-      mounts: this.schedMounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
-      approval_mode: this.sched.approval_mode, reuse_session: this.sched.reuse_session,
-    }), 'Schedule added');
+    const p = this.proj();
+    const base = p
+      ? { ...this.projects.sessionDefaults(p), model: p.model || this.state.info()?.default_model || this.state.models()[0] }
+      : {
+          model: this.sched.model, multi_model: this.sched.multi_model || undefined,
+          mounts: this.schedMounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
+        };
+    const ok = await this.notify.run(async () => {
+      const t = await this.state.createSchedule({
+        ...base, name: this.sched.name || undefined, prompt: this.sched.prompt, schedule,
+        approval_mode: this.sched.approval_mode, reuse_session: this.sched.reuse_session,
+      });
+      if (t && p) this.projects.linkSchedule(t.id, p.id);
+    }, 'Schedule added');
     if (ok) { this.sched.name = ''; this.sched.prompt = ''; }
   }
 
@@ -229,7 +321,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
 
   async runSchedule(t: Schedule) {
-    if (await this.notify.run(() => this.state.runSchedule(t))) this.tab.set(0);
+    await this.notify.run(() => this.state.runSchedule(t));
   }
 
   // ---- pairing ----
@@ -259,7 +351,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     try {
       this.pairMsg.set(await this.state.addRemote(c));
       this.pasteCode = '';
-      this.tab.set(0);
+      this.topTab.set(0);
     } catch (e) { this.pairMsg.set(errMsg(e)); }
   }
 

@@ -128,10 +128,10 @@
       <mat-slide-toggle class="small" [checked]="state.autoSend()" (change)="state.toggleAutoSend()">Send voice commands right away</mat-slide-toggle>
     </footer>
   </div>
-} @else {
-  <!-- ===== Sessions / schedules / devices ===== -->
+} @else if (!projects.openId()) {
+  <!-- ===== Projects ===== -->
   <div class="page">
-    <app-page-header heading="Agents" icon="smart_toy" description="Coding agents that work in a sandbox on your folders, on this peer or a paired one.">
+    <app-page-header heading="Agents" icon="smart_toy" description="Projects set the folders, permissions, sandbox and models; agents work inside them.">
       <mat-form-field class="dense target" subscriptSizing="dynamic">
         <mat-label>Run on</mat-label>
         <mat-select [value]="state.target()" (selectionChange)="state.setTarget($event.value)">
@@ -140,7 +140,7 @@
         </mat-select>
       </mat-form-field>
       @if (!state.mobile) { <a mat-icon-button routerLink="/settings" [queryParams]="{ tab: 'agents' }" matTooltip="Agent settings"><mat-icon svgIcon="settings" /></a> }
-      <button mat-flat-button (click)="newSession()" [disabled]="!state.info()?.enabled"><mat-icon svgIcon="add" /> New session</button>
+      <button mat-flat-button (click)="newProject()" [disabled]="!state.info()?.enabled"><mat-icon svgIcon="create_new_folder" /> New project</button>
     </app-page-header>
 
     @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
@@ -154,88 +154,55 @@
     }
     @if (state.error()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.error() }}</div> }
 
-    <mat-tab-group [selectedIndex]="tab()" (selectedIndexChange)="onTab($event)" animationDuration="0ms" mat-stretch-tabs="false">
-      <mat-tab label="Sessions">
+
+    <mat-tab-group [selectedIndex]="topTab()" (selectedIndexChange)="onTopTab($event)" animationDuration="0ms" mat-stretch-tabs="false">
+      <mat-tab label="Projects">
         <div class="tab">
-          <div class="row between"><span class="small muted">{{ state.loading() ? 'Loading…' : state.sessions().length + ' session(s) on ' + state.targetName() }}</span>
+          <div class="row between"><span class="small muted">{{ state.loading() ? 'Loading…' : projects.projects().length + ' project(s) · ' + state.sessions().length + ' session(s) on ' + state.targetName() }}</span>
             <button mat-icon-button (click)="state.refresh()" matTooltip="Refresh"><mat-icon svgIcon="refresh" /></button></div>
           <div class="cards">
-            @for (s of state.sessions(); track s.id) {
-              <div class="scard" (click)="open(s)" (keydown.enter)="open(s)" tabindex="0" role="button">
-                <div class="row"><span class="t ellipsis grow">{{ s.title }}</span>
-                  <button mat-icon-button (click)="remove(s, $event)" matTooltip="Delete session" aria-label="Delete session"><mat-icon svgIcon="delete" /></button></div>
-                <div class="row wrap">
-                  <app-pill [tone]="statusTone(s.status)">{{ statusLabel(s.status) }}</app-pill>
-                  <span class="small muted ellipsis">{{ s.multi_model ? 'Multi-model · ' + s.multi_model.name : s.model }}</span>
+            @for (p of projects.projects(); track p.id) {
+              @let st = projStats(p.id);
+              <div class="pcard" (click)="openProject(p.id)" (keydown.enter)="openProject(p.id)" tabindex="0" role="button">
+                <div class="row"><mat-icon svgIcon="folder_special" class="pic" /><span class="t ellipsis grow">{{ p.name }}</span>
+                  <button mat-icon-button (click)="editProject(p, $event)" matTooltip="Project settings" aria-label="Project settings"><mat-icon svgIcon="tune" /></button></div>
+                @if (p.description) { <div class="small muted ellipsis">{{ p.description }}</div> }
+                <div class="small subtle mono ellipsis">{{ folderText(p) }}</div>
+                <div class="row wrap chips">
+                  <app-pill [tone]="p.approval_mode === 'auto' ? 'warn' : 'neutral'" [icon]="p.approval_mode === 'read_only' ? 'visibility' : p.approval_mode === 'auto' ? 'bolt' : 'front_hand'">{{ approvalLabel(p.approval_mode) }}</app-pill>
+                  <app-pill tone="neutral" icon="neurology">{{ modelLabel(p) }}</app-pill>
+                  @if (p.network === 'none') { <app-pill tone="neutral" icon="wifi_off">No network</app-pill> }
+                  @if (p.execution === 'host') { <app-pill tone="warn" icon="warning">On host</app-pill> }
                 </div>
-                <div class="small subtle mono ellipsis">{{ mountText(s) }}</div>
-                <div class="small subtle">Updated {{ when(s.updated_at) }}</div>
+                <div class="row stats">
+                  <span class="small">{{ st.sessions }} session(s)</span>
+                  @if (st.active) { <app-pill tone="info">{{ st.active }} running</app-pill> }
+                  @if (st.waiting) { <app-pill tone="warn" icon="front_hand">{{ st.waiting }} waiting</app-pill> }
+                  @if (st.schedules) { <span class="small muted">· {{ st.schedules }} scheduled</span> }
+                </div>
               </div>
-            } @empty {
-              @if (!state.loading() && !state.infoError()) {
-                <app-empty icon="smart_toy" heading="No sessions yet" text="An agent works in a sandbox and only sees the folders you mount, read-only or read-write.">
-                  <button mat-flat-button (click)="newSession()" [disabled]="!state.info()?.enabled">New session</button>
-                </app-empty>
-              }
+            }
+            @if (projStats(UNSORTED).sessions || projStats(UNSORTED).schedules) {
+              @let st = projStats(UNSORTED);
+              <div class="pcard other" (click)="openProject(UNSORTED)" (keydown.enter)="openProject(UNSORTED)" tabindex="0" role="button">
+                <div class="row"><mat-icon svgIcon="folder_open" class="pic" /><span class="t ellipsis grow">Other sessions</span></div>
+                <div class="small muted">Sessions and schedules whose folders match no project. Move them into a project from their menu.</div>
+                <div class="row stats">
+                  <span class="small">{{ st.sessions }} session(s)</span>
+                  @if (st.active) { <app-pill tone="info">{{ st.active }} running</app-pill> }
+                  @if (st.waiting) { <app-pill tone="warn" icon="front_hand">{{ st.waiting }} waiting</app-pill> }
+                  @if (st.schedules) { <span class="small muted">· {{ st.schedules }} scheduled</span> }
+                </div>
+              </div>
             }
           </div>
-        </div>
-      </mat-tab>
-
-      <mat-tab label="Schedules">
-        <div class="tab grid cols-2">
-          <mat-card appearance="outlined" class="panel">
-            <div class="panel-head"><h3>Scheduled tasks on {{ state.targetName() }}</h3></div>
-            <div class="panel-body flush">
-              @for (t of state.schedules(); track t.id) {
-                <div class="entity">
-                  <mat-icon [svgIcon]="t.enabled ? 'schedule' : 'pause_circle'" class="subtle" />
-                  <div class="grow">
-                    <div class="name">{{ t.name }}</div>
-                    <div class="meta">{{ schedText(t) }} · {{ t.next_run_at ? 'next ' + when(t.next_run_at) : 'not scheduled' }}{{ t.last_run_at ? ' · last ' + when(t.last_run_at) : '' }}</div>
-                    <div class="meta ellipsis">{{ t.prompt }}</div>
-                    @if (t.last_error) { <div class="small error-text">{{ t.last_error }}</div> }
-                  </div>
-                  <button mat-icon-button (click)="runSchedule(t)" matTooltip="Run now"><mat-icon svgIcon="play_arrow" /></button>
-                  <button mat-icon-button (click)="state.toggleSchedule(t)" [matTooltip]="t.enabled ? 'Pause' : 'Resume'"><mat-icon [svgIcon]="t.enabled ? 'pause' : 'play_circle'" /></button>
-                  <button mat-icon-button (click)="deleteSchedule(t)" matTooltip="Delete"><mat-icon svgIcon="delete" /></button>
-                </div>
-              } @empty {
-                <app-empty icon="event_repeat" heading="No scheduled tasks" text='Agents can also schedule work when you ask (e.g. "run the tests every night at 3").' />
-              }
-            </div>
-          </mat-card>
-          <mat-card appearance="outlined" class="panel">
-            <div class="panel-head"><h3>New scheduled task</h3></div>
-            <div class="panel-body stack">
-              <mat-form-field><mat-label>Name</mat-label><input matInput [(ngModel)]="sched.name" /></mat-form-field>
-              <mat-form-field><mat-label>What should the agent do on each run?</mat-label><textarea matInput rows="2" [(ngModel)]="sched.prompt"></textarea></mat-form-field>
-              <div class="row wrap">
-                <mat-form-field class="dense"><mat-label>Repeat</mat-label>
-                  <mat-select [(ngModel)]="sched.kind"><mat-option value="daily">Daily</mat-option><mat-option value="weekly">Weekly</mat-option><mat-option value="interval">Every N minutes</mat-option><mat-option value="once">Once</mat-option></mat-select></mat-form-field>
-                @if (sched.kind === 'daily' || sched.kind === 'weekly') { <mat-form-field class="dense"><mat-label>Time</mat-label><input matInput type="time" [(ngModel)]="sched.time" /></mat-form-field> }
-                @if (sched.kind === 'interval') { <mat-form-field class="dense"><mat-label>Minutes</mat-label><input matInput type="number" min="1" [(ngModel)]="sched.every_minutes" /></mat-form-field> }
-                @if (sched.kind === 'once') { <mat-form-field class="dense"><mat-label>At</mat-label><input matInput type="datetime-local" [(ngModel)]="sched.at" /></mat-form-field> }
-              </div>
-              @if (sched.kind === 'weekly') {
-                <div class="row wrap">@for (d of days; track d; let i = $index) {
-                  <button mat-stroked-button class="day" [class.on]="sched.days.includes(i + 1)" (click)="toggleDay(i + 1)">{{ d }}</button> }</div>
-              }
-              @if (state.profiles().length) {
-                <mat-form-field><mat-label>Mode</mat-label><mat-select [(ngModel)]="sched.multi_model"><mat-option value="">Single model</mat-option>
-                  @for (p of state.profiles(); track p.id) { <mat-option [value]="p.id">Multi-model: {{ p.name }}</mat-option> }</mat-select></mat-form-field>
-              }
-              <mat-form-field><mat-label>Model</mat-label>
-                @if (state.models().length) { <mat-select [(ngModel)]="sched.model">@for (m of state.models(); track m) { <mat-option [value]="m">{{ m }}</mat-option> }</mat-select> }
-                @else { <input matInput [(ngModel)]="sched.model" /> }
-              </mat-form-field>
-              <app-mounts-editor [mounts]="schedMounts" />
-              <mat-form-field><mat-label>Approvals</mat-label>
-                <mat-select [(ngModel)]="sched.approval_mode"><mat-option value="auto">Run unattended (no approvals)</mat-option><mat-option value="ask_writes">Ask before writes (waits for you)</mat-option><mat-option value="read_only">Read-only</mat-option></mat-select></mat-form-field>
-              <mat-checkbox [(ngModel)]="sched.reuse_session">Continue the same session on each run</mat-checkbox>
-              <div><button mat-flat-button (click)="addSchedule()" [disabled]="!sched.prompt.trim() || !sched.model">Add schedule</button></div>
-            </div>
-          </mat-card>
+          @if (!projects.projects().length && !state.loading() && !state.infoError()) {
+            <app-empty icon="folder_special" heading="Start with a project"
+              text="A project says which folders agents may use and how (read-only or read-write), the sandbox image and network, approvals, and which model handles each kind of task. Agents then work inside it.">
+              <button mat-flat-button (click)="newProject()" [disabled]="!state.info()?.enabled">New project</button>
+            </app-empty>
+          }
+          <div class="small subtle">Projects are saved in this browser for {{ state.targetName() }}. <button mat-button class="lnk" (click)="exportProjects()">Export</button><button mat-button class="lnk" (click)="importProjects()">Import</button></div>
         </div>
       </mat-tab>
 
@@ -278,7 +245,7 @@
               <div class="label">Paired peers</div>
               @for (r of state.remotes(); track r.remote_id) {
                 <div class="row"><mat-icon svgIcon="computer" class="subtle" /><span class="grow">{{ r.name }}</span>
-                  <button mat-button (click)="state.setTarget(r.remote_id); tab.set(0)">Open</button>
+                  <button mat-button (click)="state.setTarget(r.remote_id); topTab.set(0)">Open</button>
                   <button mat-button (click)="forget(r.remote_id)">Forget</button></div>
               } @empty { <p class="small muted">No paired peers.</p> }
             </div>
@@ -287,4 +254,149 @@
       </mat-tab>
     </mat-tab-group>
   </div>
+} @else {
+  <!-- ===== Inside a project ===== -->
+  @let p = proj();
+  <div class="page">
+    <div class="ph">
+      <button mat-icon-button (click)="closeProject()" aria-label="All projects" matTooltip="All projects"><mat-icon svgIcon="arrow_back" /></button>
+      <span class="ph-icon"><mat-icon [svgIcon]="p ? 'folder_special' : 'folder_open'" /></span>
+      <div class="ph-text">
+        <div class="crumb small muted"><a (click)="closeProject()" (keydown.enter)="closeProject()" tabindex="0">Agents</a> › {{ state.targetName() }}</div>
+        <h1>{{ p?.name || 'Other sessions' }}</h1>
+        @if (p?.description) { <p>{{ p!.description }}</p> }
+      </div>
+      <div class="ph-actions">
+        @if (p) { <button mat-stroked-button (click)="editProject(p)"><mat-icon svgIcon="tune" /> Project settings</button> }
+        <button mat-flat-button (click)="newSession()" [disabled]="!state.info()?.enabled"><mat-icon svgIcon="add" /> New session</button>
+      </div>
+    </div>
+
+    @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
+    @if (state.info(); as info) {
+      @if (!info.enabled) { <div class="notice warn"><mat-icon svgIcon="block" /> The agent harness is disabled on {{ state.targetName() }}. @if (!state.isRemote()) { <a routerLink="/settings" [queryParams]="{ tab: 'agents' }">Enable it in Settings</a> } </div> }
+      @else if (!info.docker.available) {
+        <div class="notice warn"><mat-icon svgIcon="warning" />
+          <span>No container engine is reachable on {{ state.targetName() }}: {{ info.docker.error }}.
+            @if (info.execution?.host_available) { You can still run sessions directly on this computer. } @else { Agent sessions need Docker or Podman to run their sandbox. }</span></div>
+      }
+    }
+    @if (state.error()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.error() }}</div> }
+
+
+    @if (p) {
+      <div class="psettings">
+        <div><span class="label">Folders</span>
+          @for (m of p.mounts; track $index) { <div class="mono small">{{ m.host }} <span class="muted">→ {{ m.container || '/workspace' }} · {{ m.mode === 'ro' ? 'read-only' : 'read-write' }}</span></div> }
+          @empty { <div class="small muted">None</div> }</div>
+        <div><span class="label">Permissions</span><div class="small">{{ approvalLabel(p.approval_mode) }} · {{ p.network === 'none' ? 'no network' : 'internet access' }}</div></div>
+        <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? 'on host (no sandbox)' : (p.image || state.info()?.default_image || 'default image') }}</div></div>
+        <div><span class="label">Models</span><div class="small">{{ modelLabel(p) }}</div>
+          @if (profileOf(p); as pr) { <div class="small muted">{{ pr.routes.length }} task route(s){{ p.model ? ', fallback ' + p.model : '' }}</div> }</div>
+      </div>
+    }
+
+    <mat-tab-group [selectedIndex]="projTab()" (selectedIndexChange)="projTab.set($event)" animationDuration="0ms" mat-stretch-tabs="false">
+      <mat-tab [label]="'Sessions (' + projSessions().length + ')'">
+        <div class="tab">
+          <div class="row between"><span class="small muted">{{ state.loading() ? 'Loading…' : projSessions().length + ' session(s)' }}</span>
+            <button mat-icon-button (click)="state.refresh()" matTooltip="Refresh"><mat-icon svgIcon="refresh" /></button></div>
+          <div class="cards">
+            @for (s of projSessions(); track s.id) {
+              <div class="scard" (click)="open(s)" (keydown.enter)="open(s)" tabindex="0" role="button">
+                <div class="row"><span class="t ellipsis grow">{{ s.title }}</span>
+                  <button mat-icon-button [matMenuTriggerFor]="moveMenu" [matMenuTriggerData]="{ kind: 'session', id: s.id }" (click)="$event.stopPropagation()" matTooltip="Move to project" aria-label="Move to project"><mat-icon svgIcon="drive_file_move" /></button>
+                  <button mat-icon-button (click)="remove(s, $event)" matTooltip="Delete session" aria-label="Delete session"><mat-icon svgIcon="delete" /></button></div>
+                <div class="row wrap">
+                  <app-pill [tone]="statusTone(s.status)">{{ statusLabel(s.status) }}</app-pill>
+                  <span class="small muted ellipsis">{{ s.multi_model ? 'Multi-model · ' + s.multi_model.name : s.model }}</span>
+                </div>
+                <div class="small subtle mono ellipsis">{{ mountText(s) }}</div>
+                <div class="small subtle">Updated {{ when(s.updated_at) }}</div>
+              </div>
+            } @empty {
+              @if (!state.loading() && !state.infoError()) {
+                <app-empty icon="smart_toy" heading="No sessions in this project yet" [text]="p ? 'New sessions start with this project\'s folders, permissions and models.' : 'Nothing here.'">
+                  @if (p) { <button mat-flat-button (click)="newSession()" [disabled]="!state.info()?.enabled">New session</button> }
+                </app-empty>
+              }
+            }
+          </div>
+        </div>
+      </mat-tab>
+
+      <mat-tab [label]="'Schedules (' + projSchedules().length + ')'">
+        <div class="tab grid cols-2">
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Scheduled tasks</h3></div>
+            <div class="panel-body flush">
+              @for (t of projSchedules(); track t.id) {
+                <div class="entity">
+                  <mat-icon [svgIcon]="t.enabled ? 'schedule' : 'pause_circle'" class="subtle" />
+                  <div class="grow">
+                    <div class="name">{{ t.name }}</div>
+                    <div class="meta">{{ schedText(t) }} · {{ t.next_run_at ? 'next ' + when(t.next_run_at) : 'not scheduled' }}{{ t.last_run_at ? ' · last ' + when(t.last_run_at) : '' }}</div>
+                    <div class="meta ellipsis">{{ t.prompt }}</div>
+                    @if (t.last_error) { <div class="small error-text">{{ t.last_error }}</div> }
+                  </div>
+                  <button mat-icon-button (click)="runSchedule(t)" matTooltip="Run now"><mat-icon svgIcon="play_arrow" /></button>
+                  <button mat-icon-button (click)="state.toggleSchedule(t)" [matTooltip]="t.enabled ? 'Pause' : 'Resume'"><mat-icon [svgIcon]="t.enabled ? 'pause' : 'play_circle'" /></button>
+                  <button mat-icon-button [matMenuTriggerFor]="moveMenu" [matMenuTriggerData]="{ kind: 'schedule', id: t.id }" matTooltip="Move to project"><mat-icon svgIcon="drive_file_move" /></button>
+                  <button mat-icon-button (click)="deleteSchedule(t)" matTooltip="Delete"><mat-icon svgIcon="delete" /></button>
+                </div>
+              } @empty {
+                <app-empty icon="event_repeat" heading="No scheduled tasks" text='Agents can also schedule work when you ask (e.g. "run the tests every night at 3").' />
+              }
+            </div>
+          </mat-card>
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>New scheduled task</h3></div>
+            <div class="panel-body stack">
+              <mat-form-field><mat-label>Name</mat-label><input matInput [(ngModel)]="sched.name" /></mat-form-field>
+              <mat-form-field><mat-label>What should the agent do on each run?</mat-label><textarea matInput rows="2" [(ngModel)]="sched.prompt"></textarea></mat-form-field>
+              <div class="row wrap">
+                <mat-form-field class="dense"><mat-label>Repeat</mat-label>
+                  <mat-select [(ngModel)]="sched.kind"><mat-option value="daily">Daily</mat-option><mat-option value="weekly">Weekly</mat-option><mat-option value="interval">Every N minutes</mat-option><mat-option value="once">Once</mat-option></mat-select></mat-form-field>
+                @if (sched.kind === 'daily' || sched.kind === 'weekly') { <mat-form-field class="dense"><mat-label>Time</mat-label><input matInput type="time" [(ngModel)]="sched.time" /></mat-form-field> }
+                @if (sched.kind === 'interval') { <mat-form-field class="dense"><mat-label>Minutes</mat-label><input matInput type="number" min="1" [(ngModel)]="sched.every_minutes" /></mat-form-field> }
+                @if (sched.kind === 'once') { <mat-form-field class="dense"><mat-label>At</mat-label><input matInput type="datetime-local" [(ngModel)]="sched.at" /></mat-form-field> }
+              </div>
+              @if (sched.kind === 'weekly') {
+                <div class="row wrap">@for (d of days; track d; let i = $index) {
+                  <button mat-stroked-button class="day" [class.on]="sched.days.includes(i + 1)" (click)="toggleDay(i + 1)">{{ d }}</button> }</div>
+              }
+              @if (proj(); as p) {
+                <div class="small muted">Runs with the settings of {{ p.name }}: {{ projSummary(p) }}.</div>
+                <mat-form-field><mat-label>Approvals for unattended runs</mat-label>
+                  <mat-select [(ngModel)]="sched.approval_mode"><mat-option value="auto">Run unattended (no approvals)</mat-option><mat-option value="ask_writes">Ask before writes (waits for you)</mat-option><mat-option value="read_only">Read-only</mat-option></mat-select></mat-form-field>
+              } @else {
+                @if (state.profiles().length) {
+                  <mat-form-field><mat-label>Mode</mat-label><mat-select [(ngModel)]="sched.multi_model"><mat-option value="">Single model</mat-option>
+                    @for (p of state.profiles(); track p.id) { <mat-option [value]="p.id">Multi-model: {{ p.name }}</mat-option> }</mat-select></mat-form-field>
+                }
+                <mat-form-field><mat-label>Model</mat-label>
+                  @if (state.models().length) { <mat-select [(ngModel)]="sched.model">@for (m of state.models(); track m) { <mat-option [value]="m">{{ m }}</mat-option> }</mat-select> }
+                  @else { <input matInput [(ngModel)]="sched.model" /> }
+                </mat-form-field>
+                <app-mounts-editor [mounts]="schedMounts" />
+                <mat-form-field><mat-label>Approvals</mat-label>
+                  <mat-select [(ngModel)]="sched.approval_mode"><mat-option value="auto">Run unattended (no approvals)</mat-option><mat-option value="ask_writes">Ask before writes (waits for you)</mat-option><mat-option value="read_only">Read-only</mat-option></mat-select></mat-form-field>
+              }
+              <mat-checkbox [(ngModel)]="sched.reuse_session">Continue the same session on each run</mat-checkbox>
+              <div><button mat-flat-button (click)="addSchedule()" [disabled]="!sched.prompt.trim() || (!proj() && !sched.model)">Add schedule</button></div>
+            </div>
+          </mat-card>
+        </div>
+      </mat-tab>
+    </mat-tab-group>
+  </div>
 }
+
+<mat-menu #moveMenu="matMenu">
+  <ng-template matMenuContent let-kind="kind" let-id="id">
+    @for (q of projects.projects(); track q.id) {
+      <button mat-menu-item (click)="moveTo(kind, id, q.id)"><mat-icon svgIcon="folder_special" /><span>{{ q.name }}</span></button>
+    }
+    <button mat-menu-item (click)="moveTo(kind, id, null)"><mat-icon svgIcon="folder_open" /><span>Other sessions (by folders)</span></button>
+  </ng-template>
+</mat-menu>

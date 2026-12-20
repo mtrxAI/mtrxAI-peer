@@ -20,7 +20,7 @@ export interface AgentInfo {
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
-  updated_at?: number; approval_mode?: string; todos?: Todo[]; multi_model?: { name: string } | null; execution?: string;
+  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
@@ -33,7 +33,7 @@ export interface Item {
 }
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
-  next_run_at?: number; last_run_at?: number; last_error?: string; model?: string;
+  next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
 }
 export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; }
 
@@ -136,6 +136,8 @@ export class AgentsState {
       this.info.set(await this.api<AgentInfo>('GET', '/api/client/agent/info'));
       this.infoError.set('');
       this.sessions.set((await this.api<{ sessions: SessionMeta[] }>('GET', '/api/client/agent/sessions')).sessions ?? []);
+      // Schedules are grouped into projects too; a failure here must not hide the sessions.
+      await this.loadSchedules().catch(() => this.schedules.set([]));
     } catch (e) {
       this.infoError.set(errMsg(e));
       this.sessions.set([]);
@@ -155,9 +157,10 @@ export class AgentsState {
     return this.api('GET', '/api/client/agent/browse' + (path ? '?path=' + enc(path) : ''));
   }
 
-  async createSession(body: Record<string, unknown>) {
+  async createSession(body: Record<string, unknown>): Promise<SessionMeta> {
     const d = await this.api<{ session: SessionMeta }>('POST', '/api/client/agent/sessions', body);
     this.openSession(d.session);
+    return d.session;
   }
 
   async deleteSession(id: string) {
@@ -282,7 +285,11 @@ export class AgentsState {
   async loadSchedules() {
     this.schedules.set((await this.api<{ schedules: Schedule[] }>('GET', '/api/client/agent/schedules')).schedules ?? []);
   }
-  async createSchedule(body: Record<string, unknown>) { await this.api('POST', '/api/client/agent/schedules', body); await this.loadSchedules(); }
+  async createSchedule(body: Record<string, unknown>): Promise<Schedule | null> {
+    const d = await this.api<{ schedule?: Schedule }>('POST', '/api/client/agent/schedules', body);
+    await this.loadSchedules();
+    return d?.schedule ?? null;
+  }
   async toggleSchedule(t: Schedule) { await this.api('PUT', '/api/client/agent/schedules/' + t.id, { enabled: !t.enabled }); await this.loadSchedules(); }
   async deleteSchedule(t: Schedule) { await this.api('DELETE', '/api/client/agent/schedules/' + t.id); await this.loadSchedules(); }
   async runSchedule(t: Schedule) {
