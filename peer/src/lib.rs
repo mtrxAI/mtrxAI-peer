@@ -8,6 +8,7 @@ pub mod cluster_dc_e2ee;
 pub mod cluster_manager;
 pub mod connect_allowance;
 pub mod crypto;
+pub mod dns_config;
 pub mod gpu;
 pub mod gpu_history;
 pub mod gpu_thermal_guard;
