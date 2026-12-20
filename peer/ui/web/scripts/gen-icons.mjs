@@ -3,8 +3,10 @@
 // Usage in code: svgIcon="name" in templates, or `icon: 'name'` / icon="name" in TS objects/inputs.
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+// fileURLToPath, not URL.pathname: the latter gives '/D:/...' on Windows.
+const root = fileURLToPath(new URL('..', import.meta.url));
 const src = join(root, 'src');
 const pkg = join(root, 'node_modules/@material-symbols/svg-400/rounded');
 const names = new Set();
