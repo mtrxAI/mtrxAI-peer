@@ -23,7 +23,10 @@ npm start          # dev server on :4200, proxies /api, /v1 and /assets to a loc
 npm run build      # regenerates icons and writes ../v3 — commit it together with the source change
 ```
 
-CI (`web-ui` job in `.github/workflows/test.yml`) rebuilds and fails when `../v3` is out of date.
+CI (`web-ui` job in `.github/workflows/test.yml`) rebuilds and fails when `../v3` is out of date. The release
+workflows (`release.yml` Docker, desktop and Android jobs, `release-container.yml`) run `npm ci && npm run build`
+before compiling the peer, so every release embeds a fresh build of this source (with a warning if the
+committed `../v3` differs).
 
 ## Conventions
 

@@ -127,6 +127,25 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mtrxAI-peer/peer/ui/web/package-lock.json
+
+      - name: Build web UI (Angular)
+        working-directory: mtrxAI-peer/peer/ui/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          if ! git diff --quiet -- ../v3 src/app/core/icons.generated.ts || [ -n "$(git ls-files --others --exclude-standard -- ../v3)" ]; then
+            echo "::warning::peer/ui/v3 in the repository differs from a fresh build; this release embeds the fresh build."
+          fi
+          # Keep node_modules out of the Docker build context and the release tree.
+          rm -rf node_modules .angular
+
       - name: Build attested peer image
         env:
           MTRXAI_FORCE_NEW_BUILD: "1"
@@ -323,6 +342,19 @@ jobs:
           cache: npm
           cache-dependency-path: mtrxAI-peer/desktop/package-lock.json
 
+      - name: Build web UI (Angular)
+        working-directory: mtrxAI-peer/peer/ui/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          if ! git diff --quiet -- ../v3 src/app/core/icons.generated.ts || [ -n "$(git ls-files --others --exclude-standard -- ../v3)" ]; then
+            echo "::warning::peer/ui/v3 in the repository differs from a fresh build; this release embeds the fresh build."
+          fi
+          # Keep node_modules out of the Docker build context and the release tree.
+          rm -rf node_modules .angular
+
       - name: Install Tauri Linux dependencies
         if: matrix.os == 'linux'
         run: |
@@ -456,6 +488,19 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: mtrxAI-peer/desktop/package-lock.json
+
+      - name: Build web UI (Angular)
+        working-directory: mtrxAI-peer/peer/ui/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          if ! git diff --quiet -- ../v3 src/app/core/icons.generated.ts || [ -n "$(git ls-files --others --exclude-standard -- ../v3)" ]; then
+            echo "::warning::peer/ui/v3 in the repository differs from a fresh build; this release embeds the fresh build."
+          fi
+          # Keep node_modules out of the Docker build context and the release tree.
+          rm -rf node_modules .angular
 
       - name: Configure Android signing
         env:
