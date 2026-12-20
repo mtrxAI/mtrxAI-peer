@@ -28,6 +28,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  web-ui:
+    name: Web UI (Angular build is committed)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: peer/ui/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: peer/ui/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: peer/ui/v3 matches peer/ui/web
+        run: |
+          git add -N ../v3 src/app/core/icons.generated.ts
+          if ! git diff --exit-code --stat -- ../v3 src/app/core/icons.generated.ts; then
+            echo "::error::Run 'npm run build' in peer/ui/web and commit peer/ui/v3"
+            exit 1
+          fi
+
   unit:
     name: Unit (peer crate)
     if: >-

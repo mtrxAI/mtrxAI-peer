@@ -1,0 +1,351 @@
+<div class="page">
+  <app-page-header heading="Settings" icon="settings" description="How this peer behaves on the network and how its agents, voice and camera are set up." />
+
+  <mat-tab-group [selectedIndex]="index()" (selectedIndexChange)="selectTab($event)" mat-stretch-tabs="false" mat-align-tabs="start" animationDuration="0ms">
+    @for (t of tabs; track t.id) {
+      <mat-tab>
+        <ng-template mat-tab-label><mat-icon [svgIcon]="t.icon" class="tab-ic" />{{ t.label }}</ng-template>
+      </mat-tab>
+    }
+  </mat-tab-group>
+
+  @if (sError()) { <div class="error-text">Could not load settings: {{ sError() }} <button mat-button (click)="loadSettings()">Retry</button></div> }
+
+  @switch (tabs[index()].id) {
+    <!-- ======================================================== GENERAL -->
+    @case ('general') {
+      @let st = store.status();
+      <div class="grid cols-2">
+        <mat-card appearance="outlined" class="panel">
+          <div class="panel-head"><h3>This peer</h3></div>
+          <div class="panel-body">
+            <dl class="kv">
+              <dt>Peer ID</dt><dd class="mono copyable">{{ st?.peer_id }} <button mat-icon-button class="sm" (click)="copy(st?.peer_id)" aria-label="Copy peer ID"><mat-icon svgIcon="content_copy" /></button></dd>
+              @if (st?.service_name) { <dt>Name</dt><dd>{{ st?.service_name }}</dd> }
+              <dt>Lobby</dt><dd>{{ st?.lobby_host }} <app-pill [tone]="st?.lobby_connected ? 'good' : 'bad'">{{ st?.lobby_connected ? 'Online' : 'Offline' }}</app-pill></dd>
+              <dt>Network mode</dt><dd>{{ st?.p2p_mode === 'both' ? 'Clusters and swarms' : st?.p2p_mode === 'swarm' ? 'Swarms only' : 'Clusters only' }}</dd>
+              <dt>Local API</dt><dd class="mono copyable">{{ st?.client_url }} <button mat-icon-button class="sm" (click)="copy(st?.client_url)" aria-label="Copy local API URL"><mat-icon svgIcon="content_copy" /></button></dd>
+              <dt>OpenAI-compatible</dt><dd class="mono copyable">{{ st?.client_url }}/v1 <button mat-icon-button class="sm" (click)="copy((st?.client_url || '') + '/v1')" aria-label="Copy OpenAI base URL"><mat-icon svgIcon="content_copy" /></button></dd>
+            </dl>
+            <p class="small muted hint-p">Point any OpenAI or Ollama client at this address to use every model you can reach, local or on the network.</p>
+            <p class="small muted hint-p">Missing something from the previous dashboard? It is still available at <a href="/classic" class="link">/classic</a> during this release.</p>
+          </div>
+        </mat-card>
+
+        @if (s(); as s) {
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Requests from other peers</h3></div>
+            <div class="panel-body stack">
+              <div class="setting">
+                <div><div>Start models when peers ask</div><div class="small muted">Download and load a model a peer requests without asking you first.</div></div>
+                <mat-slide-toggle [checked]="s.auto_approve_run_model_request" (change)="toggle('auto_approve_run_model_request', $event.checked)" aria-label="Start models when peers ask" />
+              </div>
+              <div class="setting">
+                <div><div>Accept inference connections</div><div class="small muted">Let peers connect to your models without approval.</div></div>
+                <mat-slide-toggle [checked]="s.auto_approve_inference_connections" (change)="toggle('auto_approve_inference_connections', $event.checked)" aria-label="Accept inference connections" />
+              </div>
+              <div class="setting">
+                <div><div>Allow unattested peers</div><div class="small muted">Serve peers whose build could not be verified. Clusters may still require attestation.</div></div>
+                <mat-slide-toggle [checked]="s.allow_unattested_peers" (change)="toggle('allow_unattested_peers', $event.checked)" aria-label="Allow unattested peers" />
+              </div>
+            </div>
+          </mat-card>
+
+          @if (!store.mobile) {
+            <mat-card appearance="outlined" class="panel">
+              <div class="panel-head"><h3>Model defaults</h3></div>
+              <div class="panel-body">
+                <form class="stack" (ngSubmit)="saveLlmDefaults()">
+                  <div class="row two">
+                    <mat-form-field><mat-label>Context length (num_ctx)</mat-label>
+                      <input matInput type="number" min="0" name="ctx" [(ngModel)]="s.default_num_ctx" placeholder="Model default" />
+                      <mat-hint>Empty = model default</mat-hint></mat-form-field>
+                    <mat-form-field><mat-label>Max output tokens (num_predict)</mat-label>
+                      <input matInput type="number" min="0" name="pred" [(ngModel)]="s.default_num_predict" placeholder="Model default" />
+                      <mat-hint>Empty = no limit</mat-hint></mat-form-field>
+                  </div>
+                  <div class="setting">
+                    <div><div>Accept self-signed TLS on LLM servers</div><div class="small muted">Only for servers you trust on your own network.</div></div>
+                    <mat-slide-toggle name="tls" [(ngModel)]="s.ollama_tls_insecure" aria-label="Accept self-signed TLS" />
+                  </div>
+                  <div><button mat-flat-button type="submit" [disabled]="saving() === 'llm'">Save</button></div>
+                </form>
+              </div>
+            </mat-card>
+          }
+        }
+      </div>
+    }
+
+    <!-- ======================================================== NETWORK -->
+    @case ('network') {
+      @if (s(); as s) {
+        <mat-card appearance="outlined" class="panel narrow">
+          <div class="panel-head"><h3>Daily online hours</h3><span class="spacer"></span>
+            @if (s.default_schedule_enabled) {
+              <app-pill [tone]="insideWindow() ? 'good' : 'neutral'" [icon]="insideWindow() ? 'check_circle' : 'bedtime'">{{ insideWindow() ? 'Inside window now' : 'Outside window now' }}</app-pill>
+            }
+          </div>
+          <div class="panel-body">
+            <form class="stack" (ngSubmit)="saveSchedule()">
+              <div class="setting">
+                <div><div>Serve jobs only during these hours</div><div class="small muted">Outside the window your peer stays connected but stops accepting jobs in every cluster and swarm. Times are in this device's time zone.</div></div>
+                <mat-slide-toggle name="sched" [(ngModel)]="s.default_schedule_enabled" aria-label="Serve jobs only during these hours" />
+              </div>
+              <div class="row two">
+                <mat-form-field><mat-label>From</mat-label><input matInput type="time" name="from" [(ngModel)]="s.default_schedule_start" [disabled]="!s.default_schedule_enabled" /></mat-form-field>
+                <mat-form-field><mat-label>To</mat-label><input matInput type="time" name="to" [(ngModel)]="s.default_schedule_end" [disabled]="!s.default_schedule_enabled" /></mat-form-field>
+              </div>
+              <div class="small muted">A window that ends before it starts runs overnight (for example 22:00 to 07:00).</div>
+              <div><button mat-flat-button type="submit" [disabled]="saving() === 'schedule'">Save</button></div>
+            </form>
+          </div>
+        </mat-card>
+        <div class="small muted">To pause or disconnect everything right away, use the network menu in the top bar.</div>
+      }
+    }
+
+    <!-- ======================================================== HARDWARE -->
+    @case ('hardware') {
+      @if (s(); as s) {
+        <mat-card appearance="outlined" class="panel narrow">
+          <div class="panel-head"><h3>GPU thermal guard</h3></div>
+          <div class="panel-body">
+            <form class="stack" (ngSubmit)="saveThermal()">
+              <div class="setting">
+                <div><div>Pause jobs when the GPU runs hot</div><div class="small muted">New jobs stop in every network while the GPU stays above the limit. Running jobs finish.</div></div>
+                <mat-slide-toggle name="tg" [(ngModel)]="s.gpu_thermal_guard_enabled" aria-label="Pause jobs when the GPU runs hot" />
+              </div>
+              <div class="row three">
+                <mat-form-field><mat-label>Pause at</mat-label><input matInput type="number" min="50" max="110" name="th" [(ngModel)]="s.gpu_thermal_threshold_c" [disabled]="!s.gpu_thermal_guard_enabled" /><span matTextSuffix>°C</span></mat-form-field>
+                <mat-form-field><mat-label>For at least</mat-label><input matInput type="number" min="5" max="3600" name="du" [(ngModel)]="s.gpu_thermal_duration_secs" [disabled]="!s.gpu_thermal_guard_enabled" /><span matTextSuffix>s</span></mat-form-field>
+                <mat-form-field><mat-label>Resume below</mat-label><input matInput type="number" min="30" max="105" name="cd" [(ngModel)]="s.gpu_thermal_cooldown_c" [disabled]="!s.gpu_thermal_guard_enabled" /><span matTextSuffix>°C</span></mat-form-field>
+              </div>
+              <div class="setting">
+                <div><div>Resume automatically</div><div class="small muted">Off: stay paused until you resume from the network menu.</div></div>
+                <mat-slide-toggle name="ar" [(ngModel)]="s.gpu_thermal_auto_resume" [disabled]="!s.gpu_thermal_guard_enabled" aria-label="Resume automatically" />
+              </div>
+              <div><button mat-flat-button type="submit" [disabled]="saving() === 'thermal'">Save</button></div>
+            </form>
+          </div>
+        </mat-card>
+      }
+    }
+
+    <!-- ======================================================== AGENTS -->
+    @case ('agents') {
+      @if (agentError()) { <div class="error-text">Could not load agent settings: {{ agentError() }}</div> }
+      @if (agent(); as a) {
+        <form class="stack" (ngSubmit)="saveAgent()">
+          <div class="grid cols-2">
+            <mat-card appearance="outlined" class="panel">
+              <div class="panel-head"><h3>Agents</h3><span class="spacer"></span>
+                <mat-slide-toggle name="en" [(ngModel)]="a.enabled" aria-label="Enable agents on this peer">Enabled</mat-slide-toggle></div>
+              <div class="panel-body stack">
+                <mat-form-field><mat-label>Default model</mat-label>
+                  <mat-select name="dm" [(ngModel)]="a.default_model">
+                    <mat-option value="">Ask every time</mat-option>
+                    @for (m of chatModels(); track m.name) { <mat-option [value]="m.name">{{ m.name }}{{ m.location === 'remote' ? ' · network' : '' }}</mat-option> }
+                    @if (a.default_model && !hasChatModel(a.default_model)) { <mat-option [value]="a.default_model">{{ a.default_model }}</mat-option> }
+                  </mat-select></mat-form-field>
+                <mat-form-field><mat-label>Approvals</mat-label>
+                  <mat-select name="ap" [(ngModel)]="a.default_approval">
+                    <mat-option value="ask_writes">Ask before writes and commands</mat-option>
+                    <mat-option value="auto">Run everything without asking</mat-option>
+                    <mat-option value="read_only">Read only</mat-option>
+                  </mat-select></mat-form-field>
+                <div class="row two">
+                  <mat-form-field><mat-label>Max steps per task</mat-label><input matInput type="number" min="1" max="500" name="ms" [(ngModel)]="a.max_steps" /></mat-form-field>
+                  <mat-form-field><mat-label>Command timeout</mat-label><input matInput type="number" min="5" max="3600" name="ct" [(ngModel)]="a.command_timeout_secs" /><span matTextSuffix>s</span></mat-form-field>
+                </div>
+                <mat-form-field><mat-label>Extra instructions for every session</mat-label>
+                  <textarea matInput rows="3" name="sp" [(ngModel)]="a.system_prompt_extra"></textarea></mat-form-field>
+                <mat-form-field><mat-label>Skills folder</mat-label><input matInput name="sk" class="mono" [(ngModel)]="a.skills_dir" placeholder="Default: data folder/skills" />
+                  <mat-hint>Mounted read-only at /skills in every session</mat-hint></mat-form-field>
+              </div>
+            </mat-card>
+
+            <mat-card appearance="outlined" class="panel">
+              <div class="panel-head"><h3>Sandbox</h3></div>
+              <div class="panel-body stack">
+                <div class="row two">
+                  <mat-form-field><mat-label>Container CLI</mat-label><input matInput name="db" class="mono" [(ngModel)]="a.docker_bin" placeholder="docker" /></mat-form-field>
+                  <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" /></mat-form-field>
+                </div>
+                <mat-form-field><mat-label>Image</mat-label><input matInput name="im" class="mono" [(ngModel)]="a.default_image" /></mat-form-field>
+                <div class="row three">
+                  <mat-form-field><mat-label>Memory</mat-label><input matInput name="mem" class="mono" [(ngModel)]="a.memory_limit" /></mat-form-field>
+                  <mat-form-field><mat-label>CPUs</mat-label><input matInput name="cpu" class="mono" [(ngModel)]="a.cpu_limit" /></mat-form-field>
+                  <mat-form-field><mat-label>Processes</mat-label><input matInput type="number" min="16" name="pid" [(ngModel)]="a.pids_limit" /></mat-form-field>
+                </div>
+                <mat-form-field><mat-label>Network</mat-label>
+                  <mat-select name="net" [(ngModel)]="a.default_network">
+                    <mat-option value="bridge">Internet access (bridge)</mat-option>
+                    <mat-option value="none">No network</mat-option>
+                  </mat-select></mat-form-field>
+                <div class="setting">
+                  <div><div>Run as my user</div><div class="small muted">Files written to shared folders keep your ownership.</div></div>
+                  <mat-slide-toggle name="hu" [(ngModel)]="a.run_as_host_user" aria-label="Run as my user" />
+                </div>
+                <mat-form-field><mat-label>Folders agents may mount</mat-label>
+                  <textarea matInput rows="3" name="roots" class="mono" [(ngModel)]="roots" placeholder="/home/me/projects"></textarea>
+                  <mat-hint>One absolute path per line. Empty allows any folder for local sessions; paired phones always need a match.</mat-hint></mat-form-field>
+              </div>
+            </mat-card>
+
+            <mat-card appearance="outlined" class="panel">
+              <div class="panel-head"><h3>MCP servers</h3><span class="spacer"></span><span class="small muted">JSON array, applies to new sessions</span></div>
+              <div class="panel-body">
+                <mat-form-field class="full"><textarea matInput rows="9" name="mcp" class="mono code-area" [(ngModel)]="mcp" aria-label="MCP servers JSON"></textarea></mat-form-field>
+              </div>
+            </mat-card>
+
+            <mat-card appearance="outlined" class="panel">
+              <div class="panel-head"><h3>Device link relays</h3></div>
+              <div class="panel-body">
+                <mat-form-field class="full"><mat-label>Relay addresses</mat-label>
+                  <textarea matInput rows="4" name="relays" class="mono" [(ngModel)]="relays" placeholder="/ip4/1.2.3.4/tcp/4021/p2p/12D3Koo…"></textarea>
+                  <mat-hint>Used when your phone and this computer cannot reach each other directly. One per line.</mat-hint></mat-form-field>
+              </div>
+            </mat-card>
+
+            @if (extraKeys().length) {
+              <mat-card appearance="outlined" class="panel">
+                <div class="panel-head"><h3>Other options</h3><span class="spacer"></span><span class="small muted">{{ extraKeys().join(', ') }}</span></div>
+                <div class="panel-body">
+                  <mat-form-field class="full"><textarea matInput rows="8" name="extra" class="mono code-area" [(ngModel)]="extra" aria-label="Other agent options JSON"></textarea>
+                    <mat-hint>Options this dashboard has no form for yet, as JSON. Saved together with the rest.</mat-hint></mat-form-field>
+                </div>
+              </mat-card>
+            }
+          </div>
+          <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving() === 'agent'"><mat-icon svgIcon="save" /> Save agent settings</button></div>
+        </form>
+      } @else if (!agentError()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
+    }
+
+    <!-- ======================================================== VOICE -->
+    @case ('voice') {
+      @if (agentError()) { <div class="error-text">Could not load voice settings: {{ agentError() }}</div> }
+      @if (agent(); as a) {
+        <form class="stack narrow" (ngSubmit)="saveVoice()">
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Speech to text</h3><span class="spacer"></span><span class="small muted">OpenAI-compatible /v1/audio/transcriptions</span></div>
+            <div class="panel-body stack">
+              <mat-form-field><mat-label>Server URL</mat-label><input matInput type="url" name="sttu" class="mono" [(ngModel)]="a.speech.stt.url" placeholder="http://127.0.0.1:8000" /></mat-form-field>
+              <div class="row two">
+                <mat-form-field><mat-label>Model</mat-label><input matInput name="sttm" class="mono" [(ngModel)]="a.speech.stt.model" placeholder="Systran/faster-whisper-small" /></mat-form-field>
+                <mat-form-field><mat-label>API key</mat-label><input matInput type="password" name="sttk" [(ngModel)]="a.speech.stt.api_key" autocomplete="off" /></mat-form-field>
+              </div>
+              <mat-form-field><mat-label>Language</mat-label><input matInput name="lang" [(ngModel)]="a.speech.language" placeholder="Automatic (e.g. it, en)" /></mat-form-field>
+            </div>
+          </mat-card>
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Text to speech</h3><span class="spacer"></span><span class="small muted">OpenAI-compatible /v1/audio/speech</span></div>
+            <div class="panel-body stack">
+              <mat-form-field><mat-label>Server URL</mat-label><input matInput type="url" name="ttsu" class="mono" [(ngModel)]="a.speech.tts.url" placeholder="http://127.0.0.1:8880" /></mat-form-field>
+              <div class="row three">
+                <mat-form-field><mat-label>Model</mat-label><input matInput name="ttsm" class="mono" [(ngModel)]="a.speech.tts.model" placeholder="kokoro" /></mat-form-field>
+                <mat-form-field><mat-label>Voice</mat-label><input matInput name="ttsv" class="mono" [(ngModel)]="a.speech.tts.voice" placeholder="af_heart" /></mat-form-field>
+                <mat-form-field><mat-label>API key</mat-label><input matInput type="password" name="ttsk" [(ngModel)]="a.speech.tts.api_key" autocomplete="off" /></mat-form-field>
+              </div>
+            </div>
+          </mat-card>
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Sharing</h3></div>
+            <div class="panel-body stack">
+              <div class="setting">
+                <div><div>Use paired devices</div><div class="small muted">When no voice server is set here, use the one on your paired computer.</div></div>
+                <mat-slide-toggle name="upr" [(ngModel)]="a.speech.use_paired_remotes" aria-label="Use paired devices for voice" />
+              </div>
+              <div class="setting">
+                <div><div>Share with my swarms</div><div class="small muted">Swarm members may use your voice servers, like they use your models.</div></div>
+                <mat-slide-toggle name="sws" [(ngModel)]="a.speech.share_with_swarm" aria-label="Share voice servers with swarms" />
+              </div>
+            </div>
+          </mat-card>
+          <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving() === 'voice'"><mat-icon svgIcon="save" /> Save voice settings</button></div>
+        </form>
+      } @else if (!agentError()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
+    }
+
+    <!-- ======================================================== CAMERA -->
+    @case ('camera') {
+      @if (agentError()) { <div class="error-text">Could not load camera settings: {{ agentError() }}</div> }
+      @if (agent(); as a) {
+        <form class="stack narrow" (ngSubmit)="saveCamera()">
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Engines</h3><span class="spacer"></span>
+              <app-pill [tone]="visionSummary().tone">{{ visionSummary().text }}</app-pill></div>
+            <div class="panel-body stack">
+              @if (vision()?.engine; as e) {
+                <dl class="kv">
+                  <dt>Detection</dt><dd>{{ e.detect?.name || a.vision.detect_model }} · {{ e.detect?.downloaded ? 'downloaded' : 'not downloaded' }}</dd>
+                  <dt>Text reading</dt><dd>{{ e.ocr?.name || a.vision.ocr_model }} · {{ e.ocr?.downloaded ? 'downloaded' : 'not downloaded' }}</dd>
+                  @if (e.runtime?.version) { <dt>ONNX Runtime</dt><dd>{{ e.runtime!.version }} · {{ e.runtime!.present ? 'installed' : 'not installed' }}</dd> }
+                </dl>
+                @if (e.download_bytes_pending) {
+                  <div class="row"><button mat-stroked-button type="button" (click)="prepareVision()" [disabled]="preparing()">
+                    <mat-icon svgIcon="download" /> Download now ({{ mbOf(e.download_bytes_pending) }})</button>
+                    @if (preparing()) { <span class="small muted">Downloading and checking files…</span> }</div>
+                }
+              }
+              <div class="setting">
+                <div><div>Run detection and text reading here</div><div class="small muted">Built-in engines on this computer's CPU.</div></div>
+                <mat-slide-toggle name="ven" [(ngModel)]="a.vision.enabled" aria-label="Run vision engines here" />
+              </div>
+              <div class="setting">
+                <div><div>Download engines on first use</div><div class="small muted">About 50 MB, checked against pinned hashes.</div></div>
+                <mat-slide-toggle name="vad" [(ngModel)]="a.vision.auto_download" aria-label="Download engines on first use" />
+              </div>
+              <div class="setting">
+                <div><div>Use paired devices</div><div class="small muted">Send camera requests to a paired computer when this one cannot serve them.</div></div>
+                <mat-slide-toggle name="vpr" [(ngModel)]="a.vision.use_paired_remotes" aria-label="Use paired devices for camera" />
+              </div>
+            </div>
+          </mat-card>
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Models</h3></div>
+            <div class="panel-body stack">
+              <div class="row two">
+                <mat-form-field><mat-label>Object detection</mat-label>
+                  <mat-select name="vdm" [(ngModel)]="a.vision.detect_model">
+                    @for (m of vision()?.engine?.detect_models ?? [{ id: a.vision.detect_model, name: a.vision.detect_model }]; track m.id) { <mat-option [value]="m.id">{{ m.name }}</mat-option> }
+                  </mat-select></mat-form-field>
+                <mat-form-field><mat-label>Text reading (OCR)</mat-label>
+                  <mat-select name="vom" [(ngModel)]="a.vision.ocr_model">
+                    @for (m of vision()?.engine?.ocr_models ?? [{ id: a.vision.ocr_model, name: a.vision.ocr_model }]; track m.id) { <mat-option [value]="m.id">{{ m.name }}</mat-option> }
+                  </mat-select></mat-form-field>
+              </div>
+              <div class="row two">
+                <mat-form-field><mat-label>Minimum confidence</mat-label><input matInput type="number" min="0.05" max="0.99" step="0.05" name="vst" [(ngModel)]="a.vision.score_threshold" /></mat-form-field>
+                <mat-form-field><mat-label>CPU threads</mat-label><input matInput type="number" min="0" max="64" name="vth" [(ngModel)]="a.vision.threads" /><mat-hint>0 = automatic</mat-hint></mat-form-field>
+              </div>
+              <mat-form-field><mat-label>Model for questions about images</mat-label>
+                <mat-select name="vcm" [(ngModel)]="a.vision.chat_model">
+                  <mat-option value="">Automatic (first model that sees images)</mat-option>
+                  @for (m of chatModels(); track m.name) { <mat-option [value]="m.name">{{ m.name }}{{ m.vision ? ' · vision' : '' }}</mat-option> }
+                </mat-select></mat-form-field>
+              <mat-form-field><mat-label>Model for questions about text</mat-label>
+                <mat-select name="vtm" [(ngModel)]="a.vision.text_model">
+                  <mat-option value="">Automatic</mat-option>
+                  @for (m of chatModels(); track m.name) { <mat-option [value]="m.name">{{ m.name }}</mat-option> }
+                </mat-select></mat-form-field>
+            </div>
+          </mat-card>
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>External vision server</h3><span class="spacer"></span><span class="small muted">optional</span></div>
+            <div class="panel-body stack">
+              <div class="small muted">A server with the same /detect and /ocr API. When set, it replaces the built-in engines.</div>
+              <div class="row two">
+                <mat-form-field><mat-label>URL</mat-label><input matInput type="url" name="veu" class="mono" [(ngModel)]="a.vision.endpoint.url" placeholder="http://127.0.0.1:9000" /></mat-form-field>
+                <mat-form-field><mat-label>API key</mat-label><input matInput type="password" name="vek" [(ngModel)]="a.vision.endpoint.api_key" autocomplete="off" /></mat-form-field>
+              </div>
+            </div>
+          </mat-card>
+          <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving() === 'camera'"><mat-icon svgIcon="save" /> Save camera settings</button></div>
+        </form>
+      } @else if (!agentError()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
+    }
+  }
+</div>

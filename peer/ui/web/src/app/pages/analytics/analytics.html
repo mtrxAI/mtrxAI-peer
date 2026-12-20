@@ -1,0 +1,176 @@
+<div class="page">
+  <app-page-header heading="Analytics" icon="monitoring" description="Credits, tokens and requests your peer served and used, over the period you pick.">
+    <button mat-stroked-button (click)="exportCsv()" [disabled]="!filtered().length" matTooltip="Download the transactions shown in the table">
+      <mat-icon svgIcon="download" /> CSV</button>
+    <button mat-icon-button (click)="load()" [disabled]="loading()" aria-label="Refresh" matTooltip="Refresh"><mat-icon svgIcon="refresh" /></button>
+  </app-page-header>
+
+  <div class="filters">
+    <mat-button-toggle-group hideSingleSelectionIndicator [value]="range()" (change)="setRange($event.value)" aria-label="Period">
+      @for (r of ranges; track r.id) { <mat-button-toggle [value]="r.id">{{ r.label }}</mat-button-toggle> }
+    </mat-button-toggle-group>
+    <span class="spacer"></span>
+    @if (loadedAt()) { <span class="small subtle">Updated {{ when(loadedAt() / 1000) }}</span> }
+  </div>
+  @if (loading()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
+  @if (error()) { <div class="error-text">Could not load analytics: {{ error() }}</div> }
+  @if (truncated()) {
+    <div class="small muted note"><mat-icon svgIcon="info" /> Charts and table use the latest {{ txs().length }} transactions in this period; credit totals cover all of it.</div>
+  }
+
+  <div class="grid tiles">
+    <app-stat label="Balance" icon="toll" [value]="store.status()?.p2p_mode === 'swarm' ? 'N/A' : (store.status()?.credit_balance ?? '—')" sub="lobby credits now" />
+    <app-stat label="Net credits" icon="account_balance_wallet" [value]="signed(kpi().net)" [tone]="kpi().net > 0 ? 'good' : kpi().net < 0 ? 'bad' : ''"
+      [sub]="'+' + kpi().earned.toLocaleString() + ' earned · −' + kpi().spent.toLocaleString() + ' spent'" />
+    <app-stat label="Tokens served" icon="upload" [value]="tok(kpi().tokens.served)" [sub]="kpi().requests.served + ' requests from peers'" />
+    <app-stat label="Tokens used" icon="download" [value]="tok(kpi().tokens.used + kpi().tokens.swarm)"
+      [sub]="kpi().requests.used + kpi().requests.swarm + ' requests to the network'" />
+    <app-stat label="Local tokens" icon="computer" [value]="tok(kpi().tokens.local)" [sub]="kpi().requests.local + ' requests on your servers'" />
+    <app-stat label="Peers" icon="group" link="/peers" [value]="kpi().peers" sub="counterparties in period" />
+    <app-stat label="Failed" icon="error" [value]="kpi().failed" [tone]="kpi().failed ? 'warn' : ''"
+      [sub]="kpi().total ? ((100 * kpi().failed) / kpi().total).toFixed(1) + '% of ' + kpi().total + ' · ' + kpi().pending + ' pending' : 'no requests'" />
+  </div>
+
+  @if (!loading() && !txs().length && !error()) {
+    <app-empty icon="monitoring" heading="No activity in this period"
+      text="Requests you serve to peers, use from the network or run on your own servers show up here. Try a longer period." />
+  } @else {
+    <div class="grid cols-2">
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Tokens over time</h3><span class="spacer"></span><span class="small muted">by flow, stacked</span></div>
+        <div class="panel-body">
+          @if (tokenSeries().length) {
+            <app-chart type="bar" [labels]="tokenLabels()" [series]="tokenSeries()" [stacked]="true" [height]="240" unit=" tokens" ariaLabel="Tokens per period by flow" />
+          } @else { <div class="muted small">No tokens recorded.</div> }
+        </div>
+      </mat-card>
+
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Credits over time</h3><span class="spacer"></span><span class="small muted">settled transactions</span></div>
+        <div class="panel-body">
+          @if (hasCredits()) {
+            <app-chart type="bar" [labels]="tokenLabels()" [series]="creditSeries()" [height]="240" unit=" credits" ariaLabel="Credits earned and spent per period" />
+          } @else { <div class="muted small">No settled credits in this period. Swarm and local requests are free.</div> }
+        </div>
+      </mat-card>
+    </div>
+
+    <div class="row breakdown-head">
+      <h2>Breakdown</h2><span class="spacer"></span>
+      <mat-button-toggle-group hideSingleSelectionIndicator [value]="measure()" (change)="measure.set($event.value)" aria-label="Measure">
+        <mat-button-toggle value="credits">Credits</mat-button-toggle>
+        <mat-button-toggle value="tokens">Tokens</mat-button-toggle>
+      </mat-button-toggle-group>
+    </div>
+
+    <div class="grid cols-2">
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Top models</h3></div>
+        <div class="panel-body">
+          @if (topModels().length) {
+            <app-chart type="bar" [horizontal]="true" [labels]="barLabels(topModels())" [series]="barSeries(topModels())"
+              [height]="56 + topModels().length * 34" [unit]="measure() === 'credits' ? ' credits' : ' tokens'" ariaLabel="Top models" />
+          } @else { <div class="muted small">{{ measure() === 'credits' ? 'No settled credits yet.' : 'No tokens yet.' }}</div> }
+        </div>
+      </mat-card>
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Top peers</h3></div>
+        <div class="panel-body">
+          @if (topPeers().length) {
+            <app-chart type="bar" [horizontal]="true" [labels]="barLabels(topPeers())" [series]="barSeries(topPeers())"
+              [height]="56 + topPeers().length * 34" [unit]="measure() === 'credits' ? ' credits' : ' tokens'" ariaLabel="Top peers" />
+          } @else { <div class="muted small">No peer transactions yet.</div> }
+        </div>
+      </mat-card>
+    </div>
+
+    <div class="grid cols-2">
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Outcomes</h3><span class="spacer"></span><span class="small muted">{{ kpi().total }} requests</span></div>
+        <div class="panel-body stack tight">
+          @for (o of outcomes(); track o.status) {
+            <div class="outcome">
+              <app-pill [tone]="tone(o.status)">{{ human(o.status) }}</app-pill>
+              <div class="track"><div class="fill" [style.width.%]="o.pct"></div></div>
+              <span class="small num">{{ o.n }}</span><span class="small muted num">{{ o.pct.toFixed(0) }}%</span>
+            </div>
+          }
+        </div>
+      </mat-card>
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Live throughput</h3><span class="spacer"></span><a mat-button routerLink="/peers">Peers</a></div>
+        <div class="panel-body stack">
+          <div class="row live">
+            <div><div class="big">{{ rate(liveNow().tokensPerSec) }}</div><div class="small muted">tokens / s now</div></div>
+            <div><div class="big">{{ liveNow().activeRequests }}</div><div class="small muted">active requests</div></div>
+          </div>
+          <app-sparkline [values]="liveSeries()" color="#338ced" />
+          <div class="small subtle">Sampled while the dashboard is open (last 15 min).</div>
+        </div>
+      </mat-card>
+    </div>
+
+    <mat-card appearance="outlined" class="panel">
+      <div class="panel-head wrap-head">
+        <h3>Transactions</h3><span class="spacer"></span>
+        <mat-form-field subscriptSizing="dynamic" class="f-search">
+          <mat-icon matPrefix svgIcon="search" />
+          <input matInput placeholder="Model, peer or request id" [ngModel]="search()" (ngModelChange)="search.set($event); resetPage()" aria-label="Filter transactions" />
+        </mat-form-field>
+        <mat-form-field subscriptSizing="dynamic" class="f-sel">
+          <mat-select [ngModel]="flowFilter()" (ngModelChange)="flowFilter.set($event); resetPage()" aria-label="Flow">
+            <mat-option value="">All flows</mat-option>
+            @for (f of flows; track f.id) { <mat-option [value]="f.id">{{ f.label }}</mat-option> }
+          </mat-select>
+        </mat-form-field>
+        <mat-form-field subscriptSizing="dynamic" class="f-sel">
+          <mat-select [ngModel]="statusFilter()" (ngModelChange)="statusFilter.set($event); resetPage()" aria-label="Status">
+            <mat-option value="">All statuses</mat-option>
+            @for (s of statuses(); track s) { <mat-option [value]="s">{{ human(s) }}</mat-option> }
+          </mat-select>
+        </mat-form-field>
+      </div>
+      <div class="panel-body flush table-wrap">
+        <table mat-table [dataSource]="pageRows()" matSort [matSortActive]="sort().active" [matSortDirection]="sort().direction" (matSortChange)="sort.set($event)">
+          <ng-container matColumnDef="time">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Time</th>
+            <td mat-cell *matCellDef="let t" class="nowrap">{{ when(timeOf(t)) }}</td>
+          </ng-container>
+          <ng-container matColumnDef="flow">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Flow</th>
+            <td mat-cell *matCellDef="let t" class="nowrap"><span class="dot" [style.background]="flowColor(flowOf(t))"></span>{{ flowLabel(flowOf(t)) }}</td>
+          </ng-container>
+          <ng-container matColumnDef="model">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Model</th>
+            <td mat-cell *matCellDef="let t" class="ellipsis model">{{ t.model }}</td>
+          </ng-container>
+          <ng-container matColumnDef="peer">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Peer</th>
+            <td mat-cell *matCellDef="let t">
+              @if (t.counterparty_peer_id && flowOf(t) !== 'local') {
+                <button mat-button class="mono peer" (click)="openPeer(t.counterparty_peer_id)" [matTooltip]="t.counterparty_peer_id">{{ short(t.counterparty_peer_id, 10) }}</button>
+              } @else { <span class="muted">this peer</span> }
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="tokens">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header arrowPosition="before" class="num">Tokens</th>
+            <td mat-cell *matCellDef="let t" class="num">{{ t.total_tokens.toLocaleString() }}</td>
+          </ng-container>
+          <ng-container matColumnDef="credits">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header arrowPosition="before" class="num">Credits</th>
+            <td mat-cell *matCellDef="let t" class="num" [class.pos]="t.local_credit_delta > 0" [class.neg]="t.local_credit_delta < 0">
+              {{ t.local_credit_delta ? signed(t.local_credit_delta) : '—' }}</td>
+          </ng-container>
+          <ng-container matColumnDef="status">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Status</th>
+            <td mat-cell *matCellDef="let t"><app-pill [tone]="tone(t.status)">{{ human(t.status) }}</app-pill></td>
+          </ng-container>
+          <tr mat-header-row *matHeaderRowDef="cols; sticky: true"></tr>
+          <tr mat-row *matRowDef="let row; columns: cols"></tr>
+          <tr class="mat-row" *matNoDataRow><td class="mat-cell muted empty" [attr.colspan]="cols.length">No transactions match the filters.</td></tr>
+        </table>
+      </div>
+      <mat-paginator [length]="filtered().length" [pageIndex]="pageIndex()" [pageSize]="pageSize()" [pageSizeOptions]="[25, 50, 100]" (page)="onPage($event)" aria-label="Transactions pages" />
+    </mat-card>
+  }
+</div>

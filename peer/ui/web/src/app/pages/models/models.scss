@@ -1,0 +1,17 @@
+.bar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.filter { flex: 1 1 320px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--app-border); border-radius: 20px; padding: 0 14px; background: var(--app-card); }
+.filter:focus-within { border-color: var(--mat-sys-primary); }
+.filter mat-icon { width: 18px; height: 18px; color: var(--app-muted); }
+.filter input { flex: 1; background: none; border: 0; outline: none; color: inherit; padding: 10px 0; font: var(--mat-sys-body-medium); }
+.model { border-bottom: 1px solid var(--app-border); }
+.model:last-child { border-bottom: 0; }
+.model.hidden .name { color: var(--app-muted); }
+.line { display: flex; align-items: center; gap: 10px; padding: 4px 8px 4px 4px; min-height: 52px; flex-wrap: wrap; }
+.exp { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 6px; background: none; border: 0; color: inherit; cursor: pointer; text-align: left; padding: 8px; }
+.exp mat-icon { width: 20px; height: 20px; color: var(--app-subtle); flex-shrink: 0; }
+.name { font-size: 13.5px; }
+.badges, .origins { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.origin { display: inline-flex; align-items: center; gap: 4px; font: var(--mat-sys-label-small); color: var(--app-muted); border: 1px solid var(--app-border); border-radius: 11px; padding: 2px 8px; max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.origin mat-icon { width: 14px; height: 14px; flex-shrink: 0; }
+.details { padding: 4px 16px 16px 42px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.details pre { width: 100%; box-sizing: border-box; }
