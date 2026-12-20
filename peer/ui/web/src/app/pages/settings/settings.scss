@@ -13,6 +13,17 @@ button.sm { --mat-icon-button-state-layer-size: 28px; width: 28px; height: 28px;
 button.sm mat-icon { width: 16px; height: 16px; }
 .hint-p { margin: 12px 0 0; }
 .savebar { display: flex; justify-content: flex-end; position: sticky; bottom: 0; padding: 12px 0; background: linear-gradient(transparent, var(--mat-sys-surface) 40%); }
+.note { display: flex; gap: 8px; align-items: flex-start; font: var(--mat-sys-body-small); padding: 8px 10px; border-radius: 8px; background: var(--mat-sys-surface-container-high); }
+.note mat-icon { width: 18px; height: 18px; flex: none; }
+.note.warn { color: var(--mat-sys-on-error-container); background: var(--mat-sys-error-container); }
+.stack.tight { gap: 4px; }
+.import { background: var(--mat-sys-surface-container-low); }
+.import > .panel-body { padding: 12px 16px 16px; }
+.import mat-button-toggle-group { align-self: flex-start; }
+.model-list { display: flex; flex-direction: column; border: 1px solid var(--mat-sys-outline-variant); border-radius: 8px; }
+.model-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; }
+.model-row + .model-row { border-top: 1px solid var(--mat-sys-outline-variant); }
+.grow { flex: 1 1 auto; min-width: 0; }
 @media (max-width: 640px) {
   .row.two, .row.three { flex-direction: column; align-items: stretch; }
 }

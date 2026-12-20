@@ -11,9 +11,10 @@ import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
+import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { StatusStore } from '../../core/status.store';
 import { Notify } from '../../core/notify';
-import { errMsg, get, post, put } from '../../core/api';
+import { del, errMsg, get, post, put } from '../../core/api';
 import { ChatModel } from '../../core/types';
 import { isInsideWindow } from '../../core/format';
 import { PageHeader } from '../../shared/page-header';
@@ -46,18 +47,52 @@ interface AgentConfig {
   vision: {
     enabled: boolean; auto_download: boolean; models_dir?: string | null; ort_library?: string | null; detect_model: string; ocr_model: string;
     score_threshold: number; threads: number; endpoint: { url: string; api_key?: string | null }; chat_model?: string | null; text_model?: string | null;
-    use_paired_remotes: boolean;
+    use_paired_remotes: boolean; accelerator?: string; gpu_device?: number;
   };
   [key: string]: unknown;
 }
+interface VisionModel {
+  id: string; name: string; bytes?: number; downloaded?: boolean; fit?: 'cpu' | 'gpu' | 'any'; custom?: boolean;
+  license?: string; languages?: string; format?: string; classes?: number;
+}
 interface VisionStatus {
-  local_available?: boolean; endpoint?: string | null;
+  local_available?: boolean; endpoint?: string | boolean | null;
   engine?: {
-    supported?: boolean; download_bytes_pending?: number; runtime?: { version?: string; present?: boolean };
-    detect?: { name?: string; downloaded?: boolean }; ocr?: { name?: string; downloaded?: boolean };
-    detect_models?: { id: string; name: string }[]; ocr_models?: { id: string; name: string }[];
+    compiled?: boolean; supported?: boolean; download_bytes_pending?: number; downloads_pending?: { what: string; bytes: number }[];
+    progress?: { what: string; done: number; total: number; percent: number } | null; download_error?: string | null;
+    runtime?: { version?: string; present?: boolean; flavor?: string; loaded?: boolean; loaded_flavor?: string | null };
+    accelerator?: {
+      choice: string; flavor: string; providers: string[]; note?: string | null; gpus?: { nvidia: boolean; names: string[] };
+      restart_required?: boolean; notes?: string[];
+    };
+    detect?: { id?: string; name?: string; downloaded?: boolean; device?: string | null };
+    ocr?: { id?: string; name?: string; downloaded?: boolean; device?: string | null };
+    detect_models?: VisionModel[]; ocr_models?: VisionModel[];
   };
 }
+
+/** `vision.accelerator` choices, in the order shown. */
+const ACCELERATORS = [
+  { id: 'auto', label: 'Automatic (recommended)', hint: 'Uses the GPU when there is one: DirectML on Windows, CUDA on Linux with NVIDIA, CoreML on Mac.' },
+  { id: 'cpu', label: 'CPU only', hint: 'Smallest download; fine for the int8 models.' },
+  { id: 'cuda', label: 'NVIDIA CUDA', hint: 'Linux and Windows. The CUDA libraries are downloaded on Linux if missing; Windows needs CUDA 12 and cuDNN 9.' },
+  { id: 'directml', label: 'DirectML (Windows, any GPU)', hint: 'NVIDIA, AMD, Intel or Qualcomm GPUs on Windows, nothing to install.' },
+  { id: 'coreml', label: 'Apple CoreML (Mac)', hint: 'GPU and Neural Engine on Apple silicon.' },
+  { id: 'rocm', label: 'AMD ROCm (custom runtime)', hint: 'Needs an ONNX Runtime library built with ROCm: set its path below.' },
+  { id: 'migraphx', label: 'AMD MIGraphX (custom runtime)', hint: 'Needs an ONNX Runtime library built with MIGraphX: set its path below.' },
+  { id: 'openvino', label: 'Intel OpenVINO (custom runtime)', hint: 'Needs an ONNX Runtime library built with OpenVINO: set its path below.' },
+];
+
+/** The import form. */
+interface ImportForm {
+  kind: 'detect' | 'ocr'; source: 'file' | 'url'; name: string; file: File | null; url: string; labels: string;
+  input: number | null; format: '' | 'detr' | 'yolo'; preprocess: '' | 'imagenet' | 'unit';
+  dictFile: File | null; dictText: string; detFile: File | null; languages: string; license: string;
+}
+const emptyImport = (): ImportForm => ({
+  kind: 'detect', source: 'file', name: '', file: null, url: '', labels: '', input: null, format: '', preprocess: '',
+  dictFile: null, dictText: '', detFile: null, languages: '', license: '',
+});
 
 /** Agent config keys edited by the form; anything else the peer returns is kept and shown as JSON. */
 const AGENT_FORM_KEYS = new Set(['enabled', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
@@ -76,7 +111,7 @@ const TABS = [
 @Component({
   selector: 'app-settings',
   imports: [FormsModule, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
-    MatSelectModule, MatTooltipModule, MatProgressBarModule, PageHeader, Pill],
+    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
 })
@@ -102,6 +137,13 @@ export class SettingsPage {
   readonly vision = signal<VisionStatus | null>(null);
   readonly chatModels = signal<ChatModel[]>([]);
   readonly preparing = signal(false);
+  readonly accelerators = ACCELERATORS;
+  readonly importing = signal(false);
+  readonly importOpen = signal(false);
+  readonly uploadPct = signal<number | null>(null);
+  readonly showAdvanced = signal(false);
+  imp: ImportForm = emptyImport();
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
 
   private agentLoaded = false;
 
@@ -229,6 +271,10 @@ export class SettingsPage {
 
   async loadVision() {
     try { this.vision.set(await get<VisionStatus>('/api/client/vision/status')); } catch { this.vision.set(null); }
+    // Follow background downloads (first use, Prepare) until they finish.
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+    if (this.vision()?.engine?.progress || this.preparing()) this.pollTimer = setTimeout(() => void this.loadVision(), 1500);
   }
 
   private lines(text: string) { return text.split('\n').map((x) => x.trim()).filter(Boolean); }
@@ -267,7 +313,11 @@ export class SettingsPage {
   async saveCamera() {
     const a = this.agent();
     if (!a) return;
-    const v = { ...a.vision, score_threshold: Number(a.vision.score_threshold) || 0.5, threads: Math.max(0, Math.floor(Number(a.vision.threads) || 0)) };
+    const v = {
+      ...a.vision, score_threshold: Number(a.vision.score_threshold) || 0.5, threads: Math.max(0, Math.floor(Number(a.vision.threads) || 0)),
+      accelerator: a.vision.accelerator || 'auto', gpu_device: Math.max(0, Math.floor(Number(a.vision.gpu_device) || 0)),
+      ort_library: (a.vision.ort_library || '').trim() || null,
+    };
     await this.putAgent('camera', { vision: v }, 'Camera settings saved');
     void this.loadVision();
   }
@@ -280,9 +330,117 @@ export class SettingsPage {
 
   async prepareVision() {
     this.preparing.set(true);
+    void this.loadVision();
     await this.notify.run(() => post('/api/client/vision/prepare'), 'Camera engines ready', 'Download failed');
     this.preparing.set(false);
     void this.loadVision();
+  }
+
+  accelHint(id?: string) { return ACCELERATORS.find((x) => x.id === (id || 'auto'))?.hint ?? ''; }
+
+  /** Where the engines run now (or will run once loaded). */
+  readonly runsOn = computed(() => {
+    const e = this.vision()?.engine;
+    const acc = e?.accelerator;
+    if (!e || !acc) return '';
+    const active = [e.detect?.device, e.ocr?.device].filter((d): d is string => !!d);
+    const gpu = acc.gpus?.names?.length ? ` (${acc.gpus.names.join(', ')})` : '';
+    if (active.length) return [...new Set(active)].join(' + ') + (active.some((d) => d !== 'CPU') ? gpu : '');
+    if (acc.providers.length) return `${acc.providers[0]}${gpu}, falls back to CPU · loads on first use`;
+    return 'CPU';
+  });
+
+  modelLabel(m: VisionModel) {
+    const tags = [this.mbOf(m.bytes), m.fit === 'gpu' ? 'best on GPU' : m.fit === 'cpu' ? 'fast on CPU' : '', m.custom ? 'imported' : '', m.downloaded ? 'downloaded' : '']
+      .filter(Boolean);
+    return `${m.name}${tags.length ? ' · ' + tags.join(' · ') : ''}`;
+  }
+
+  readonly storedModels = computed(() => {
+    const e = this.vision()?.engine;
+    const all = [
+      ...(e?.detect_models ?? []).map((m) => ({ ...m, task: 'Detection' })),
+      ...(e?.ocr_models ?? []).map((m) => ({ ...m, task: 'Text reading' })),
+    ];
+    return all.filter((m) => m.custom || m.downloaded);
+  });
+
+  inUse(id: string) {
+    const v = this.agent()?.vision;
+    return !!v && (v.detect_model === id || v.ocr_model === id);
+  }
+
+  async deleteModel(m: VisionModel) {
+    const ok = await this.notify.confirm(m.custom
+      ? { title: `Remove ${m.name}?`, message: 'The imported model and its files are deleted from this computer.', confirm: 'Remove', danger: true }
+      : { title: `Delete the files of ${m.name}?`, message: 'They are downloaded again when the model is used.', confirm: 'Delete', danger: true });
+    if (!ok) return;
+    await this.notify.run(async () => {
+      const r = await del<{ status?: VisionStatus }>(`/api/client/vision/models/${encodeURIComponent(m.id)}`);
+      if (r.status) this.vision.set(r.status);
+    }, m.custom ? 'Model removed' : 'Files deleted');
+  }
+
+  openImport(kind: 'detect' | 'ocr') {
+    this.imp = { ...emptyImport(), kind };
+    this.importOpen.set(true);
+  }
+
+  pickFile(ev: Event, field: 'file' | 'dictFile' | 'detFile') {
+    const f = (ev.target as HTMLInputElement).files?.[0] ?? null;
+    this.imp[field] = f;
+    if (field === 'file' && f && !this.imp.name) this.imp.name = f.name.replace(/\.onnx$/i, '');
+  }
+
+  /** Stream a file to the peer; returns its upload id. */
+  private upload(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', '/api/client/vision/uploads');
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) this.uploadPct.set(Math.round((e.loaded / e.total) * 100)); };
+      xhr.onload = () => {
+        try {
+          const body = JSON.parse(xhr.responseText || '{}');
+          if (xhr.status >= 200 && xhr.status < 300 && body.upload_id) resolve(body.upload_id);
+          else reject(new Error(body.error || `Upload failed (${xhr.status})`));
+        } catch { reject(new Error(`Upload failed (${xhr.status})`)); }
+      };
+      xhr.onerror = () => reject(new Error('Upload failed: connection lost'));
+      xhr.send(file);
+    });
+  }
+
+  async importModel() {
+    const f = this.imp;
+    if (!f.name.trim()) { this.notify.error(new Error('Give the model a name'), 'Import'); return; }
+    if (f.source === 'file' ? !f.file : !f.url.trim()) { this.notify.error(new Error('Choose the .onnx file or paste its link'), 'Import'); return; }
+    if (f.kind === 'ocr' && !f.dictFile && !f.dictText.trim()) { this.notify.error(new Error('A text recognizer needs its character dictionary'), 'Import'); return; }
+    this.importing.set(true);
+    const ok = await this.notify.run(async () => {
+      const model = f.source === 'file' ? { upload_id: await this.upload(f.file!) } : { url: f.url.trim() };
+      this.uploadPct.set(null);
+      const body: Record<string, unknown> = { kind: f.kind, name: f.name.trim(), model, license: f.license.trim() || undefined };
+      if (f.kind === 'detect') {
+        if (f.labels.trim()) body['labels_text'] = f.labels;
+        if (f.input) body['input'] = Number(f.input);
+        if (f.format) body['format'] = f.format;
+        if (f.preprocess) body['preprocess'] = f.preprocess;
+      } else {
+        if (f.dictText.trim()) body['dict_text'] = f.dictText;
+        else if (f.dictFile) body['dict_text'] = await f.dictFile.text();
+        if (f.detFile) body['det'] = { upload_id: await this.upload(f.detFile) };
+        if (f.languages.trim()) body['languages'] = f.languages.trim();
+      }
+      const r = await post<{ model: { id: string }; status?: VisionStatus }>('/api/client/vision/models', body);
+      if (r.status) this.vision.set(r.status);
+      // Select the new model right away (saved with the other camera settings).
+      const a = this.agent();
+      if (a) { if (f.kind === 'detect') a.vision.detect_model = r.model.id; else a.vision.ocr_model = r.model.id; }
+      return true;
+    }, 'Model imported', 'Import failed');
+    this.uploadPct.set(null);
+    this.importing.set(false);
+    if (ok) { this.importOpen.set(false); await this.saveCamera(); }
   }
 
   readonly visionSummary = computed(() => {
@@ -290,11 +448,13 @@ export class SettingsPage {
     if (!v) return { text: 'Status unavailable', tone: 'neutral' as const };
     if (v.endpoint) return { text: 'External endpoint', tone: 'info' as const };
     if (!v.local_available) return { text: 'Not available on this peer', tone: 'warn' as const };
+    if (v.engine?.progress) return { text: `Downloading… ${v.engine.progress.percent}%`, tone: 'info' as const };
+    if (v.engine?.accelerator?.restart_required) return { text: 'Restart to apply', tone: 'warn' as const };
     const ready = v.engine?.detect?.downloaded && v.engine?.ocr?.downloaded;
     return ready ? { text: 'Engines ready', tone: 'good' as const } : { text: 'Downloaded on first use', tone: 'info' as const };
   });
 
   hasChatModel(name: string) { return this.chatModels().some((m) => m.name === name); }
-  mbOf(bytes?: number) { return bytes ? Math.round(bytes / 1048576) + ' MB' : ''; }
+  mbOf(bytes?: number) { return !bytes ? '' : bytes >= 1e9 ? (bytes / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(bytes / 1048576)) + ' MB'; }
   copy(text?: string | null) { void this.notify.copy(text, 'Copied'); }
 }

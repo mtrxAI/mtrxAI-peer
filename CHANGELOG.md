@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Camera vision GPU acceleration** (`vision.accelerator`, default `auto`): DirectML on Windows, CUDA 12 on Linux/Windows with NVIDIA (CUDA/cuDNN libraries downloaded on Linux when missing), CoreML on Mac, ROCm/MIGraphX/OpenVINO with a custom ONNX Runtime; automatic CPU fallback with the reason shown in Settings, download progress.
+- More camera models: RF-DETR Small/Medium/Large (int8 and fp32), D-FINE S/M; PP-OCRv5 Latin (Italian, French, German…), Chinese/English/Japanese, Cyrillic, Korean and the server model.
+- **Custom vision models**: import ONNX detectors (DETR family or YOLO-style, format and class names detected from the file) and PaddleOCR recognizers by upload or link; delete imports or free the space of downloaded models (`/api/client/vision/{uploads,models}`).
 - **Camera vision** (`docs/CAMERA_VISION.md`, target 0.6.0): new **Camera** tab with live object detection on the camera video (RF-DETR, 80 COCO classes) and OCR (PP-OCRv5, English). Tap a box to read its text, ask a vision LLM about it, or both, or send only the recognized text to any chat model. Inference runs on peers with ONNX Runtime (downloaded on first use, SHA-256 checked); the phone uses its paired desktop over the device link. Never shared with swarms.
 - `/api/client/vision/{status,prepare,detect,ocr,analyze}`; chat model list marks models that accept images (`vision`).
 - Sealed inference over swarms and clusters (`mtrxai-sealed-v1`): providers advertise their inference cell's key (swarm catalog, or the cluster connect approval relayed by the lobby); consumers encrypt requests to the cell, so the provider peer only relays ciphertext. Policy via `MTRXAI_SEALED_INFERENCE` (`auto` default, `require`, `attested`, `off`). See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md).

@@ -280,46 +280,158 @@
             <div class="panel-body stack">
               @if (vision()?.engine; as e) {
                 <dl class="kv">
+                  @if (e.accelerator) { <dt>Runs on</dt><dd>{{ runsOn() }}</dd> }
                   <dt>Detection</dt><dd>{{ e.detect?.name || a.vision.detect_model }} · {{ e.detect?.downloaded ? 'downloaded' : 'not downloaded' }}</dd>
                   <dt>Text reading</dt><dd>{{ e.ocr?.name || a.vision.ocr_model }} · {{ e.ocr?.downloaded ? 'downloaded' : 'not downloaded' }}</dd>
-                  @if (e.runtime?.version) { <dt>ONNX Runtime</dt><dd>{{ e.runtime!.version }} · {{ e.runtime!.present ? 'installed' : 'not installed' }}</dd> }
+                  @if (e.runtime?.version) {
+                    <dt>ONNX Runtime</dt><dd>{{ e.runtime!.version }}{{ e.runtime!.flavor && e.runtime!.flavor !== 'cpu' ? ' · ' + e.runtime!.flavor : '' }} · {{ e.runtime!.present ? 'installed' : 'not installed' }}</dd>
+                  }
                 </dl>
-                @if (e.download_bytes_pending) {
-                  <div class="row"><button mat-stroked-button type="button" (click)="prepareVision()" [disabled]="preparing()">
+                @if (e.accelerator?.restart_required) {
+                  <div class="note warn"><mat-icon svgIcon="restart_alt" /> Restart the peer to switch to the new accelerator (the engines in use stay loaded until then).</div>
+                }
+                @for (n of e.accelerator?.notes ?? []; track n) {
+                  <div class="note"><mat-icon svgIcon="info" /> {{ n }}. Using the CPU instead.</div>
+                }
+                @if (e.download_error && !e.progress) { <div class="note warn"><mat-icon svgIcon="error" /> Last download failed: {{ e.download_error }}</div> }
+                @if (e.progress; as p) {
+                  <div class="stack tight">
+                    <div class="small">{{ p.what }}{{ p.total ? ' · ' + mbOf(p.done) + ' of ' + mbOf(p.total) : '' }}</div>
+                    <mat-progress-bar [mode]="p.total ? 'determinate' : 'indeterminate'" [value]="p.percent" aria-label="Download progress" />
+                  </div>
+                } @else if (e.download_bytes_pending) {
+                  <div class="row"><button mat-stroked-button type="button" (click)="prepareVision()" [disabled]="preparing()"
+                      [matTooltip]="(e.downloads_pending ?? []).map(d => d.what + ' (' + mbOf(d.bytes) + ')').join(', ')">
                     <mat-icon svgIcon="download" /> Download now ({{ mbOf(e.download_bytes_pending) }})</button>
                     @if (preparing()) { <span class="small muted">Downloading and checking files…</span> }</div>
                 }
               }
+              <mat-form-field><mat-label>Hardware acceleration</mat-label>
+                <mat-select name="vacc" [(ngModel)]="a.vision.accelerator">
+                  @for (o of accelerators; track o.id) { <mat-option [value]="o.id">{{ o.label }}</mat-option> }
+                </mat-select>
+                <mat-hint>{{ accelHint(a.vision.accelerator) }}</mat-hint></mat-form-field>
+              @if (vision()?.engine?.accelerator?.note; as note) { <div class="small muted">{{ note }}.</div> }
               <div class="setting">
-                <div><div>Run detection and text reading here</div><div class="small muted">Built-in engines on this computer's CPU.</div></div>
+                <div><div>Run detection and text reading here</div><div class="small muted">Built-in engines on this computer's GPU or CPU.</div></div>
                 <mat-slide-toggle name="ven" [(ngModel)]="a.vision.enabled" aria-label="Run vision engines here" />
               </div>
               <div class="setting">
-                <div><div>Download engines on first use</div><div class="small muted">About 50 MB, checked against pinned hashes.</div></div>
+                <div><div>Download engines on first use</div><div class="small muted">From pinned links, checked against their hashes. GPU engines are larger (DirectML about 220 MB, CUDA up to 2 GB).</div></div>
                 <mat-slide-toggle name="vad" [(ngModel)]="a.vision.auto_download" aria-label="Download engines on first use" />
               </div>
               <div class="setting">
                 <div><div>Use paired devices</div><div class="small muted">Send camera requests to a paired computer when this one cannot serve them.</div></div>
                 <mat-slide-toggle name="vpr" [(ngModel)]="a.vision.use_paired_remotes" aria-label="Use paired devices for camera" />
               </div>
+              <div><button mat-button type="button" (click)="showAdvanced.set(!showAdvanced())">
+                @if (showAdvanced()) { <mat-icon svgIcon="keyboard_arrow_up" /> } @else { <mat-icon svgIcon="keyboard_arrow_down" /> } Advanced</button></div>
+              @if (showAdvanced()) {
+                <div class="row two">
+                  <mat-form-field><mat-label>GPU number</mat-label><input matInput type="number" min="0" max="64" name="vgd" [(ngModel)]="a.vision.gpu_device" /><mat-hint>When there are several (0 = first)</mat-hint></mat-form-field>
+                  <mat-form-field><mat-label>CPU threads</mat-label><input matInput type="number" min="0" max="64" name="vth" [(ngModel)]="a.vision.threads" /><mat-hint>0 = automatic</mat-hint></mat-form-field>
+                </div>
+                <mat-form-field><mat-label>Custom ONNX Runtime library</mat-label>
+                  <input matInput name="vol" class="mono" [(ngModel)]="a.vision.ort_library" placeholder="/opt/onnxruntime-rocm/lib/libonnxruntime.so" />
+                  <mat-hint>Optional: a build with ROCm, MIGraphX, OpenVINO or other providers. Leave empty to download the right one.</mat-hint></mat-form-field>
+              }
             </div>
           </mat-card>
           <mat-card appearance="outlined" class="panel">
-            <div class="panel-head"><h3>Models</h3></div>
+            <div class="panel-head"><h3>Models</h3><span class="spacer"></span>
+              <button mat-stroked-button type="button" (click)="openImport('detect')" [disabled]="importOpen()"><mat-icon svgIcon="upload" /> Import a model</button></div>
             <div class="panel-body stack">
-              <div class="row two">
-                <mat-form-field><mat-label>Object detection</mat-label>
-                  <mat-select name="vdm" [(ngModel)]="a.vision.detect_model">
-                    @for (m of vision()?.engine?.detect_models ?? [{ id: a.vision.detect_model, name: a.vision.detect_model }]; track m.id) { <mat-option [value]="m.id">{{ m.name }}</mat-option> }
-                  </mat-select></mat-form-field>
-                <mat-form-field><mat-label>Text reading (OCR)</mat-label>
-                  <mat-select name="vom" [(ngModel)]="a.vision.ocr_model">
-                    @for (m of vision()?.engine?.ocr_models ?? [{ id: a.vision.ocr_model, name: a.vision.ocr_model }]; track m.id) { <mat-option [value]="m.id">{{ m.name }}</mat-option> }
-                  </mat-select></mat-form-field>
-              </div>
+              <mat-form-field><mat-label>Object detection</mat-label>
+                <mat-select name="vdm" [(ngModel)]="a.vision.detect_model">
+                  @for (m of vision()?.engine?.detect_models ?? [{ id: a.vision.detect_model, name: a.vision.detect_model }]; track m.id) { <mat-option [value]="m.id">{{ modelLabel(m) }}</mat-option> }
+                </mat-select></mat-form-field>
+              <mat-form-field><mat-label>Text reading (OCR)</mat-label>
+                <mat-select name="vom" [(ngModel)]="a.vision.ocr_model">
+                  @for (m of vision()?.engine?.ocr_models ?? [{ id: a.vision.ocr_model, name: a.vision.ocr_model }]; track m.id) {
+                    <mat-option [value]="m.id" [matTooltip]="m.languages || ''" matTooltipPosition="left">{{ modelLabel(m) }}</mat-option>
+                  }
+                </mat-select></mat-form-field>
+              <div class="small muted">int8 models are fastest on the CPU; the larger fp32 models are more accurate and meant for a GPU.</div>
+              @if (importOpen()) {
+                <mat-card appearance="outlined" class="import">
+                  <div class="panel-body stack">
+                    <div class="row"><strong>Import a model</strong><span class="spacer"></span>
+                      <button mat-icon-button type="button" class="sm" (click)="importOpen.set(false)" aria-label="Close"><mat-icon svgIcon="close" /></button></div>
+                    <mat-button-toggle-group name="ikind" [(ngModel)]="imp.kind" hideSingleSelectionIndicator aria-label="Model type">
+                      <mat-button-toggle value="detect">Object detection</mat-button-toggle>
+                      <mat-button-toggle value="ocr">Text recognizer (OCR)</mat-button-toggle>
+                    </mat-button-toggle-group>
+                    <div class="small muted">
+                      @if (imp.kind === 'detect') {
+                        An ONNX detector: DETR family (RF-DETR, D-FINE, RT-DETR) or YOLO-style. Format, input size and class names are read from the file when it has them.
+                      } @else {
+                        A PaddleOCR recognizer in ONNX with its character dictionary (inference.yml or one character per line). The built-in text detector is used unless you add one.
+                      }
+                    </div>
+                    <div class="row two">
+                      <mat-form-field><mat-label>Name</mat-label><input matInput name="iname" [(ngModel)]="imp.name" maxlength="80" /></mat-form-field>
+                      <mat-form-field><mat-label>License (optional)</mat-label><input matInput name="ilic" [(ngModel)]="imp.license" placeholder="Apache-2.0" /></mat-form-field>
+                    </div>
+                    <mat-button-toggle-group name="isrc" [(ngModel)]="imp.source" hideSingleSelectionIndicator aria-label="Model source">
+                      <mat-button-toggle value="file"><mat-icon svgIcon="upload_file" /> File</mat-button-toggle>
+                      <mat-button-toggle value="url"><mat-icon svgIcon="link" /> Link</mat-button-toggle>
+                    </mat-button-toggle-group>
+                    @if (imp.source === 'file') {
+                      <div class="row"><button mat-stroked-button type="button" (click)="mfile.click()"><mat-icon svgIcon="folder_open" /> Choose .onnx file</button>
+                        <span class="small">{{ imp.file?.name }} {{ imp.file ? '(' + mbOf(imp.file.size) + ')' : '' }}</span>
+                        <input #mfile type="file" accept=".onnx" hidden (change)="pickFile($event, 'file')" /></div>
+                    } @else {
+                      <mat-form-field><mat-label>Link to the .onnx file</mat-label><input matInput name="iurl" class="mono" [(ngModel)]="imp.url" placeholder="https://huggingface.co/…/model.onnx" /></mat-form-field>
+                    }
+                    @if (imp.kind === 'detect') {
+                      <mat-form-field><mat-label>Class names (optional, one per line)</mat-label>
+                        <textarea matInput name="ilab" rows="3" [(ngModel)]="imp.labels" placeholder="helmet&#10;vest"></textarea>
+                        <mat-hint>In output order. Leave empty for COCO models or files that carry their names.</mat-hint></mat-form-field>
+                      <div class="row three">
+                        <mat-form-field><mat-label>Format</mat-label><mat-select name="ifmt" [(ngModel)]="imp.format">
+                          <mat-option value="">Detect automatically</mat-option><mat-option value="detr">DETR family</mat-option><mat-option value="yolo">YOLO-style</mat-option></mat-select></mat-form-field>
+                        <mat-form-field><mat-label>Input size</mat-label><input matInput type="number" min="32" max="2048" name="iin" [(ngModel)]="imp.input" placeholder="auto" /></mat-form-field>
+                        <mat-form-field><mat-label>Pixel scaling</mat-label><mat-select name="ipre" [(ngModel)]="imp.preprocess">
+                          <mat-option value="">Automatic</mat-option><mat-option value="unit">0–1</mat-option><mat-option value="imagenet">ImageNet mean/std</mat-option></mat-select></mat-form-field>
+                      </div>
+                    } @else {
+                      <div class="row"><button mat-stroked-button type="button" (click)="dfile.click()"><mat-icon svgIcon="description" /> Dictionary file</button>
+                        <span class="small">{{ imp.dictFile?.name }}</span>
+                        <input #dfile type="file" accept=".yml,.yaml,.txt" hidden (change)="pickFile($event, 'dictFile')" /></div>
+                      @if (!imp.dictFile) {
+                        <mat-form-field><mat-label>…or paste the dictionary</mat-label><textarea matInput name="idt" rows="3" class="mono" [(ngModel)]="imp.dictText"></textarea></mat-form-field>
+                      }
+                      <div class="row"><button mat-stroked-button type="button" (click)="tfile.click()"><mat-icon svgIcon="text_fields" /> Text detector (optional)</button>
+                        <span class="small">{{ imp.detFile?.name || 'Built-in PP-OCRv5 detector' }}</span>
+                        <input #tfile type="file" accept=".onnx" hidden (change)="pickFile($event, 'detFile')" /></div>
+                      <mat-form-field><mat-label>Languages (optional)</mat-label><input matInput name="ilang" [(ngModel)]="imp.languages" placeholder="Italian, German" /></mat-form-field>
+                    }
+                    @if (importing()) {
+                      <div class="stack tight"><div class="small">{{ uploadPct() !== null ? 'Uploading… ' + uploadPct() + '%' : 'Checking the model…' }}</div>
+                        <mat-progress-bar [mode]="uploadPct() !== null ? 'determinate' : 'indeterminate'" [value]="uploadPct() ?? 0" aria-label="Import progress" /></div>
+                    }
+                    <div class="row"><span class="spacer"></span>
+                      <button mat-flat-button type="button" (click)="importModel()" [disabled]="importing()"><mat-icon svgIcon="upload" /> Import and use</button></div>
+                  </div>
+                </mat-card>
+              }
+              @if (storedModels().length) {
+                <div class="small muted">On this computer</div>
+                <div class="model-list">
+                  @for (m of storedModels(); track m.id) {
+                    <div class="model-row">
+                      <div class="grow"><div>{{ m.name }}</div>
+                        <div class="small muted">{{ m.task }} · {{ mbOf(m.bytes) || '—' }}{{ m.custom ? ' · imported' : '' }}{{ m.license ? ' · ' + m.license : '' }}{{ inUse(m.id) ? ' · in use' : '' }}</div></div>
+                      <button mat-icon-button type="button" class="sm" (click)="deleteModel(m)" [disabled]="m.custom && inUse(m.id)"
+                        [matTooltip]="m.custom ? (inUse(m.id) ? 'In use: choose another model first' : 'Remove') : 'Delete the downloaded files'" [attr.aria-label]="'Delete ' + m.name">
+                        <mat-icon svgIcon="delete" /></button>
+                    </div>
+                  }
+                </div>
+              }
               <div class="row two">
                 <mat-form-field><mat-label>Minimum confidence</mat-label><input matInput type="number" min="0.05" max="0.99" step="0.05" name="vst" [(ngModel)]="a.vision.score_threshold" /></mat-form-field>
-                <mat-form-field><mat-label>CPU threads</mat-label><input matInput type="number" min="0" max="64" name="vth" [(ngModel)]="a.vision.threads" /><mat-hint>0 = automatic</mat-hint></mat-form-field>
+                <span></span>
               </div>
               <mat-form-field><mat-label>Model for questions about images</mat-label>
                 <mat-select name="vcm" [(ngModel)]="a.vision.chat_model">

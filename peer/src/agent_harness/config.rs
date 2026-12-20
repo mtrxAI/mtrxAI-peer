@@ -220,6 +220,14 @@ pub struct VisionConfig {
     /// CPU threads per inference (0 = ONNX Runtime default).
     #[serde(default)]
     pub threads: usize,
+    /// Hardware for the built-in engines: `auto` (GPU when there is one, else CPU), `cpu`,
+    /// `cuda`, `directml`, `coreml`, or `rocm` / `migraphx` / `openvino` with a matching
+    /// `ort_library`. Falls back to the CPU when the GPU cannot be used.
+    #[serde(default = "default_accelerator")]
+    pub accelerator: String,
+    /// GPU index for CUDA / DirectML / ROCm when there are several.
+    #[serde(default)]
+    pub gpu_device: u32,
     /// External server implementing the same `/detect` and `/ocr` JSON contract (takes
     /// precedence over the built-in engines when set).
     #[serde(default)]
@@ -261,6 +269,9 @@ fn default_detect_model() -> String {
 }
 fn default_ocr_model() -> String {
     "ppocrv5-mobile-en".to_string()
+}
+fn default_accelerator() -> String {
+    "auto".to_string()
 }
 fn default_score_threshold() -> f32 {
     0.5
