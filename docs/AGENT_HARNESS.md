@@ -83,6 +83,57 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   session or posts into an existing one. Managed in the UI or by the agent with
   `schedule_task`. Stored in `agent_schedules.json`.
 
+## Multi-model mode
+
+A session can run with a **multi-model profile** instead of a single model (Agents → New
+session → Mode). Each user request then goes through:
+
+1. **Plan**: the profile's planner model (default: the session model) splits the request into
+   ordered subtasks and gives each a task type and an estimated effort (`low`, `medium`, `high`).
+   A simple request becomes one subtask.
+2. **Route**: each subtask runs on the model of the route that matches its type and effort: exact
+   effort first, then a route with "any effort", then the closest effort (the stronger tier on
+   ties). Types without a route use the session model, and the subtask shows why.
+3. **Re-split**: a subtask estimated `high` is sent back to the planner, which can split it into
+   smaller subtasks (or keep it whole), up to `max_depth` levels.
+4. **Execute**: leaves run one after another with the normal tool loop, in the same sandbox, each
+   with its own transcript plus the overall request, the plan and the results of finished
+   subtasks. Approvals, MCP, skills and todos work as usual.
+5. **Reply**: the planner summarizes the results into the final answer (single-subtask plans reply
+   directly).
+
+The plan is a tree (`TaskNode`) published as `plan` events (full snapshot on every change) and kept
+in the session file (`plans`, last 20 requests). Tool and message events of a subtask carry its
+`task_id`. The UI draws the tree as a chart above the conversation: colour = status, dot = effort,
+each box shows task type and model; tap a box for details, its result and "Only this task" to
+filter the activity. If a subtask fails, the remaining ones are skipped and the session shows the
+error; cancelling marks open nodes as cancelled.
+
+Profiles live in `agent_harness.json` → `multi_model_profiles` and are edited in Agents →
+Settings → Multi-model profiles (a template with planning / coding low / coding high / review /
+research is provided):
+
+```json
+{"multi_model_profiles": [{
+  "name": "Plan · code · review",
+  "planner_model": "qwen3:32b",
+  "max_depth": 2,
+  "max_subtasks": 6,
+  "routes": [
+    {"task": "planning", "model": "qwen3:32b", "description": "Break down the work, design the approach"},
+    {"task": "coding", "effort": "low", "model": "qwen2.5-coder:7b", "description": "Small, local code changes"},
+    {"task": "coding", "effort": "high", "model": "qwen2.5-coder:32b", "description": "Large features and refactors"},
+    {"task": "review", "model": "deepseek-r1:14b", "description": "Review the changes, run the tests"}
+  ]
+}]}
+```
+
+The `id` is derived from the name when empty. Sessions keep a snapshot of their profile but use
+the current version from the config when it still exists. `POST /api/client/agent/sessions` and
+schedules take `multi_model: "<profile id>"`; `/api/client/agent/info` lists the profiles, so a
+paired phone can start multi-model sessions on the desktop. Every model must be reachable through
+this peer's proxy (local backends or the mesh).
+
 ## Mobile to desktop (device link)
 
 The phone drives the desktop over a **dedicated libp2p node** (own key `agent_link.key`,
@@ -135,5 +186,5 @@ for object detection, OCR and image questions (paired devices only, never swarms
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
-  skills, AGENTS.md, an MCP stdio server, todos, scheduling, speech-only swarm access, and
+  skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, speech-only swarm access, and
   the device link between two processes, direct and through a relay.

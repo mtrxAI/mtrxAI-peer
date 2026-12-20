@@ -11,6 +11,7 @@ pub mod context;
 pub mod link;
 pub mod mcp;
 pub mod mounts;
+pub mod multi_model;
 pub mod remote;
 pub mod runtime;
 pub mod sandbox;
@@ -80,6 +81,9 @@ pub struct CreateSessionRequest {
     pub mcp_servers: Option<Vec<String>>,
     #[serde(skip)]
     pub schedule_id: Option<String>,
+    /// Multi-model profile id: plan the work into subtasks and route each to its model.
+    #[serde(default)]
+    pub multi_model: Option<String>,
 }
 
 const LLM_TIMEOUT: Duration = Duration::from_secs(900);
@@ -257,6 +261,16 @@ impl AgentHarness {
             .filter(|m| !m.trim().is_empty())
             .or(cfg.default_model.clone())
             .ok_or("model is required")?;
+        let multi_model = match req.multi_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            Some(pid) => Some(
+                cfg.multi_model_profiles
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown multi-model profile '{pid}'"))?,
+            ),
+            None => None,
+        };
         let mounts = validate_mounts(
             &req.mounts,
             &MountPolicy {
@@ -331,6 +345,7 @@ use a container session or enable it in Agent settings on the desktop"
             mcp_servers: req.mcp_servers.clone(),
             schedule_id: req.schedule_id.clone(),
             todos: Vec::new(),
+            multi_model,
         };
         let session = Arc::new(Session::new(
             SessionData::new(meta.clone()),
@@ -389,6 +404,23 @@ use a container session or enable it in Agent settings on the desktop"
             session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
         }
         session::repair_tool_messages(&mut session.data.lock().await.messages);
+        let open_plan = {
+            let mut d = session.data.lock().await;
+            d.plans.last_mut().and_then(|p| {
+                let open = matches!(
+                    p.status,
+                    multi_model::TaskStatus::Running | multi_model::TaskStatus::Planning | multi_model::TaskStatus::Pending
+                );
+                open.then(|| {
+                    p.close_open(multi_model::TaskStatus::Cancelled, multi_model::TaskStatus::Cancelled);
+                    p.roll_up();
+                    p.clone()
+                })
+            })
+        };
+        if let Some(root) = open_plan {
+            session.emit(EventKind::Plan { root }).await;
+        }
         // Drop MCP connections (stdio servers are killed with their `docker exec`).
         *session.runtime.lock().await = None;
         session.emit(EventKind::Error { message: "Cancelled by user".into() }).await;
@@ -630,6 +662,9 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 if req.approval_mode.is_none() {
                     req.approval_mode = Some(meta.approval_mode.clone());
                 }
+                if req.multi_model.is_none() {
+                    req.multi_model = meta.multi_model.as_ref().map(|p| p.id.clone());
+                }
                 match schedule::create(self, req, meta.origin_device.clone()).await {
                     Ok(t) => tools::ToolOutcome {
                         ok: true,
@@ -670,14 +705,17 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
     }
 
-    async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Vec<Value>) -> Result<Value, String> {
-        let body = json!({
+    /// One chat completion through this peer's proxy; `tools: None` asks for plain text.
+    async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Option<Vec<Value>>) -> Result<Value, String> {
+        let mut body = json!({
             "model": model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "stream": false,
         });
+        if let Some(tools) = tools {
+            body["tools"] = Value::Array(tools);
+            body["tool_choice"] = json!("auto");
+        }
         let mut req = self
             .http
             .post(format!("{}/v1/chat/completions", self.local_base_url()))
@@ -706,9 +744,9 @@ Changes outside mounted read-write folders are lost when the session is deleted;
     }
 
     async fn run_loop(self: Arc<Self>, session: Arc<Session>) {
-        let (max_steps, timeout_secs, extra) = {
+        let (max_steps, timeout_secs) = {
             let c = self.config.read().await;
-            (c.max_steps, c.command_timeout_secs, c.system_prompt_extra.clone())
+            (c.max_steps, c.command_timeout_secs)
         };
         session.set_status(SessionStatus::Starting).await;
         let meta = session.meta().await;
@@ -732,35 +770,86 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         session.set_status(SessionStatus::Running).await;
         let rt = self.ensure_runtime(&session, &spec).await;
 
-        let mut steps = 0u32;
-        loop {
-            if steps >= max_steps {
+        if let Some(profile) = meta.multi_model.as_ref() {
+            if let Err(e) = self.run_multi(&session, &rt, &spec, profile).await {
+                session.emit(EventKind::Error { message: e }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+            session.set_status(SessionStatus::Idle).await;
+            return;
+        }
+
+        let mut transcript = Transcript::Main;
+        match self
+            .agent_steps(&session, &rt, &spec, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
+            .await
+        {
+            StepOutcome::Finished(_) => {}
+            StepOutcome::StepLimit(_) => {
                 session
                     .emit(EventKind::Error {
                         message: format!("Stopped after {max_steps} model steps; send a message to continue."),
                     })
                     .await;
-                break;
+            }
+            StepOutcome::Failed(e) => {
+                session.emit(EventKind::Error { message: e }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+        }
+        session.set_status(SessionStatus::Idle).await;
+    }
+
+    /// The model/tool loop. Works on the session's main transcript or, in multi-model mode, on a
+    /// subtask's own transcript (`extra_system` then holds the subtask brief and events are tagged
+    /// with `task_id`).
+    #[allow(clippy::too_many_arguments)]
+    async fn agent_steps(
+        &self,
+        session: &Arc<Session>,
+        rt: &Arc<session::SessionRuntime>,
+        spec: &SandboxSpec,
+        model: &str,
+        extra_system: Option<&str>,
+        transcript: &mut Transcript,
+        task_id: Option<&str>,
+        max_steps: u32,
+        timeout_secs: u64,
+    ) -> StepOutcome {
+        let extra = self.config.read().await.system_prompt_extra.clone();
+        let mut steps = 0u32;
+        let mut last_text = String::new();
+        loop {
+            if steps >= max_steps {
+                return StepOutcome::StepLimit(last_text);
             }
             steps += 1;
-            let (model, mode, messages) = {
+            let (mode, messages) = {
                 let mut d = session.data.lock().await;
-                session::repair_tool_messages(&mut d.messages);
-                session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
-                let mut msgs = vec![json!({
-                    "role": "system",
-                    "content": Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt),
-                })];
-                msgs.extend(d.messages.iter().cloned());
-                (d.meta.model.clone(), d.meta.approval_mode.clone(), msgs)
-            };
-            let reply = match self.call_llm(&model, messages, Self::tool_list(&mode, &rt)).await {
-                Ok(m) => m,
-                Err(e) => {
-                    session.emit(EventKind::Error { message: e }).await;
-                    session.set_status(SessionStatus::Error).await;
-                    return;
+                let mut system = Self::system_prompt(&d.meta, spec, extra.as_deref(), rt);
+                if let Some(x) = extra_system {
+                    system.push_str("\n\n");
+                    system.push_str(x);
                 }
+                let mut msgs = vec![json!({"role": "system", "content": system})];
+                match transcript {
+                    Transcript::Main => {
+                        session::repair_tool_messages(&mut d.messages);
+                        session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
+                        msgs.extend(d.messages.iter().cloned());
+                    }
+                    Transcript::Sub(v) => {
+                        session::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
+                        msgs.extend(v.iter().cloned());
+                    }
+                }
+                (d.meta.approval_mode.clone(), msgs)
+            };
+            let reply = match self.call_llm(model, messages, Self::tool_list(&mode, rt)).await {
+                Ok(m) => m,
+                Err(e) => return StepOutcome::Failed(e),
             };
             let content = reply
                 .get("content")
@@ -768,95 +857,133 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 .unwrap_or("")
                 .to_string();
             let tool_calls = normalize_tool_calls(reply.get("tool_calls"));
-            {
-                let mut d = session.data.lock().await;
-                let mut msg = json!({"role": "assistant", "content": content});
-                if !tool_calls.is_empty() {
-                    msg["tool_calls"] = Value::Array(
-                        tool_calls
-                            .iter()
-                            .map(|(id, name, args)| {
-                                json!({
-                                    "id": id,
-                                    "type": "function",
-                                    "function": {"name": name, "arguments": args.to_string()}
-                                })
+            let mut msg = json!({"role": "assistant", "content": content});
+            if !tool_calls.is_empty() {
+                msg["tool_calls"] = Value::Array(
+                    tool_calls
+                        .iter()
+                        .map(|(id, name, args)| {
+                            json!({
+                                "id": id,
+                                "type": "function",
+                                "function": {"name": name, "arguments": args.to_string()}
                             })
-                            .collect(),
-                    );
-                }
-                d.messages.push(msg);
+                        })
+                        .collect(),
+                );
             }
+            self.push_transcript(session, transcript, msg).await;
             if !content.trim().is_empty() {
-                session.emit(EventKind::AssistantMessage { text: content }).await;
+                last_text = content.clone();
+                session.emit_in(task_id, EventKind::AssistantMessage { text: content }).await;
             }
             if tool_calls.is_empty() {
-                break;
+                return StepOutcome::Finished(last_text);
             }
             for (call_id, name, args) in tool_calls {
                 session
-                    .emit(EventKind::ToolCall {
-                        call_id: call_id.clone(),
-                        name: name.clone(),
-                        arguments: args.clone(),
-                    })
+                    .emit_in(
+                        task_id,
+                        EventKind::ToolCall {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            arguments: args.clone(),
+                        },
+                    )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                let trusted_mcp = Self::mcp_trusted(rt, &name);
                 let outcome = if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
                     let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
-                        self.wait_for_approval(&session, &call_id, &name, &args).await
+                        self.wait_for_approval(session, &call_id, &name, &args, task_id).await
                     } else {
                         true
                     };
                     if approved {
-                        self.dispatch_tool(&session, &rt, &spec, &name, &args, timeout_secs).await
+                        self.dispatch_tool(session, rt, spec, &name, &args, timeout_secs).await
                     } else {
                         tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }
                     }
                 };
-                {
-                    let mut d = session.data.lock().await;
-                    d.meta.tool_calls += 1;
-                    d.messages.push(json!({
+                session.data.lock().await.meta.tool_calls += 1;
+                self.push_transcript(
+                    session,
+                    transcript,
+                    json!({
                         "role": "tool",
                         "tool_call_id": call_id,
                         "content": outcome.output,
-                    }));
-                }
+                    }),
+                )
+                .await;
                 session
-                    .emit(EventKind::ToolResult {
-                        call_id,
-                        name,
-                        ok: outcome.ok,
-                        output: tools::truncate_chars(&outcome.output, 8000),
-                    })
+                    .emit_in(
+                        task_id,
+                        EventKind::ToolResult {
+                            call_id,
+                            name,
+                            ok: outcome.ok,
+                            output: tools::truncate_chars(&outcome.output, 8000),
+                        },
+                    )
                     .await;
             }
         }
-        session.set_status(SessionStatus::Idle).await;
     }
 
-    async fn wait_for_approval(&self, session: &Arc<Session>, call_id: &str, name: &str, args: &Value) -> bool {
+    async fn push_transcript(&self, session: &Arc<Session>, transcript: &mut Transcript, msg: Value) {
+        match transcript {
+            Transcript::Main => session.data.lock().await.messages.push(msg),
+            Transcript::Sub(v) => v.push(msg),
+        }
+    }
+
+    async fn wait_for_approval(
+        &self,
+        session: &Arc<Session>,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        task_id: Option<&str>,
+    ) -> bool {
         let (tx, rx) = oneshot::channel();
         session.approvals.lock().await.insert(call_id.to_string(), tx);
         session
-            .emit(EventKind::ApprovalRequired {
-                call_id: call_id.to_string(),
-                name: name.to_string(),
-                arguments: args.clone(),
-            })
+            .emit_in(
+                task_id,
+                EventKind::ApprovalRequired {
+                    call_id: call_id.to_string(),
+                    name: name.to_string(),
+                    arguments: args.clone(),
+                },
+            )
             .await;
         session.set_status(SessionStatus::WaitingApproval).await;
         let approved = rx.await.unwrap_or(false);
         session
-            .emit(EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
+            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
             .await;
         session.set_status(SessionStatus::Running).await;
         approved
     }
+}
+
+/// Where [`AgentHarness::agent_steps`] keeps the conversation.
+pub(crate) enum Transcript {
+    /// The session's persisted chat (single-model mode).
+    Main,
+    /// A multi-model subtask's own conversation.
+    Sub(Vec<Value>),
+}
+
+pub(crate) enum StepOutcome {
+    /// The model answered without tool calls (last assistant text).
+    Finished(String),
+    /// `max_steps` reached (last assistant text so far).
+    StepLimit(String),
+    Failed(String),
 }
 
 /// `(id, name, arguments)` from an OpenAI `tool_calls` array (arguments may be a JSON string).

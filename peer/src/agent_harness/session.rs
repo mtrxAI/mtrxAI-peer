@@ -53,6 +53,9 @@ pub struct SessionMeta {
     pub schedule_id: Option<String>,
     #[serde(default)]
     pub todos: Vec<Todo>,
+    /// Multi-model mode: the profile (snapshot) this session plans and routes subtasks with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_model: Option<super::multi_model::MultiModelProfile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,12 +112,19 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<String>,
     },
+    /// Multi-model mode: full snapshot of one request's subtask tree.
+    Plan {
+        root: super::multi_model::TaskNode,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentEvent {
     pub seq: u64,
     pub ts: u64,
+    /// Multi-model mode: the subtask (plan node) this event belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     #[serde(flatten)]
     pub kind: EventKind,
 }
@@ -128,14 +138,21 @@ pub struct SessionData {
     pub events: Vec<AgentEvent>,
     #[serde(default)]
     pub next_seq: u64,
+    /// Multi-model mode: subtask trees of the latest requests (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<super::multi_model::TaskNode>,
 }
 
 impl SessionData {
     pub fn new(meta: SessionMeta) -> Self {
-        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1 }
+        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new() }
     }
 
     pub fn push_event(&mut self, kind: EventKind) -> u64 {
+        self.push_event_in(None, kind)
+    }
+
+    pub fn push_event_in(&mut self, task_id: Option<String>, kind: EventKind) -> u64 {
         let seq = self.next_seq.max(1);
         self.next_seq = seq + 1;
         if let EventKind::Status { status } = &kind {
@@ -145,7 +162,7 @@ impl SessionData {
             self.meta.last_error = Some(message.clone());
         }
         self.meta.updated_at = now_secs();
-        self.events.push(AgentEvent { seq, ts: now_secs(), kind });
+        self.events.push(AgentEvent { seq, ts: now_secs(), task_id, kind });
         if self.events.len() > MAX_EVENTS {
             let drop = self.events.len() - MAX_EVENTS;
             self.events.drain(..drop);
@@ -191,9 +208,14 @@ impl Session {
     }
 
     pub async fn emit(&self, kind: EventKind) -> u64 {
+        self.emit_in(None, kind).await
+    }
+
+    /// Emit an event tagged with a multi-model subtask id.
+    pub async fn emit_in(&self, task_id: Option<&str>, kind: EventKind) -> u64 {
         let seq = {
             let mut d = self.data.lock().await;
-            let seq = d.push_event(kind);
+            let seq = d.push_event_in(task_id.map(str::to_string), kind);
             persist_locked(&self.path, &d);
             seq
         };
@@ -273,6 +295,13 @@ pub fn load_all(dir: &std::path::Path) -> Vec<SessionData> {
                 ) {
                     d.meta.status = SessionStatus::Idle;
                     repair_tool_messages(&mut d.messages);
+                    for p in d.plans.iter_mut() {
+                        p.close_open(
+                            super::multi_model::TaskStatus::Cancelled,
+                            super::multi_model::TaskStatus::Cancelled,
+                        );
+                        p.roll_up();
+                    }
                 }
                 out.push(d);
             }
@@ -384,7 +413,7 @@ mod tests {
             network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(),
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
-            tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![],
+            tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,
         };
         let mut d = SessionData::new(meta);
         for _ in 0..(MAX_EVENTS + 5) {
