@@ -1067,17 +1067,13 @@ async fn complete_docker_bootstrap_after_registration(
     }
     config.setup_complete = config.peer_id.is_some()
         && config.service_id.is_some()
-        && !config.clusters.is_empty()
-        && has_attached_llm_servers(config);
+        && !config.clusters.is_empty();
     save_client_config(config)?;
 
     println!(
         "Docker bootstrap: peer {} joined public cluster {} ({})",
         reg.peer_id, cluster_name, join.cluster_id
     );
-    if !config.setup_complete {
-        println!("⏳ Attach an LLM server in the web UI to finish setup");
-    }
     Ok(())
 }
 
@@ -1224,6 +1220,30 @@ fn upsert_inference_cell_server(config: &mut ClientConfig, url: &str) {
         advertise_to_cluster: true,
     });
 }
+
+/// Secret configured by the deployment for the env-provided inference cell
+/// (`MTRXAI_INFERENCE_CELL_URL`). `var` is `MTRXAI_INFERENCE_CELL_TOKEN` or
+/// `MTRXAI_INFERENCE_CELL_ADMIN_TOKEN`; `<var>_FILE` is read when set. Only returned for the
+/// matching cell entry, so the token is never sent to another server.
+pub fn env_inference_cell_secret(kind: &str, url: &str, var: &str) -> Option<String> {
+    if !is_inference_cell_kind(kind) {
+        return None;
+    }
+    let env_url = std::env::var("MTRXAI_INFERENCE_CELL_URL").ok()?;
+    let env_url = env_url.trim().trim_end_matches('/');
+    if env_url.is_empty() || env_url != url.trim().trim_end_matches('/') {
+        return None;
+    }
+    let value = match std::env::var(format!("{var}_FILE")) {
+        Ok(path) if !path.trim().is_empty() => std::fs::read_to_string(path.trim()).ok()?,
+        _ => std::env::var(var).ok()?,
+    };
+    let value = value.trim().to_string();
+    (!value.is_empty()).then_some(value)
+}
+
+pub const INFERENCE_CELL_TOKEN_ENV: &str = "MTRXAI_INFERENCE_CELL_TOKEN";
+pub const INFERENCE_CELL_ADMIN_TOKEN_ENV: &str = "MTRXAI_INFERENCE_CELL_ADMIN_TOKEN";
 
 pub fn apply_cli_overrides(config: &mut ClientConfig, lobby_host: &str, llm_host: Option<&str>) {
     config.lobby_host = crate::lobby_url::normalize_lobby_host(lobby_host);

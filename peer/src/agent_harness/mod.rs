@@ -1,0 +1,1033 @@
+//! Coding-agent harness: chat sessions whose tools (read/write/edit files, grep, shell) run in a
+//! dedicated Docker sandbox with user-selected bind mounts. Models are reached through this peer's
+//! own OpenAI-compatible endpoint, so local backends and remote mesh peers both work.
+//!
+//! Sessions can be driven from the local UI or, over the swarm P2P transport, from a paired
+//! device (e.g. the Android app) — see [`remote`]. Voice input/output lives in [`speech`].
+
+pub mod api;
+pub mod config;
+pub mod context;
+pub mod link;
+pub mod mcp;
+pub mod mounts;
+pub mod multi_model;
+pub mod remote;
+pub mod runtime;
+pub mod sandbox;
+pub mod schedule;
+pub mod session;
+pub mod speech;
+pub mod tools;
+pub mod vision;
+
+use crate::llm_proxy::ProxyState;
+use config::{now_secs, AgentHarnessConfig, ApprovalMode};
+use mounts::{validate_container_path, validate_mounts, MountPolicy, MountRequest};
+use once_cell::sync::OnceCell;
+use sandbox::{container_name_for, SandboxSpec};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use session::{EventKind, Session, SessionData, SessionMeta, SessionStatus};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, RwLock};
+
+static HARNESS: OnceCell<Arc<AgentHarness>> = OnceCell::new();
+
+/// Process-wide harness bound to the running peer's proxy state.
+pub fn harness(state: &ProxyState) -> Arc<AgentHarness> {
+    HARNESS
+        .get_or_init(|| Arc::new(AgentHarness::new(state.clone())))
+        .clone()
+}
+
+pub struct AgentHarness {
+    pub state: ProxyState,
+    pub config: RwLock<AgentHarnessConfig>,
+    sessions: RwLock<HashMap<String, Arc<Session>>>,
+    pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
+    pub http: reqwest::Client,
+    pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
+    /// Last container CLI that answered (cleared when the settings change or it stops working).
+    container_cli: RwLock<Option<runtime::ContainerCli>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct CreateSessionRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub mounts: Vec<MountRequest>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
+    /// `container` (default from settings) or `host` (directly on this computer).
+    #[serde(default)]
+    pub execution: Option<runtime::ExecutionMode>,
+    /// Optional first prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// MCP server names to enable (default: all enabled servers).
+    #[serde(default)]
+    pub mcp_servers: Option<Vec<String>>,
+    #[serde(skip)]
+    pub schedule_id: Option<String>,
+    /// Multi-model profile id: plan the work into subtasks and route each to its model.
+    #[serde(default)]
+    pub multi_model: Option<String>,
+}
+
+const LLM_TIMEOUT: Duration = Duration::from_secs(900);
+const MAX_TRANSCRIPT_CHARS: usize = 160_000;
+
+impl AgentHarness {
+    pub fn new(state: ProxyState) -> Self {
+        let cfg = config::load();
+        let dir = config::sessions_dir();
+        let mut sessions = HashMap::new();
+        for d in session::load_all(&dir) {
+            let id = d.meta.id.clone();
+            sessions.insert(id, Arc::new(Session::new(d, &dir)));
+        }
+        Self {
+            state,
+            config: RwLock::new(cfg),
+            sessions: RwLock::new(sessions),
+            schedules: RwLock::new(schedule::load()),
+            http: reqwest::Client::builder()
+                .timeout(LLM_TIMEOUT)
+                .build()
+                .unwrap_or_default(),
+            nonces: tokio::sync::Mutex::new(HashMap::new()),
+            container_cli: RwLock::new(None),
+        }
+    }
+
+    pub async fn save_config(&self, cfg: AgentHarnessConfig) -> Result<(), String> {
+        config::save(&cfg).map_err(|e| e.to_string())?;
+        *self.config.write().await = cfg;
+        *self.container_cli.write().await = None;
+        Ok(())
+    }
+
+    /// Probe the configured container engine (always fresh) and remember the result.
+    pub async fn detect_container_engine(&self) -> Result<runtime::Detected, String> {
+        let (engine, bin) = {
+            let c = self.config.read().await;
+            (c.container_engine, c.docker_bin.clone())
+        };
+        let res = runtime::detect(engine, &bin).await;
+        *self.container_cli.write().await = res.as_ref().ok().map(|d| d.cli.clone());
+        res
+    }
+
+    /// Container CLI to use, detecting it on first use.
+    pub async fn container_cli(&self) -> Result<runtime::ContainerCli, String> {
+        if let Some(c) = self.container_cli.read().await.clone() {
+            return Ok(c);
+        }
+        self.detect_container_engine().await.map(|d| d.cli)
+    }
+
+    /// Whether a caller may start a host session.
+    pub fn host_allowed(cfg: &AgentHarnessConfig, remote: bool) -> bool {
+        !remote || cfg.allow_host_for_remote
+    }
+
+    /// Host folder a host session works in: the mount holding the requested container workdir,
+    /// else a private scratch folder.
+    fn host_workdir(meta: &SessionMeta) -> String {
+        let wd = meta.workdir.trim_end_matches('/');
+        let hit = meta
+            .mounts
+            .iter()
+            .filter(|m| m.container != context::SKILLS_MOUNT)
+            .filter_map(|m| {
+                let c = m.container.trim_end_matches('/');
+                let rest = if wd == c {
+                    Some("")
+                } else {
+                    wd.strip_prefix(c).and_then(|r| r.strip_prefix('/'))
+                }?;
+                Some((c.len(), m, rest))
+            })
+            .max_by_key(|(len, _, _)| *len);
+        match hit {
+            Some((_, m, "")) => m.host.clone(),
+            Some((_, m, rest)) => std::path::Path::new(&m.host)
+                .join(rest.replace('/', std::path::MAIN_SEPARATOR_STR))
+                .to_string_lossy()
+                .to_string(),
+            None => config::workspaces_dir().join(&meta.id).to_string_lossy().to_string(),
+        }
+    }
+
+    /// Base URL of this peer's own HTTP server (UI API + OpenAI-compatible proxy).
+    pub fn local_base_url(&self) -> String {
+        let bind = self.state.proxy_bind.trim();
+        let host = match bind {
+            "" | "0.0.0.0" | "::" | "[::]" => "127.0.0.1".to_string(),
+            h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
+            h => h.to_string(),
+        };
+        format!("http://{host}:{}", self.state.proxy_port)
+    }
+
+    pub async fn local_proxy_token(&self) -> Option<String> {
+        crate::security::local_auth::local_proxy_token()
+            .or(self.state.client_config.read().await.proxy_token.clone())
+    }
+
+    pub async fn sandbox_spec(&self, meta: &SessionMeta) -> Result<SandboxSpec, String> {
+        let backend = match meta.execution {
+            runtime::ExecutionMode::Host => {
+                let cfg = self.config.read().await;
+                if !Self::host_allowed(&cfg, meta.origin_device.is_some()) {
+                    return Err("running agents directly on this computer is not allowed for paired devices \
+(enable it in Agent settings on the desktop)"
+                        .into());
+                }
+                sandbox::Backend::Host(runtime::find_host_shell(cfg.host_shell.as_deref())?)
+            }
+            runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
+        };
+        let cfg = self.config.read().await;
+        let mut mounts = meta.mounts.clone();
+        let skills = cfg.effective_skills_dir();
+        if skills.is_dir() && !mounts.iter().any(|m| m.container == context::SKILLS_MOUNT) {
+            if let Ok(canon) = std::fs::canonicalize(&skills) {
+                mounts.push(mounts::MountSpec {
+                    host: canon.to_string_lossy().to_string(),
+                    container: context::SKILLS_MOUNT.to_string(),
+                    mode: mounts::MountMode::Ro,
+                });
+            }
+        }
+        let workdir = match backend {
+            sandbox::Backend::Host(_) => Self::host_workdir(meta),
+            sandbox::Backend::Container(_) => meta.workdir.clone(),
+        };
+        Ok(SandboxSpec {
+            backend,
+            runtime: cfg.docker_runtime.clone(),
+            container_name: meta.container.clone(),
+            session_id: meta.id.clone(),
+            image: meta.image.clone(),
+            network: meta.network.clone(),
+            mounts,
+            workdir,
+            memory: cfg.memory_limit.clone(),
+            cpus: cfg.cpu_limit.clone(),
+            pids_limit: cfg.pids_limit,
+            run_as_host_user: cfg.run_as_host_user,
+        })
+    }
+
+    pub async fn list_sessions(&self) -> Vec<SessionMeta> {
+        let sessions: Vec<Arc<Session>> = self.sessions.read().await.values().cloned().collect();
+        let mut out = Vec::with_capacity(sessions.len());
+        for s in sessions {
+            out.push(s.meta().await);
+        }
+        out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        out
+    }
+
+    pub async fn get(&self, id: &str) -> Option<Arc<Session>> {
+        self.sessions.read().await.get(id).cloned()
+    }
+
+    pub async fn create_session(
+        self: &Arc<Self>,
+        req: CreateSessionRequest,
+        remote_device: Option<String>,
+    ) -> Result<SessionMeta, String> {
+        let cfg = self.config.read().await.clone();
+        if !cfg.enabled {
+            return Err("the agent harness is disabled on this peer".into());
+        }
+        let model = req
+            .model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .or(cfg.default_model.clone())
+            .ok_or("model is required")?;
+        let multi_model = match req.multi_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            Some(pid) => Some(
+                cfg.multi_model_profiles
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .cloned()
+                    .ok_or_else(|| format!("unknown multi-model profile '{pid}'"))?,
+            ),
+            None => None,
+        };
+        let mounts = validate_mounts(
+            &req.mounts,
+            &MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+            },
+        )?;
+        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
+            Some(w) => validate_container_path(w)?,
+            None => mounts
+                .first()
+                .map(|m| m.container.clone())
+                .unwrap_or_else(|| "/workspace".to_string()),
+        };
+        let execution = req.execution.unwrap_or(cfg.default_execution);
+        if execution == runtime::ExecutionMode::Host {
+            if !Self::host_allowed(&cfg, remote_device.is_some()) {
+                return Err("this peer does not let paired devices run agents directly on the computer; \
+use a container session or enable it in Agent settings on the desktop"
+                    .into());
+            }
+            runtime::find_host_shell(cfg.host_shell.as_deref())?;
+        }
+        let network = match execution {
+            // Host sessions share the computer's network; there is nothing to cut.
+            runtime::ExecutionMode::Host => "host".to_string(),
+            runtime::ExecutionMode::Container => {
+                let n = req
+                    .network
+                    .clone()
+                    .filter(|n| n != "host")
+                    .unwrap_or_else(|| cfg.default_network.clone());
+                if !matches!(n.as_str(), "bridge" | "none") {
+                    return Err("network must be 'bridge' or 'none'".into());
+                }
+                n
+            }
+        };
+        let image = req
+            .image
+            .clone()
+            .filter(|i| !i.trim().is_empty())
+            .unwrap_or_else(|| cfg.default_image.clone());
+        if image.starts_with('-') || image.chars().any(char::is_whitespace) {
+            return Err("invalid image name".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let title = req
+            .title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| req.prompt.as_ref().map(|p| p.chars().take(60).collect()))
+            .unwrap_or_else(|| "New agent session".to_string());
+        let now = now_secs();
+        let meta = SessionMeta {
+            container: container_name_for(&id),
+            id: id.clone(),
+            title,
+            model,
+            image,
+            network,
+            mounts,
+            workdir,
+            execution,
+            approval_mode: req.approval_mode.clone().unwrap_or(cfg.default_approval.clone()),
+            created_at: now,
+            updated_at: now,
+            status: SessionStatus::Idle,
+            last_error: None,
+            origin_device: remote_device,
+            tool_calls: 0,
+            mcp_servers: req.mcp_servers.clone(),
+            schedule_id: req.schedule_id.clone(),
+            todos: Vec::new(),
+            multi_model,
+        };
+        let session = Arc::new(Session::new(
+            SessionData::new(meta.clone()),
+            &config::sessions_dir(),
+        ));
+        session.persist().await;
+        self.sessions.write().await.insert(id.clone(), session);
+        if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
+            self.send_message(&id, prompt, false).await?;
+        }
+        Ok(self.get(&id).await.ok_or("session vanished")?.meta().await)
+    }
+
+    pub async fn send_message(self: &Arc<Self>, id: &str, text: String, via_voice: bool) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if text.trim().is_empty() {
+            return Err("message is empty".into());
+        }
+        {
+            let mut d = session.data.lock().await;
+            d.messages.push(json!({"role": "user", "content": text}));
+        }
+        session.emit(EventKind::UserMessage { text, via_voice }).await;
+        let mut task = session.task.lock().await;
+        let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
+        if !running {
+            let me = self.clone();
+            let s = session.clone();
+            *task = Some(tokio::spawn(async move { me.run_loop(s).await }));
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_approval(&self, id: &str, call_id: &str, approved: bool, always: bool) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if always && approved {
+            session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
+        }
+        let tx = session.approvals.lock().await.remove(call_id);
+        match tx {
+            Some(tx) => {
+                let _ = tx.send(approved);
+                Ok(())
+            }
+            None => Err("no pending approval with that id".into()),
+        }
+    }
+
+    pub async fn cancel(&self, id: &str) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        if let Some(h) = session.task.lock().await.take() {
+            h.abort();
+        }
+        for (call_id, tx) in session.approvals.lock().await.drain() {
+            let _ = tx.send(false);
+            session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
+        }
+        session::repair_tool_messages(&mut session.data.lock().await.messages);
+        let open_plan = {
+            let mut d = session.data.lock().await;
+            d.plans.last_mut().and_then(|p| {
+                let open = matches!(
+                    p.status,
+                    multi_model::TaskStatus::Running | multi_model::TaskStatus::Planning | multi_model::TaskStatus::Pending
+                );
+                open.then(|| {
+                    p.close_open(multi_model::TaskStatus::Cancelled, multi_model::TaskStatus::Cancelled);
+                    p.roll_up();
+                    p.clone()
+                })
+            })
+        };
+        if let Some(root) = open_plan {
+            session.emit(EventKind::Plan { root }).await;
+        }
+        // Drop MCP connections (stdio servers are killed with their `docker exec`).
+        *session.runtime.lock().await = None;
+        session.emit(EventKind::Error { message: "Cancelled by user".into() }).await;
+        session.set_status(SessionStatus::Idle).await;
+        Ok(())
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), String> {
+        let _ = self.cancel(id).await;
+        let session = self.sessions.write().await.remove(id).ok_or("session not found")?;
+        let meta = session.meta().await;
+        if meta.execution == runtime::ExecutionMode::Container {
+            if let Ok(cli) = self.container_cli().await {
+                let _ = sandbox::remove(&cli, &meta.container).await;
+            }
+        } else {
+            // Scratch folder of a host session started without a folder (if any).
+            let scratch = config::workspaces_dir().join(&meta.id);
+            let _ = tokio::fs::remove_dir_all(scratch).await;
+        }
+        session.delete_file().await;
+        Ok(())
+    }
+
+    pub async fn stop_container(&self, id: &str) -> Result<(), String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let meta = session.meta().await;
+        if meta.execution == runtime::ExecutionMode::Host {
+            return Ok(());
+        }
+        sandbox::stop(&self.container_cli().await?, &meta.container).await
+    }
+
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+        let host = spec.is_host();
+        let mut mounts = String::new();
+        if meta.mounts.is_empty() {
+            mounts.push_str(if host {
+                "- (no folder chosen; the working directory is a scratch folder)\n"
+            } else {
+                "- (no host folders mounted; files only live inside the sandbox)\n"
+            });
+        }
+        for m in &meta.mounts {
+            let mode = match m.mode {
+                mounts::MountMode::Ro => "read-only",
+                mounts::MountMode::Rw => "read-write",
+            };
+            mounts.push_str(&format!("- {} ({mode})\n", spec.visible_path(m)));
+        }
+        let approval = match meta.approval_mode {
+            ApprovalMode::Auto => "Tool calls run without confirmation.",
+            ApprovalMode::AskWrites => "File writes, edits and shell commands need the user's approval; if one is denied, adapt instead of retrying the same call.",
+            ApprovalMode::ReadOnly => "This session is read-only: inspect and explain, do not try to modify files.",
+        };
+        let common = "Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
+and run the project's build or tests with bash after changing code. The user may be following from a phone, \
+so finish with a short plain-language summary of what you did and anything they need to decide.";
+        let mut p = if host {
+            let os = match std::env::consts::OS {
+                "windows" => "Windows (tools run in a POSIX sh from Git for Windows; Windows paths like C:/Users/... work)",
+                "macos" => "macOS",
+                other => other,
+            };
+            format!(
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
+Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
+every change is real and immediate, and the network is the computer's own.\n\
+Working directory: {wd}\nFolders the user chose:\n{mounts}\
+Stay inside these folders unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it. \
+Never touch credentials, SSH keys or system settings, and do not install software system-wide without asking.\n\
+{approval}\n{common}",
+                wd = spec.workdir,
+            )
+        } else {
+            format!(
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
+Your tools execute inside an isolated container (image `{image}`, network `{net}`).\n\
+Working directory: {wd}\nMounted host folders:\n{mounts}\
+Changes outside mounted read-write folders are lost when the session is deleted; read-only mounts cannot be changed.\n\
+{approval}\n{common}",
+                image = meta.image,
+                net = meta.network,
+                wd = meta.workdir,
+            )
+        };
+        p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        if !rt.skills.is_empty() {
+            p.push_str("\n\nSkills available (call load_skill before using one):\n");
+            for sk in &rt.skills {
+                p.push_str(&format!("- {}: {}\n", sk.name, sk.description));
+            }
+        }
+        if !rt.mcp.is_empty() {
+            let names: Vec<&str> = rt.mcp.iter().map(|c| c.config.name.as_str()).collect();
+            p.push_str(&format!(
+                "\nMCP servers connected: {} (their tools are prefixed mcp__<server>__).",
+                names.join(", ")
+            ));
+        }
+        if let Some(extra) = extra.filter(|e| !e.trim().is_empty()) {
+            p.push_str("\n\n");
+            p.push_str(extra);
+        }
+        if let Some(instr) = rt.instructions.as_deref() {
+            p.push_str("\n\nProject instructions from the repository (follow them):\n");
+            p.push_str(instr);
+        }
+        p
+    }
+
+    /// Discover skills/instructions and connect MCP servers once per run.
+    async fn ensure_runtime(&self, session: &Arc<Session>, spec: &SandboxSpec) -> Arc<session::SessionRuntime> {
+        if let Some(rt) = session.runtime.lock().await.clone() {
+            return rt;
+        }
+        let (servers, wanted) = {
+            let cfg = self.config.read().await;
+            let wanted = session.data.lock().await.meta.mcp_servers.clone();
+            (cfg.mcp_servers.clone(), wanted)
+        };
+        let mut warnings = Vec::new();
+        let mut clients = Vec::new();
+        for sc in servers.into_iter().filter(|s| s.enabled) {
+            if let Some(w) = &wanted {
+                if !w.iter().any(|n| n == &sc.name) {
+                    continue;
+                }
+            }
+            match mcp::McpClient::connect(sc.clone(), spec, &self.http).await {
+                Ok(c) => clients.push(Arc::new(c)),
+                Err(e) => warnings.push(format!("MCP '{}': {e}", sc.name)),
+            }
+        }
+        let skills = context::discover_skills(spec).await;
+        let instructions = context::discover_instructions(spec).await;
+        let rt = Arc::new(session::SessionRuntime { mcp: clients, skills, instructions });
+        session
+            .emit(EventKind::Context {
+                skills: rt.skills.iter().map(|s| s.name.clone()).collect(),
+                mcp_tools: rt.mcp.iter().flat_map(|c| c.tools.iter().map(|t| t.qualified.clone())).collect(),
+                instructions: rt.instructions.is_some(),
+                warnings,
+            })
+            .await;
+        *session.runtime.lock().await = Some(rt.clone());
+        rt
+    }
+
+    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime) -> Vec<Value> {
+        let mut defs = tools::tool_definitions(mode);
+        if !rt.skills.is_empty() {
+            let names: Vec<String> = rt.skills.iter().map(|s| s.name.clone()).collect();
+            defs.push(tools::load_skill_definition(&names));
+        }
+        for c in &rt.mcp {
+            for t in &c.tools {
+                if *mode == ApprovalMode::ReadOnly && !t.trusted {
+                    continue;
+                }
+                defs.push(json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.qualified,
+                        "description": format!("[MCP {}] {}", t.server, t.description),
+                        "parameters": t.input_schema,
+                    }
+                }));
+            }
+        }
+        defs
+    }
+
+    /// Run one tool call (built-in, session-level or MCP). Returns None when the tool is unknown.
+    async fn dispatch_tool(
+        &self,
+        session: &Arc<Session>,
+        rt: &session::SessionRuntime,
+        spec: &SandboxSpec,
+        name: &str,
+        args: &Value,
+        timeout_secs: u64,
+    ) -> tools::ToolOutcome {
+        match name {
+            "todo_write" => {
+                let todos: Vec<session::Todo> = args
+                    .get("todos")
+                    .and_then(|t| serde_json::from_value(t.clone()).ok())
+                    .unwrap_or_default();
+                let summary = todos
+                    .iter()
+                    .map(|t| format!("[{}] {}", t.status, t.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                session.data.lock().await.meta.todos = todos.clone();
+                session.emit(EventKind::Todos { todos }).await;
+                tools::ToolOutcome { ok: true, output: format!("Task list updated:\n{summary}") }
+            }
+            "load_skill" => {
+                let wanted = args.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                match rt.skills.iter().find(|s| s.name == wanted) {
+                    Some(sk) => match tools::read_whole_file(spec, &sk.path).await {
+                        Ok(text) => {
+                            let dir = sk.path.trim_end_matches("/SKILL.md");
+                            tools::ToolOutcome {
+                                ok: true,
+                                output: tools::truncate_chars(
+                                    &format!("Skill folder: {dir}\n\n{text}"),
+                                    tools::MAX_TOOL_OUTPUT_CHARS,
+                                ),
+                            }
+                        }
+                        Err(e) => tools::ToolOutcome { ok: false, output: e },
+                    },
+                    None => tools::ToolOutcome { ok: false, output: format!("unknown skill '{wanted}'") },
+                }
+            }
+            "schedule_task" => {
+                let meta = session.meta().await;
+                let mut req: schedule::ScheduleRequest = match serde_json::from_value(args.clone()) {
+                    Ok(r) => r,
+                    Err(e) => return tools::ToolOutcome { ok: false, output: format!("invalid arguments: {e}") },
+                };
+                req.model = Some(meta.model.clone());
+                req.image = Some(meta.image.clone());
+                req.network = Some(meta.network.clone());
+                req.execution = Some(meta.execution);
+                req.mounts = Some(
+                    meta.mounts
+                        .iter()
+                        .map(|m| mounts::MountRequest::Object {
+                            host: m.host.clone(),
+                            container: Some(m.container.clone()),
+                            mode: Some(m.mode),
+                            readonly: None,
+                        })
+                        .collect(),
+                );
+                if req.approval_mode.is_none() {
+                    req.approval_mode = Some(meta.approval_mode.clone());
+                }
+                if req.multi_model.is_none() {
+                    req.multi_model = meta.multi_model.as_ref().map(|p| p.id.clone());
+                }
+                match schedule::create(self, req, meta.origin_device.clone()).await {
+                    Ok(t) => tools::ToolOutcome {
+                        ok: true,
+                        output: format!(
+                            "Scheduled '{}' (id {}). Next run: {}",
+                            t.name,
+                            t.id,
+                            t.next_run_at
+                                .and_then(|ts| chrono::DateTime::from_timestamp(ts as i64, 0))
+                                .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %Z").to_string())
+                                .unwrap_or_else(|| "none".into())
+                        ),
+                    },
+                    Err(e) => tools::ToolOutcome { ok: false, output: e },
+                }
+            }
+            n if n.starts_with("mcp__") => {
+                let hit = rt
+                    .mcp
+                    .iter()
+                    .find_map(|c| c.tools.iter().find(|t| t.qualified == n).map(|t| (c.clone(), t.name.clone())));
+                match hit {
+                    Some((client, tool)) => match client.call_tool(&tool, args).await {
+                        Ok((is_err, text)) => tools::ToolOutcome {
+                            ok: !is_err,
+                            output: tools::truncate_chars(&text, tools::MAX_TOOL_OUTPUT_CHARS),
+                        },
+                        Err(e) => tools::ToolOutcome { ok: false, output: e },
+                    },
+                    None => tools::ToolOutcome { ok: false, output: format!("unknown MCP tool '{n}'") },
+                }
+            }
+            _ => tools::execute(spec, name, args, timeout_secs).await,
+        }
+    }
+
+    fn mcp_trusted(rt: &session::SessionRuntime, name: &str) -> bool {
+        rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
+    }
+
+    /// One chat completion through this peer's proxy; `tools: None` asks for plain text.
+    async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Option<Vec<Value>>) -> Result<Value, String> {
+        let mut body = json!({
+            "model": model,
+            "messages": messages,
+            "stream": false,
+        });
+        if let Some(tools) = tools {
+            body["tools"] = Value::Array(tools);
+            body["tool_choice"] = json!("auto");
+        }
+        let mut req = self
+            .http
+            .post(format!("{}/v1/chat/completions", self.local_base_url()))
+            .json(&body);
+        if let Some(tok) = self.local_proxy_token().await {
+            req = req.bearer_auth(tok);
+        }
+        let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let preview: String = text.chars().take(400).collect();
+            return Err(format!("model returned {status}: {preview}"));
+        }
+        let parsed = crate::agent_compat::parse_chat_response_body(&text);
+        if let Some(err) = parsed.get("error") {
+            return Err(format!("model error: {err}"));
+        }
+        parsed
+            .pointer("/choices/0/message")
+            .cloned()
+            .ok_or_else(|| {
+                let preview: String = text.chars().take(300).collect();
+                format!("unexpected model response: {preview}")
+            })
+    }
+
+    async fn run_loop(self: Arc<Self>, session: Arc<Session>) {
+        let (max_steps, timeout_secs) = {
+            let c = self.config.read().await;
+            (c.max_steps, c.command_timeout_secs)
+        };
+        session.set_status(SessionStatus::Starting).await;
+        let meta = session.meta().await;
+        let spec = match self.sandbox_spec(&meta).await {
+            Ok(s) => s,
+            Err(e) => {
+                session.emit(EventKind::Error { message: format!("Sandbox failed to start: {e}") }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+        };
+        if let Err(e) = sandbox::ensure_running(&spec).await {
+            if !spec.is_host() {
+                // The engine may have gone away (Docker Desktop quit): detect again next time.
+                *self.container_cli.write().await = None;
+            }
+            session.emit(EventKind::Error { message: format!("Sandbox failed to start: {e}") }).await;
+            session.set_status(SessionStatus::Error).await;
+            return;
+        }
+        session.set_status(SessionStatus::Running).await;
+        let rt = self.ensure_runtime(&session, &spec).await;
+
+        if let Some(profile) = meta.multi_model.as_ref() {
+            if let Err(e) = self.run_multi(&session, &rt, &spec, profile).await {
+                session.emit(EventKind::Error { message: e }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+            session.set_status(SessionStatus::Idle).await;
+            return;
+        }
+
+        let mut transcript = Transcript::Main;
+        match self
+            .agent_steps(&session, &rt, &spec, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
+            .await
+        {
+            StepOutcome::Finished(_) => {}
+            StepOutcome::StepLimit(_) => {
+                session
+                    .emit(EventKind::Error {
+                        message: format!("Stopped after {max_steps} model steps; send a message to continue."),
+                    })
+                    .await;
+            }
+            StepOutcome::Failed(e) => {
+                session.emit(EventKind::Error { message: e }).await;
+                session.set_status(SessionStatus::Error).await;
+                return;
+            }
+        }
+        session.set_status(SessionStatus::Idle).await;
+    }
+
+    /// The model/tool loop. Works on the session's main transcript or, in multi-model mode, on a
+    /// subtask's own transcript (`extra_system` then holds the subtask brief and events are tagged
+    /// with `task_id`).
+    #[allow(clippy::too_many_arguments)]
+    async fn agent_steps(
+        &self,
+        session: &Arc<Session>,
+        rt: &Arc<session::SessionRuntime>,
+        spec: &SandboxSpec,
+        model: &str,
+        extra_system: Option<&str>,
+        transcript: &mut Transcript,
+        task_id: Option<&str>,
+        max_steps: u32,
+        timeout_secs: u64,
+    ) -> StepOutcome {
+        let extra = self.config.read().await.system_prompt_extra.clone();
+        let mut steps = 0u32;
+        let mut last_text = String::new();
+        loop {
+            if steps >= max_steps {
+                return StepOutcome::StepLimit(last_text);
+            }
+            steps += 1;
+            let (mode, messages) = {
+                let mut d = session.data.lock().await;
+                let mut system = Self::system_prompt(&d.meta, spec, extra.as_deref(), rt);
+                if let Some(x) = extra_system {
+                    system.push_str("\n\n");
+                    system.push_str(x);
+                }
+                let mut msgs = vec![json!({"role": "system", "content": system})];
+                match transcript {
+                    Transcript::Main => {
+                        session::repair_tool_messages(&mut d.messages);
+                        session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
+                        msgs.extend(d.messages.iter().cloned());
+                    }
+                    Transcript::Sub(v) => {
+                        session::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
+                        msgs.extend(v.iter().cloned());
+                    }
+                }
+                (d.meta.approval_mode.clone(), msgs)
+            };
+            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, rt))).await {
+                Ok(m) => m,
+                Err(e) => return StepOutcome::Failed(e),
+            };
+            let content = reply
+                .get("content")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tool_calls = normalize_tool_calls(reply.get("tool_calls"));
+            let mut msg = json!({"role": "assistant", "content": content});
+            if !tool_calls.is_empty() {
+                msg["tool_calls"] = Value::Array(
+                    tool_calls
+                        .iter()
+                        .map(|(id, name, args)| {
+                            json!({
+                                "id": id,
+                                "type": "function",
+                                "function": {"name": name, "arguments": args.to_string()}
+                            })
+                        })
+                        .collect(),
+                );
+            }
+            self.push_transcript(session, transcript, msg).await;
+            if !content.trim().is_empty() {
+                last_text = content.clone();
+                session.emit_in(task_id, EventKind::AssistantMessage { text: content }).await;
+            }
+            if tool_calls.is_empty() {
+                return StepOutcome::Finished(last_text);
+            }
+            for (call_id, name, args) in tool_calls {
+                session
+                    .emit_in(
+                        task_id,
+                        EventKind::ToolCall {
+                            call_id: call_id.clone(),
+                            name: name.clone(),
+                            arguments: args.clone(),
+                        },
+                    )
+                    .await;
+                let mode = session.data.lock().await.meta.approval_mode.clone();
+                let trusted_mcp = Self::mcp_trusted(rt, &name);
+                let outcome = if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                    tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
+                } else {
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
+                        self.wait_for_approval(session, &call_id, &name, &args, task_id).await
+                    } else {
+                        true
+                    };
+                    if approved {
+                        self.dispatch_tool(session, rt, spec, &name, &args, timeout_secs).await
+                    } else {
+                        tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }
+                    }
+                };
+                session.data.lock().await.meta.tool_calls += 1;
+                self.push_transcript(
+                    session,
+                    transcript,
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": outcome.output,
+                    }),
+                )
+                .await;
+                session
+                    .emit_in(
+                        task_id,
+                        EventKind::ToolResult {
+                            call_id,
+                            name,
+                            ok: outcome.ok,
+                            output: tools::truncate_chars(&outcome.output, 8000),
+                        },
+                    )
+                    .await;
+            }
+        }
+    }
+
+    async fn push_transcript(&self, session: &Arc<Session>, transcript: &mut Transcript, msg: Value) {
+        match transcript {
+            Transcript::Main => session.data.lock().await.messages.push(msg),
+            Transcript::Sub(v) => v.push(msg),
+        }
+    }
+
+    async fn wait_for_approval(
+        &self,
+        session: &Arc<Session>,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        task_id: Option<&str>,
+    ) -> bool {
+        let (tx, rx) = oneshot::channel();
+        session.approvals.lock().await.insert(call_id.to_string(), tx);
+        session
+            .emit_in(
+                task_id,
+                EventKind::ApprovalRequired {
+                    call_id: call_id.to_string(),
+                    name: name.to_string(),
+                    arguments: args.clone(),
+                },
+            )
+            .await;
+        session.set_status(SessionStatus::WaitingApproval).await;
+        let approved = rx.await.unwrap_or(false);
+        session
+            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
+            .await;
+        session.set_status(SessionStatus::Running).await;
+        approved
+    }
+}
+
+/// Where [`AgentHarness::agent_steps`] keeps the conversation.
+pub(crate) enum Transcript {
+    /// The session's persisted chat (single-model mode).
+    Main,
+    /// A multi-model subtask's own conversation.
+    Sub(Vec<Value>),
+}
+
+pub(crate) enum StepOutcome {
+    /// The model answered without tool calls (last assistant text).
+    Finished(String),
+    /// `max_steps` reached (last assistant text so far).
+    StepLimit(String),
+    Failed(String),
+}
+
+/// `(id, name, arguments)` from an OpenAI `tool_calls` array (arguments may be a JSON string).
+pub fn normalize_tool_calls(v: Option<&Value>) -> Vec<(String, String, Value)> {
+    let Some(arr) = v.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|c| {
+            let f = c.get("function")?;
+            let name = f.get("name")?.as_str()?.to_string();
+            let args = match f.get("arguments") {
+                Some(Value::String(s)) if s.trim().is_empty() => json!({}),
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({"_raw": s})),
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            let id = c
+                .get("id")
+                .and_then(|i| i.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("call_{}", uuid::Uuid::new_v4().simple()));
+            Some((id, name, args))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_tool_calls() {
+        let v = json!([
+            {"id":"1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a\"}"}},
+            {"function":{"name":"bash","arguments":{"command":"ls"}}},
+            {"function":{"name":"list_dir","arguments":""}}
+        ]);
+        let calls = normalize_tool_calls(Some(&v));
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].2["path"], "a");
+        assert_eq!(calls[1].2["command"], "ls");
+        assert!(calls[1].0.starts_with("call_"));
+        assert_eq!(calls[2].2, json!({}));
+    }
+}

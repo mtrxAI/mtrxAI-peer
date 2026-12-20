@@ -1,0 +1,574 @@
+//! Where agent tools run: container engine detection (Docker, Podman, nerdctl) and the host
+//! POSIX shell used when a session runs directly on this computer.
+//!
+//! Detection looks on `PATH` and in the standard install folders (Docker Desktop, Podman Desktop,
+//! Rancher Desktop, Homebrew, Git for Windows), so a peer started from a desktop shortcut or
+//! before the engine was installed still finds it. Child processes get the CLI's own folder (and
+//! the engine's helper folders) prepended to `PATH`: on Windows the Docker Desktop `docker.exe`
+//! shim re-executes `com.docker.cli.exe` from `PATH` and fails without it.
+
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+
+/// Container engine preference in the harness config.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// Docker, then Podman, then nerdctl: the first one that answers wins.
+    #[default]
+    Auto,
+    Docker,
+    Podman,
+    Nerdctl,
+}
+
+/// Where a session's tools execute.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionMode {
+    /// One isolated container per session (default).
+    #[default]
+    Container,
+    /// Directly on this computer, as the peer's user, without isolation.
+    Host,
+}
+
+/// CLI dialect of a detected engine.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Flavor {
+    Docker,
+    Podman,
+    Nerdctl,
+}
+
+impl Flavor {
+    pub fn name(self) -> &'static str {
+        match self {
+            Flavor::Docker => "docker",
+            Flavor::Podman => "podman",
+            Flavor::Nerdctl => "nerdctl",
+        }
+    }
+
+    fn from_program(p: &Path) -> Flavor {
+        let stem = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if stem.contains("podman") {
+            Flavor::Podman
+        } else if stem.contains("nerdctl") {
+            Flavor::Nerdctl
+        } else {
+            Flavor::Docker
+        }
+    }
+}
+
+/// A container CLI ready to spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerCli {
+    pub program: PathBuf,
+    pub flavor: Flavor,
+    /// Folders prepended to the child's `PATH`.
+    pub extra_path: Vec<PathBuf>,
+}
+
+impl ContainerCli {
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.program);
+        if let Some(p) = joined_path(&self.extra_path) {
+            cmd.env("PATH", p);
+        }
+        cmd
+    }
+}
+
+/// POSIX shell on the host (`/bin/sh`, or Git for Windows' `sh.exe`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostShell {
+    pub sh: PathBuf,
+    pub extra_path: Vec<PathBuf>,
+}
+
+impl HostShell {
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.sh);
+        if let Some(p) = joined_path(&self.extra_path) {
+            cmd.env("PATH", p);
+        }
+        // Git for Windows' login profile would otherwise `cd $HOME`.
+        cmd.env("CHERE_INVOKING", "1");
+        cmd.env("MTRXAI_AGENT", "1");
+        cmd
+    }
+}
+
+fn joined_path(extra: &[PathBuf]) -> Option<OsString> {
+    if extra.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<PathBuf> = extra.to_vec();
+    if let Some(cur) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&cur) {
+            if !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
+    }
+    std::env::join_paths(parts).ok()
+}
+
+/// Detection result shown in the UI.
+#[derive(Debug, Clone)]
+pub struct Detected {
+    pub cli: ContainerCli,
+    pub version: String,
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn env_path(var: &str, rest: &[&str]) -> Option<PathBuf> {
+    let base = std::env::var_os(var).filter(|v| !v.is_empty())?;
+    let mut p = PathBuf::from(base);
+    for r in rest {
+        p.push(r);
+    }
+    Some(p)
+}
+
+/// Standard install folders of container engines, in preference order.
+fn known_engine_dirs() -> Vec<PathBuf> {
+    let mut v: Vec<Option<PathBuf>> = Vec::new();
+    if cfg!(windows) {
+        v.push(env_path(
+            "ProgramFiles",
+            &["Docker", "Docker", "resources", "bin"],
+        ));
+        v.push(env_path("ProgramFiles", &["Docker", "Docker", "resources"]));
+        v.push(env_path("ProgramData", &["DockerDesktop", "version-bin"]));
+        v.push(env_path(
+            "LOCALAPPDATA",
+            &["Programs", "Docker", "Docker", "resources", "bin"],
+        ));
+        v.push(env_path("ProgramFiles", &["RedHat", "Podman"]));
+        v.push(env_path("LOCALAPPDATA", &["Programs", "RedHat", "Podman"]));
+        v.push(env_path("LOCALAPPDATA", &["Programs", "Podman"]));
+        v.push(env_path(
+            "LOCALAPPDATA",
+            &[
+                "Programs",
+                "Rancher Desktop",
+                "resources",
+                "resources",
+                "win32",
+                "bin",
+            ],
+        ));
+        v.push(env_path(
+            "ProgramFiles",
+            &["Rancher Desktop", "resources", "resources", "win32", "bin"],
+        ));
+    } else {
+        v.push(Some(PathBuf::from("/usr/local/bin")));
+        v.push(Some(PathBuf::from("/usr/bin")));
+        v.push(Some(PathBuf::from("/opt/homebrew/bin")));
+        v.push(Some(PathBuf::from(
+            "/Applications/Docker.app/Contents/Resources/bin",
+        )));
+        v.push(env_path("HOME", &[".docker", "bin"]));
+        v.push(Some(PathBuf::from("/opt/podman/bin")));
+        v.push(env_path("HOME", &[".rd", "bin"]));
+        v.push(Some(PathBuf::from("/snap/bin")));
+        v.push(env_path("HOME", &[".local", "bin"]));
+    }
+    v.into_iter().flatten().collect()
+}
+
+fn executable_names(name: &str) -> Vec<String> {
+    if cfg!(windows) && Path::new(name).extension().is_none() {
+        vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            format!("{name}.bat"),
+            name.to_string(),
+        ]
+    } else {
+        vec![name.to_string()]
+    }
+}
+
+/// Every existing file named `name` on `PATH` and then in `extra_dirs` (deduplicated).
+pub fn find_program(name: &str, extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.extend(extra_dirs.iter().cloned());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        if d.as_os_str().is_empty() {
+            continue;
+        }
+        for n in executable_names(name) {
+            let p = d.join(&n);
+            if p.is_file() {
+                let key = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                if !out
+                    .iter()
+                    .any(|o| std::fs::canonicalize(o).unwrap_or_else(|_| o.clone()) == key)
+                {
+                    out.push(p);
+                }
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Folders prepended to `PATH` when running `program`.
+fn path_for(program: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(parent) = program.parent().filter(|p| !p.as_os_str().is_empty()) {
+        v.push(parent.to_path_buf());
+    }
+    // Desktop installs keep helper binaries (credential helpers, the real CLI behind a shim)
+    // in their own folders; on Linux the system PATH is left as is.
+    if cfg!(any(windows, target_os = "macos")) {
+        for d in known_engine_dirs() {
+            if d.is_dir() && !v.contains(&d) {
+                v.push(d);
+            }
+        }
+    }
+    v
+}
+
+fn candidates_for(flavor: Flavor) -> Vec<(PathBuf, Flavor)> {
+    let dirs = known_engine_dirs();
+    let mut out: Vec<(PathBuf, Flavor)> = find_program(flavor.name(), &dirs)
+        .into_iter()
+        .map(|p| (p, flavor))
+        .collect();
+    if flavor == Flavor::Docker && cfg!(windows) {
+        // The real CLI behind Docker Desktop's `docker.exe` shim.
+        out.extend(
+            find_program("com.docker.cli", &dirs)
+                .into_iter()
+                .map(|p| (p, Flavor::Docker)),
+        );
+    }
+    out
+}
+
+/// Whether `docker_bin` from the config names a specific CLI (anything but the plain default).
+pub fn explicit_cli(docker_bin: &str) -> Option<&str> {
+    let b = docker_bin.trim();
+    if b.is_empty() || b.eq_ignore_ascii_case("docker") || b.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(b)
+    }
+}
+
+/// Ordered list of CLIs to probe.
+pub fn candidates(engine: Engine, docker_bin: &str) -> Vec<(PathBuf, Flavor)> {
+    if let Some(bin) = explicit_cli(docker_bin) {
+        let p = PathBuf::from(bin);
+        let found = if p.components().count() > 1 || p.is_absolute() {
+            vec![p]
+        } else {
+            let f = find_program(bin, &known_engine_dirs());
+            if f.is_empty() {
+                vec![p]
+            } else {
+                f
+            }
+        };
+        return found
+            .into_iter()
+            .map(|p| {
+                let flavor = match engine {
+                    Engine::Podman => Flavor::Podman,
+                    Engine::Nerdctl => Flavor::Nerdctl,
+                    Engine::Docker => Flavor::Docker,
+                    Engine::Auto => Flavor::from_program(&p),
+                };
+                (p, flavor)
+            })
+            .collect();
+    }
+    let order: &[Flavor] = match engine {
+        Engine::Auto => &[Flavor::Docker, Flavor::Podman, Flavor::Nerdctl],
+        Engine::Docker => &[Flavor::Docker],
+        Engine::Podman => &[Flavor::Podman],
+        Engine::Nerdctl => &[Flavor::Nerdctl],
+    };
+    order.iter().flat_map(|f| candidates_for(*f)).collect()
+}
+
+async fn probe(cli: &ContainerCli) -> Result<String, String> {
+    let mut cmd = cli.command();
+    match cli.flavor {
+        // `podman version` has no Server section without a remote service; `info` checks the
+        // engine (and the Podman machine on Windows/macOS) is up.
+        Flavor::Podman => cmd.args(["info", "--format", "{{.Version.Version}}"]),
+        Flavor::Docker | Flavor::Nerdctl => {
+            cmd.args(["version", "--format", "{{.Server.Version}}"])
+        }
+    };
+    let out = super::sandbox::run_command(cmd, None, PROBE_TIMEOUT).await?;
+    let version = out.stdout.trim().to_string();
+    if out.success() && !version.is_empty() && version != "<no value>" {
+        return Ok(version);
+    }
+    if out.timed_out {
+        return Err("timed out waiting for the engine".into());
+    }
+    let msg = out
+        .stderr
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("exit {:?}", out.code));
+    Err(msg)
+}
+
+fn not_running_hint(flavor: Flavor, err: &str) -> &'static str {
+    let e = err.to_ascii_lowercase();
+    let down = e.contains("pipe")
+        || e.contains("cannot connect")
+        || e.contains("is the docker daemon running")
+        || e.contains("connection refused")
+        || e.contains("no such file") && e.contains("sock");
+    match (flavor, down) {
+        (Flavor::Docker, true) => " (is Docker Desktop / the Docker daemon running?)",
+        (Flavor::Podman, true) => " (is the Podman machine started? try `podman machine start`)",
+        (Flavor::Nerdctl, true) => " (is containerd running?)",
+        _ => "",
+    }
+}
+
+/// Find a working container engine.
+pub async fn detect(engine: Engine, docker_bin: &str) -> Result<Detected, String> {
+    let list = candidates(engine, docker_bin);
+    if list.is_empty() {
+        let what = match engine {
+            Engine::Auto => "docker, podman or nerdctl",
+            Engine::Docker => "docker",
+            Engine::Podman => "podman",
+            Engine::Nerdctl => "nerdctl",
+        };
+        return Err(format!(
+            "no container engine found (looked for {what} on PATH and in the standard install folders); \
+install Docker Desktop or Podman, set the CLI path in Agent settings, or run sessions directly on this computer"
+        ));
+    }
+    let mut errors = Vec::new();
+    for (program, flavor) in list {
+        let cli = ContainerCli {
+            extra_path: path_for(&program),
+            program,
+            flavor,
+        };
+        match probe(&cli).await {
+            Ok(version) => return Ok(Detected { cli, version }),
+            Err(e) => {
+                let hint = not_running_hint(flavor, &e);
+                errors.push(format!(
+                    "{} ({}): {e}{hint}",
+                    flavor.name(),
+                    cli.program.display()
+                ));
+            }
+        }
+    }
+    Err(errors.join("; "))
+}
+
+/// Git for Windows install roots (holding `usr\bin\sh.exe`).
+#[cfg(windows)]
+fn git_roots() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = [
+        env_path("ProgramFiles", &["Git"]),
+        env_path("ProgramW6432", &["Git"]),
+        env_path("ProgramFiles(x86)", &["Git"]),
+        env_path("LOCALAPPDATA", &["Programs", "Git"]),
+        env_path("USERPROFILE", &["scoop", "apps", "git", "current"]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // git.exe on PATH lives in <root>\cmd or <root>\bin.
+    for g in find_program("git", &[]) {
+        if let Some(root) = g.parent().and_then(|p| p.parent()) {
+            v.push(root.to_path_buf());
+        }
+    }
+    v
+}
+
+/// Locate a POSIX shell for host execution. `override_path` wins when set.
+pub fn find_host_shell(override_path: Option<&str>) -> Result<HostShell, String> {
+    if let Some(p) = override_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let sh = PathBuf::from(p);
+        if !sh.is_file() {
+            return Err(format!("host shell '{p}' does not exist"));
+        }
+        let mut extra = Vec::new();
+        if let Some(parent) = sh.parent() {
+            extra.push(parent.to_path_buf());
+            // Git for Windows: bin\sh.exe → also put usr\bin (awk, find, grep…) first.
+            if let Some(root) = parent.parent() {
+                let usr = root.join("usr").join("bin");
+                if usr.is_dir() && usr != parent {
+                    extra.insert(0, usr);
+                }
+            }
+        }
+        return Ok(HostShell {
+            sh,
+            extra_path: extra,
+        });
+    }
+    #[cfg(windows)]
+    {
+        for root in git_roots() {
+            let usr = root.join("usr").join("bin");
+            let sh = usr.join("sh.exe");
+            if sh.is_file() {
+                // GNU tools must shadow System32's find.exe / sort.exe.
+                return Ok(HostShell {
+                    sh,
+                    extra_path: vec![usr, root.join("bin"), root.join("mingw64").join("bin")],
+                });
+            }
+        }
+        Err(
+            "running agents directly on Windows needs a POSIX shell: install Git for Windows \
+(https://git-scm.com/download/win) or set the path to sh.exe in Agent settings"
+                .into(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        for p in ["/bin/sh", "/usr/bin/sh"] {
+            if Path::new(p).is_file() {
+                return Ok(HostShell {
+                    sh: PathBuf::from(p),
+                    extra_path: Vec::new(),
+                });
+            }
+        }
+        find_program("sh", &[])
+            .into_iter()
+            .next()
+            .map(|sh| HostShell {
+                sh,
+                extra_path: Vec::new(),
+            })
+            .ok_or_else(|| "no POSIX shell (sh) found on this computer".into())
+    }
+}
+
+/// Strip Windows' verbatim prefix (`\\?\C:\…` → `C:\…`) that `canonicalize` adds; Docker,
+/// Git's shell and most tools do not understand it.
+pub fn plain_path(p: &str) -> String {
+    if let Some(rest) = p.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = p.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        p.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_cli_ignores_defaults() {
+        assert_eq!(explicit_cli("docker"), None);
+        assert_eq!(explicit_cli(" "), None);
+        assert_eq!(explicit_cli("auto"), None);
+        assert_eq!(explicit_cli("podman"), Some("podman"));
+        assert_eq!(
+            explicit_cli("/usr/local/bin/docker"),
+            Some("/usr/local/bin/docker")
+        );
+    }
+
+    #[test]
+    fn flavor_from_program_name() {
+        assert_eq!(
+            Flavor::from_program(Path::new("/usr/bin/podman")),
+            Flavor::Podman
+        );
+        assert_eq!(
+            Flavor::from_program(Path::new("C:\\x\\podman.exe")),
+            Flavor::Podman
+        );
+        assert_eq!(Flavor::from_program(Path::new("nerdctl")), Flavor::Nerdctl);
+        assert_eq!(
+            Flavor::from_program(Path::new("com.docker.cli.exe")),
+            Flavor::Docker
+        );
+    }
+
+    #[test]
+    fn explicit_path_is_used_as_is() {
+        let c = candidates(Engine::Auto, "/opt/custom/podman-remote");
+        assert_eq!(
+            c,
+            vec![(PathBuf::from("/opt/custom/podman-remote"), Flavor::Podman)]
+        );
+        let c = candidates(Engine::Docker, "/opt/custom/podman-remote");
+        assert_eq!(c[0].1, Flavor::Docker);
+    }
+
+    #[test]
+    fn finds_programs_in_extra_dirs() {
+        let dir = std::env::temp_dir().join(format!("mtrxai-rt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = if cfg!(windows) {
+            "fakeengine.exe"
+        } else {
+            "fakeengine"
+        };
+        std::fs::write(dir.join(name), b"").unwrap();
+        let found = find_program("fakeengine", &[dir.clone()]);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with(&dir));
+        assert!(find_program("definitely-not-a-real-binary-xyz", &[dir.clone()]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strips_verbatim_prefix() {
+        assert_eq!(plain_path(r"\\?\C:\Users\me\src"), r"C:\Users\me\src");
+        assert_eq!(plain_path(r"\\?\UNC\srv\share"), r"\\srv\share");
+        assert_eq!(plain_path("/home/me"), "/home/me");
+    }
+
+    #[test]
+    fn host_shell_found_on_unix() {
+        if cfg!(unix) {
+            assert!(find_host_shell(None).is_ok());
+            assert!(find_host_shell(Some("/no/such/sh")).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn detect_reports_missing_engine() {
+        let err = detect(Engine::Auto, "/no/such/dir/docker-cli")
+            .await
+            .unwrap_err();
+        assert!(err.contains("/no/such/dir/docker-cli"), "{err}");
+    }
+}

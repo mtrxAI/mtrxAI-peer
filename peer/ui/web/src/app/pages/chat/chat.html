@@ -1,0 +1,82 @@
+<div class="chat" [class.compact]="compact()">
+  @if (showList()) {
+    <aside class="rail">
+      <div class="rail-head">
+        <h2>Chats</h2>
+        <span class="spacer"></span>
+        <button mat-flat-button (click)="newChat()" [disabled]="chat.streaming()"><mat-icon svgIcon="edit_square" /> New</button>
+      </div>
+      <div class="rail-list">
+        @for (s of chat.sessions(); track s.id) {
+          <div class="sess" [class.active]="s.id === chat.sessionId()" (click)="open(s.id)" (keydown.enter)="open(s.id)" tabindex="0" role="button">
+            <div class="grow min0">
+              <div class="t ellipsis">{{ s.title || 'New chat' }}</div>
+              <div class="m ellipsis">{{ s.model || 'No model' }} · {{ rel(s.updated_at_unix) }}</div>
+            </div>
+            <button mat-icon-button class="del" (click)="remove(s.id, $event)" matTooltip="Delete chat" aria-label="Delete chat"><mat-icon svgIcon="delete" /></button>
+          </div>
+        } @empty {
+          <p class="none">No chats yet. Start one with <b>New</b>.</p>
+        }
+      </div>
+    </aside>
+  }
+
+  @if (showThread()) {
+    <section class="thread">
+      <header class="thread-head">
+        @if (compact()) {
+          <button mat-icon-button (click)="chat.close()" aria-label="Back to chats"><mat-icon svgIcon="arrow_back" /></button>
+        }
+        <app-model-picker [models]="chat.models()" [value]="chat.model()" (pick)="chat.setModel($event)" />
+        <button mat-icon-button (click)="chat.loadModels()" [disabled]="chat.loadingModels()" matTooltip="Refresh model list"><mat-icon svgIcon="refresh" /></button>
+        <span class="spacer"></span>
+        @if (!compact()) { <span class="ttl ellipsis muted">{{ chat.title() }}</span> }
+        <button mat-icon-button (click)="chat.clear()" [disabled]="!chat.messages().length || chat.streaming()" matTooltip="Clear messages"><mat-icon svgIcon="mop" /></button>
+      </header>
+      @if (chat.streaming()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
+
+      <div class="msgs" #scroller (scroll)="onScroll()">
+        <div class="inner">
+          @for (m of chat.messages(); track $index; let last = $last) {
+            <div class="msg" [class.user]="m.role === 'user'" [class.assistant]="m.role !== 'user'">
+              @if (m.role === 'user') {
+                <div class="bubble">{{ m.content }}</div>
+              } @else {
+                <div class="avatar"><img src="/assets/logo.svg" alt="" /></div>
+                <div class="body min0">
+                  @if (last && chat.streaming() && !m.content) {
+                    <div class="typing"><span></span><span></span><span></span></div>
+                  } @else {
+                    <div class="md" [innerHTML]="m.content | md"></div>
+                    @if (!(last && chat.streaming())) {
+                      <button mat-icon-button class="copy" (click)="copy(m.content)" matTooltip="Copy"><mat-icon svgIcon="content_copy" /></button>
+                    }
+                  }
+                </div>
+              }
+            </div>
+          } @empty {
+            <app-empty icon="forum" heading="Ask anything" [text]="chat.selectedModel() ? 'You are chatting with ' + chat.selectedModel()!.name + (chat.selectedModel()!.location === 'local' ? ' on this peer.' : ' over the network.') : 'Choose a model above to start.'">
+              @for (s of suggestions; track s) { <button mat-stroked-button (click)="input.set(s)">{{ s }}</button> }
+            </app-empty>
+          }
+          @if (chat.error()) { <div class="err"><mat-icon svgIcon="error" /> {{ chat.error() }}</div> }
+        </div>
+      </div>
+
+      <footer class="composer">
+        <div class="box">
+          <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)"
+            [placeholder]="chat.model() ? 'Message ' + chat.model() + (compact() ? '' : '  (Enter to send, Shift+Enter for a new line)') : 'Choose a model first'"
+            [disabled]="!chat.model()" aria-label="Message"></textarea>
+          @if (chat.streaming()) {
+            <button mat-mini-fab (click)="chat.stop()" matTooltip="Stop" aria-label="Stop"><mat-icon svgIcon="stop" /></button>
+          } @else {
+            <button mat-mini-fab (click)="send()" [disabled]="!input().trim() || !chat.model()" matTooltip="Send" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+          }
+        </div>
+      </footer>
+    </section>
+  }
+</div>

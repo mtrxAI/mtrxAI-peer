@@ -1,0 +1,15 @@
+.panel-head.wrap { flex-wrap: wrap; }
+.filter { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; border: 1px solid var(--app-border); border-radius: 20px; padding: 0 12px; max-width: 420px; margin-left: auto; }
+.filter mat-icon { width: 18px; height: 18px; color: var(--app-muted); }
+.filter input { flex: 1; background: none; border: 0; outline: none; color: inherit; padding: 8px 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; min-width: 1100px; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.num ::ng-deep .mat-sort-header-container { justify-content: flex-end; }
+.peer { display: flex; align-items: center; gap: 6px; }
+.dir { width: 16px; height: 16px; color: var(--app-muted); }
+.pid { background: none; border: 0; color: inherit; cursor: pointer; padding: 0; font-size: 13px; }
+.shield { width: 16px; height: 16px; color: var(--app-subtle); }
+.shield.att { color: var(--app-good); }
+.nw { display: block; max-width: 180px; }
+.flags { display: flex; gap: 4px; flex-wrap: wrap; }

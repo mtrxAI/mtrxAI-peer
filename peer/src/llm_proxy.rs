@@ -52,7 +52,7 @@ fn find_network_model<'a>(network_models: &'a [Value], model: &str) -> Option<&'
     })
 }
 
-fn normalize_openai_model_name(model: &str) -> String {
+pub(crate) fn normalize_openai_model_name(model: &str) -> String {
     model.strip_suffix(".gguf").unwrap_or(model).to_string()
 }
 
@@ -269,6 +269,17 @@ impl ProxyState {
         >,
         String,
     > {
+        // Agent remote-control / speech envelopes from paired devices (all P2P transports).
+        if crate::agent_harness::remote::is_control_path(path) {
+            return Ok(crate::agent_harness::remote::control_stream(self, body).await);
+        }
+
+        // Sealed request: the body is an envelope only the inference cell can open. Relay it
+        // unread; the consumer translates the (still sealed) response itself.
+        if crate::sealed_cell::is_sealed_body(body) {
+            return crate::sealed_cell::relay_sealed(self, body).await;
+        }
+
         let backend = self
             .llm_registry
             .inner
@@ -283,12 +294,13 @@ impl ProxyState {
         let translate_ollama_chat = openai_compat && path == "/api/chat";
         let normalize_v1_model = openai_compat && path == "/v1/chat/completions";
 
-        let (forward_path, forward_body, model_label, passthrough_raw) = if translate_ollama_chat {
-            let mut normalized = body.clone();
+        let (url, forward_body, model_label, passthrough_raw) = if translate_ollama_chat {
+            // Ollama streams unless `stream: false` is sent explicitly.
+            let stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(true);
+            let normalized = crate::ollama_openai::ollama_chat_request_to_openai(body, stream);
             let m_norm = normalize_openai_model_name(model);
-            normalized["model"] = serde_json::Value::String(m_norm.clone());
             (
-                "/v1/chat/completions".to_string(),
+                backend.chat_path_for_model(model),
                 normalized,
                 m_norm,
                 false,
@@ -297,20 +309,19 @@ impl ProxyState {
             let mut normalized = body.clone();
             let m_norm = normalize_openai_model_name(model);
             normalized["model"] = serde_json::Value::String(m_norm.clone());
-            (path.to_string(), normalized, m_norm, true)
+            (backend.chat_path_for_model(model), normalized, m_norm, true)
         } else {
             (
-                path.to_string(),
+                format!("{}{}", backend.base_url(), path),
                 body.clone(),
                 model.to_string(),
                 true,
             )
         };
 
-        let url = format!("{}{}", backend.base_url(), forward_path);
         println!("Backend POST {} (model={})", url, model_label);
         let res = backend
-            .forward_post(&forward_path, &forward_body)
+            .forward_post_to_url(&url, &forward_body)
             .await
             .map_err(|e| e.to_string())?;
         let status = res.status();
@@ -351,24 +362,11 @@ impl ProxyState {
                 }
                 let json: serde_json::Value =
                     serde_json::from_slice(&buf).unwrap_or(serde_json::Value::Null);
-                let content = json
-                    .get("choices")
-                    .and_then(|c| c.as_array())
-                    .and_then(|arr| arr.first())
-                    .and_then(|c0| c0.get("message"))
-                    .and_then(|m| m.get("content"))
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("");
-                let mut out = serde_json::json!({
-                    "model": model_name,
-                    "created_at": chrono::Utc::now().to_rfc3339(),
-                    "message": { "role": "assistant", "content": content },
-                    "done": true,
-                });
-                if let Some(usage) = parse_usage_from_value(&json) {
-                    out["prompt_eval_count"] = serde_json::json!(usage.prompt_tokens);
-                    out["eval_count"] = serde_json::json!(usage.completion_tokens);
-                }
+                let out = crate::ollama_openai::openai_chat_response_to_ollama(
+                    &json,
+                    &model_name,
+                    &chrono::Utc::now().to_rfc3339(),
+                );
                 yield Ok(axum::body::Bytes::from(
                     serde_json::to_vec(&out).unwrap_or_default(),
                 ));
@@ -377,6 +375,7 @@ impl ProxyState {
 
             let mut buf = String::new();
             let mut latest_usage: Option<TokenUsage> = None;
+            let mut tool_calls = crate::ollama_openai::StreamToolCallAccumulator::default();
             let mut saw_done = false;
             while let Some(item) = stream_up.next().await {
                 let chunk = match item {
@@ -400,10 +399,12 @@ impl ProxyState {
                     }
                     let parsed: serde_json::Value =
                         serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+                    // Some servers (llama.cpp, vLLM continuous usage stats) attach usage to a
+                    // chunk that also carries the last tokens, so keep extracting text.
                     if let Some(usage) = parse_usage_from_value(&parsed) {
                         latest_usage = Some(usage);
-                        continue;
                     }
+                    tool_calls.push_chunk(&parsed);
                     if let Some(delta) = extract_openai_stream_text(&parsed) {
                         let out = serde_json::json!({
                             "model": model_name,
@@ -418,6 +419,11 @@ impl ProxyState {
                 if saw_done {
                     break;
                 }
+            }
+            if let Some(calls) = tool_calls.take_ollama_chunk(&model_name) {
+                yield Ok(axum::body::Bytes::from(
+                    serde_json::to_string(&calls).unwrap_or_default() + "\n",
+                ));
             }
             let mut done = serde_json::json!({"model": model_name, "done": true});
             if let Some(usage) = latest_usage {
@@ -538,9 +544,11 @@ pub async fn run_proxy_server(host: &str, port: u16, state: ProxyState) -> Resul
     }
 
     let ui_state = state.clone();
+    let agent_state = state.clone();
     let proxy_routes = proxy_router(state);
 
     let app = crate::api::router(ui_state)
+        .merge(crate::agent_harness::api::router(agent_state))
         .merge(proxy_routes)
         .layer(middleware::from_fn(
             crate::security::local_auth::local_proxy_auth_middleware,
@@ -1314,10 +1322,11 @@ pub async fn chat_completion(
         .get("model")
         .and_then(|m| m.as_str())
         .map(str::to_string);
+    // Ollama streams unless the client explicitly sends `"stream": false`.
     let stream = parsed
         .get("stream")
         .and_then(|s| s.as_bool())
-        .unwrap_or(false);
+        .unwrap_or(true);
 
     // Preserve remote-peer routing, but base it on registry resolution (more reliable than
     // `local_models` during startup / refresh races).
@@ -1353,27 +1362,22 @@ async fn forward_ollama_chat_via_openai(
         crate::client_config::effective_default_num_ctx(&cfg)
     };
 
-    // Apply defaults + normalize to OpenAI-ish body used elsewhere in the proxy.
+    // Apply the peer's Ollama defaults (num_predict / num_ctx) first so they survive the
+    // translation (num_predict becomes OpenAI `max_tokens`).
     let body_str = apply_ollama_body_defaults_with_default(
         serde_json::to_string(&ollama_body).unwrap_or_default(),
         default_predict,
         default_ctx,
     );
-    let mut normalized =
-        serde_json::from_str::<serde_json::Value>(&body_str).unwrap_or(serde_json::Value::Null);
-    normalized["stream"] = serde_json::Value::Bool(stream);
-
-    // Ollama uses "model" already; OpenAI compat expects it too.
-    // For inference-cell/llama.cpp router mode, the model id is usually the preset name
-    // (often the filename without `.gguf`). Accept both, but prefer the preset form.
-    if let Some(m) = model {
-        let m_norm = m.strip_suffix(".gguf").unwrap_or(m);
-        normalized["model"] = serde_json::Value::String(m_norm.to_string());
-    }
+    let with_defaults =
+        serde_json::from_str::<serde_json::Value>(&body_str).unwrap_or(ollama_body);
+    let normalized = crate::ollama_openai::ollama_chat_request_to_openai(&with_defaults, stream);
 
     let body = serde_json::to_string(&normalized).unwrap_or_default();
+    // Custom endpoints may route each model to its own URL.
+    let chat_url = backend.chat_path_for_model(model.unwrap_or_default());
     let upstream = backend
-        .forward_post_raw("/v1/chat/completions", body)
+        .forward_post_raw(&chat_url, body)
         .await
         .map_err(|e| {
             (
@@ -1403,7 +1407,10 @@ async fn forward_ollama_chat_via_openai(
             .unwrap());
     }
 
-    if !stream {
+    let model_name = model.unwrap_or("model").to_string();
+
+    // Non-streaming request, or a server that ignored `stream: true` and answered with JSON.
+    if !stream || !ct.contains("text/event-stream") {
         let json: serde_json::Value = upstream.json().await.unwrap_or(serde_json::json!({}));
         let usage = parse_usage_from_buffer(&json.to_string()).unwrap_or_default();
         {
@@ -1412,55 +1419,43 @@ async fn forward_ollama_chat_via_openai(
                 record_local_inference_activity(
                     state.tx_store.clone(),
                     peer_id,
-                    model.unwrap_or("model").to_string(),
+                    model_name.clone(),
                     usage,
                 );
             }
         }
-        let content = json
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|c0| c0.get("message"))
-            .and_then(|m| m.get("content"))
-            .and_then(|c| c.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let out = serde_json::json!({
-            "model": model.unwrap_or("model"),
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "message": { "role": "assistant", "content": content },
-            "done": true,
-        });
+        let out = crate::ollama_openai::openai_chat_response_to_ollama(
+            &json,
+            &model_name,
+            &chrono::Utc::now().to_rfc3339(),
+        );
+        let (ct_out, mut bytes) = if stream {
+            ("application/x-ndjson", serde_json::to_vec(&out).unwrap_or_default())
+        } else {
+            ("application/json", serde_json::to_vec(&out).unwrap_or_default())
+        };
+        if stream {
+            bytes.push(b'\n');
+        }
         return Ok(Response::builder()
             .status(StatusCode::OK)
-            .header("Content-Type", "application/json")
-            .body(serde_json::to_vec(&out).unwrap_or_default().into())
+            .header("Content-Type", ct_out)
+            .body(bytes.into())
             .unwrap());
     }
 
     // Streaming: OpenAI compat returns SSE (`text/event-stream`).
     // Convert to Ollama-style NDJSON stream.
-    if !ct.contains("text/event-stream") {
-        // Fallback: treat as non-streaming JSON.
-        let bytes = upstream.bytes().await.unwrap_or_default();
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "application/json")
-            .body(bytes.into())
-            .unwrap());
-    }
-
     let mut stream_up = upstream.bytes_stream();
-    let model_name = model.unwrap_or("model").to_string();
     let tx_store = state.tx_store.clone();
     let shared_state = state.shared_state.clone();
     let out_stream = async_stream::stream! {
         use futures_util::StreamExt;
         let mut buf = String::new();
         let mut usage_buf = String::new();
-        while let Some(item) = stream_up.next().await {
+        let mut tool_calls = crate::ollama_openai::StreamToolCallAccumulator::default();
+        let mut done_reason = "stop".to_string();
+        'outer: while let Some(item) = stream_up.next().await {
             let chunk = match item {
                 Ok(c) => c,
                 Err(_) => break,
@@ -1474,21 +1469,19 @@ async fn forward_ollama_chat_via_openai(
                 if !line.starts_with("data:") { continue; }
                 let payload = line.trim_start_matches("data:").trim();
                 if payload == "[DONE]" {
-                    let done = serde_json::json!({"model": model_name, "done": true});
-                    yield Ok::<_, std::io::Error>(axum::body::Bytes::from(serde_json::to_string(&done).unwrap() + "\n"));
-                    let usage = parse_usage_from_buffer(&usage_buf).unwrap_or_default();
-                    let peer_id = shared_state.lock().await.peer_id.clone();
-                    if !peer_id.is_empty() {
-                        record_local_inference_activity(
-                            tx_store.clone(),
-                            peer_id,
-                            model_name.clone(),
-                            usage,
-                        );
-                    }
-                    return;
+                    break 'outer;
                 }
                 let parsed: serde_json::Value = serde_json::from_str(payload).unwrap_or(serde_json::Value::Null);
+                tool_calls.push_chunk(&parsed);
+                if let Some(reason) = parsed
+                    .get("choices")
+                    .and_then(|c| c.as_array())
+                    .and_then(|a| a.first())
+                    .and_then(|c| c.get("finish_reason"))
+                    .and_then(|r| r.as_str())
+                {
+                    done_reason = if reason == "length" { "length".to_string() } else { "stop".to_string() };
+                }
                 if let Some(delta) = extract_openai_stream_text(&parsed) {
                     let out = serde_json::json!({
                         "model": model_name,
@@ -1499,12 +1492,24 @@ async fn forward_ollama_chat_via_openai(
                 }
             }
         }
-        let done = serde_json::json!({"model": model_name, "done": true});
+        if let Some(calls) = tool_calls.take_ollama_chunk(&model_name) {
+            yield Ok::<_, std::io::Error>(axum::body::Bytes::from(serde_json::to_string(&calls).unwrap() + "\n"));
+        }
+        let usage = parse_usage_from_buffer(&usage_buf);
+        let mut done = serde_json::json!({
+            "model": model_name,
+            "message": { "role": "assistant", "content": "" },
+            "done": true,
+            "done_reason": done_reason,
+        });
+        if let Some(u) = usage.as_ref() {
+            done["prompt_eval_count"] = serde_json::json!(u.prompt_tokens);
+            done["eval_count"] = serde_json::json!(u.completion_tokens);
+        }
         yield Ok::<_, std::io::Error>(axum::body::Bytes::from(serde_json::to_string(&done).unwrap() + "\n"));
-        let usage = parse_usage_from_buffer(&usage_buf).unwrap_or_default();
         let peer_id = shared_state.lock().await.peer_id.clone();
         if !peer_id.is_empty() {
-            record_local_inference_activity(tx_store, peer_id, model_name, usage);
+            record_local_inference_activity(tx_store, peer_id, model_name, usage.unwrap_or_default());
         }
     };
 
@@ -1625,12 +1630,29 @@ async fn embeddings(
                 .map(str::to_string)
         });
     let backend = require_backend_for_model(&state, model.as_deref()).await?;
-    let path = if backend.supports_ollama_native() {
-        "/api/embeddings"
-    } else {
-        "/v1/embeddings"
-    };
-    forward_local_json(&state, path, body, model.as_deref()).await
+    if backend.supports_ollama_native() {
+        return forward_local_json(&state, "/api/embeddings", body, model.as_deref()).await;
+    }
+    // Legacy Ollama `{model, prompt}` → OpenAI `{model, input}`, and back to `{embedding}`.
+    let parsed = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default();
+    let openai_body = crate::ollama_openai::ollama_embeddings_request_to_openai(&parsed);
+    let resp = forward_local_json(
+        &state,
+        "/v1/embeddings",
+        openai_body.to_string(),
+        model.as_deref(),
+    )
+    .await?;
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let upstream: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let out = crate::ollama_openai::openai_embeddings_response_to_ollama(&upstream);
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", "application/json")
+        .body(serde_json::to_vec(&out).unwrap_or_default().into())
+        .unwrap())
 }
 
 async fn v1_embeddings(

@@ -90,6 +90,9 @@ pub enum StreamMessage {
         trust_level: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_static_pk: Option<String>,
+        /// Sealed inference cell key (and evidence) of this provider.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
     },
     /// Application-layer E2EE proxy request (v2 protocol).
     EncryptedProxyRequest {
@@ -174,6 +177,9 @@ pub enum GossipMessage {
         trust_level: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_static_pk: Option<String>,
+        /// Sealed inference cell key (and evidence) of this provider.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
     },
     ModelStartRequest {
         req_id: String,
@@ -221,6 +227,8 @@ pub struct CachedPeerRecord {
     pub gpu_model: Option<String>,
     /// Hex-encoded X25519 static public key for E2EE session agreement (from catalog).
     pub provider_static_pk: Option<String>,
+    /// Sealed inference cell advertised by the provider (consumer seals requests to it).
+    pub cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
 }
 
 pub fn encode_gossip(msg: &GossipMessage) -> anyhow::Result<Vec<u8>> {

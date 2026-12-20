@@ -1,0 +1,57 @@
+<div class="page">
+  <app-page-header heading="Models" icon="deployed_code" description="Every model this peer can use, where it comes from, and which ones you expose.">
+    <button mat-stroked-button [matMenuTriggerFor]="bulk"><mat-icon svgIcon="visibility" /> Visibility</button>
+    <mat-menu #bulk="matMenu" xPosition="before">
+      <button mat-menu-item (click)="setAll(true)"><mat-icon svgIcon="visibility" /><span>Show all models</span></button>
+      <button mat-menu-item (click)="setAll(false)"><mat-icon svgIcon="visibility_off" /><span>Hide all models</span></button>
+    </mat-menu>
+  </app-page-header>
+
+  <div class="bar">
+    <div class="filter"><mat-icon svgIcon="search" /><input type="search" placeholder="Search by name, family, size, quantization…" [value]="search()" (input)="search.set($any($event.target).value)" /></div>
+    <mat-chip-listbox [value]="scope()" (change)="scope.set($event.value || 'all')" aria-label="Scope">
+      <mat-chip-option value="all">All {{ counts().all }}</mat-chip-option>
+      <mat-chip-option value="local">On this peer {{ counts().local }}</mat-chip-option>
+      <mat-chip-option value="network">From networks {{ counts().network }}</mat-chip-option>
+      <mat-chip-option value="hidden">Hidden {{ counts().hidden }}</mat-chip-option>
+    </mat-chip-listbox>
+  </div>
+
+  <mat-card appearance="outlined" class="panel">
+    <div class="panel-body flush">
+      @for (e of list(); track e.name) {
+        <div class="model" [class.hidden]="!e.visible">
+          <div class="line">
+            <button class="exp" (click)="toggle(e.name)" [attr.aria-expanded]="!!open()[e.name]">
+              <mat-icon [svgIcon]="open()[e.name] ? 'keyboard_arrow_up' : 'keyboard_arrow_down'" />
+              <span class="mono name ellipsis">{{ e.name }}</span>
+            </button>
+            <div class="badges">
+              @if (!e.visible) { <app-pill tone="neutral" icon="visibility_off">Hidden</app-pill> }
+              @if (runtime(e.localModel)) { <app-pill tone="info" icon="bolt">{{ runtime(e.localModel) }}</app-pill> }
+              @if (cap(e.model)) { <app-pill tone="neutral">{{ cap(e.model) }}</app-pill> }
+            </div>
+            <div class="origins">
+              @for (o of e.origins; track o.kind + o.id) {
+                <span class="origin" [matTooltip]="o.label"><mat-icon [svgIcon]="originIcon(o.kind)" />{{ o.short }}</span>
+              }
+            </div>
+            <mat-slide-toggle [checked]="e.visible" (change)="setVisible(e, $event.checked)" [matTooltip]="e.visible ? 'Visible in this peer’s API and advertised' : 'Hidden'" aria-label="Visible"></mat-slide-toggle>
+            @if (e.localModel) { <app-model-actions [model]="e.localModel" /> }
+          </div>
+          @if (open()[e.name]) {
+            <div class="details">
+              <dl class="kv">@for (r of rows(e); track r[0]) { <dt>{{ r[0] }}</dt><dd>{{ r[1] }}</dd> }</dl>
+              <button mat-button (click)="toggleRaw(e.name)">{{ raw()[e.name] ? 'Hide' : 'Show' }} raw JSON</button>
+              @if (raw()[e.name]) { <pre class="code">{{ json(e) }}</pre> }
+            </div>
+          }
+        </div>
+      } @empty {
+        <app-empty icon="deployed_code" [heading]="all().length ? 'No models match' : 'No models yet'"
+          [text]="all().length ? 'Try another search or scope.' : 'Attach an LLM server or join a cluster or swarm to see models here.'" />
+      }
+    </div>
+  </mat-card>
+  <p class="small subtle">Hidden models are not served by this peer’s API and are not advertised to your clusters and swarms.</p>
+</div>

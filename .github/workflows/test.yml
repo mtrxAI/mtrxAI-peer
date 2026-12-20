@@ -28,6 +28,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  web-ui:
+    name: Web UI (Angular build is committed)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: peer/ui/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: peer/ui/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: peer/ui/v3 matches peer/ui/web
+        run: |
+          git add -N ../v3 src/app/core/icons.generated.ts
+          if ! git diff --exit-code --stat -- ../v3 src/app/core/icons.generated.ts; then
+            echo "::error::Run 'npm run build' in peer/ui/web and commit peer/ui/v3"
+            exit 1
+          fi
+
   unit:
     name: Unit (peer crate)
     if: >-
@@ -44,12 +67,31 @@ jobs:
         with:
           path: mtrxAI-peer
 
+      - name: Resolve mtrxAI-common ref
+        id: common_ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
+          # First existing ref wins: explicit input, repo variable, same-named branch (PR head or
+          # pushed branch), the PR's base branch (e.g. version/0.6.0), then main.
+          CANDIDATES: ${{ inputs.common_ref }} ${{ vars.MTRXAI_COMMON_REF }} ${{ github.head_ref }} ${{ github.ref_name }} ${{ github.base_ref }} main
+        run: |
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository_owner }}/mtrxAI-common.git"
+          for ref in $CANDIDATES; do
+            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || git ls-remote --exit-code "$repo" "refs/heads/$ref" "refs/tags/$ref" >/dev/null 2>&1; then
+              echo "ref=$ref" >> "$GITHUB_OUTPUT"
+              echo "mtrxAI-common ref: $ref"
+              exit 0
+            fi
+          done
+          echo "ref=main" >> "$GITHUB_OUTPUT"
+
       - name: Checkout common
         uses: actions/checkout@v4
         with:
           repository: ${{ format('{0}/mtrxAI-common', github.repository_owner) }}
           path: mtrxAI-common
-          ref: ${{ inputs.common_ref || vars.MTRXAI_COMMON_REF || github.head_ref || github.ref_name }}
+          ref: ${{ steps.common_ref.outputs.ref }}
           token: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
 
       - uses: dtolnay/rust-toolchain@stable
@@ -57,6 +99,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: mtrxAI-peer
+
+      - name: Shared UI kit in sync with mtrxAI-common
+        run: |
+          if [ -f ../mtrxAI-common/ui/sync_ui.py ]; then
+            python3 ../mtrxAI-common/ui/sync_ui.py --root .. --check
+          else
+            echo "mtrxAI-common/ui/sync_ui.py not found on this ref; skipping"
+          fi
 
       - name: cargo test -p peer
         run: cargo test -p peer --all-targets
@@ -76,6 +126,7 @@ jobs:
       matrix:
         test:
           - agent_compat
+          - agent_harness_host
           - agent_proxy_http
           - attestation
           - e2ee_security
@@ -84,9 +135,11 @@ jobs:
           - llm_proxy
           - llm_proxy_multi
           - llm_registry
+          - llm_server_integrations
           - network_controls
           - network_models
           - ollama_client
+          - sealed_inference
           - swarm_mode
           - token_usage
           - tx_db
@@ -96,12 +149,31 @@ jobs:
         with:
           path: mtrxAI-peer
 
+      - name: Resolve mtrxAI-common ref
+        id: common_ref
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
+          # First existing ref wins: explicit input, repo variable, same-named branch (PR head or
+          # pushed branch), the PR's base branch (e.g. version/0.6.0), then main.
+          CANDIDATES: ${{ inputs.common_ref }} ${{ vars.MTRXAI_COMMON_REF }} ${{ github.head_ref }} ${{ github.ref_name }} ${{ github.base_ref }} main
+        run: |
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository_owner }}/mtrxAI-common.git"
+          for ref in $CANDIDATES; do
+            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || git ls-remote --exit-code "$repo" "refs/heads/$ref" "refs/tags/$ref" >/dev/null 2>&1; then
+              echo "ref=$ref" >> "$GITHUB_OUTPUT"
+              echo "mtrxAI-common ref: $ref"
+              exit 0
+            fi
+          done
+          echo "ref=main" >> "$GITHUB_OUTPUT"
+
       - name: Checkout common
         uses: actions/checkout@v4
         with:
           repository: ${{ format('{0}/mtrxAI-common', github.repository_owner) }}
           path: mtrxAI-common
-          ref: ${{ inputs.common_ref || vars.MTRXAI_COMMON_REF || github.head_ref || github.ref_name }}
+          ref: ${{ steps.common_ref.outputs.ref }}
           token: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
 
       - uses: dtolnay/rust-toolchain@stable

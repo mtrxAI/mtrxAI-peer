@@ -1,0 +1,18 @@
+.tab-ic { width: 18px; height: 18px; margin-right: 8px; }
+mat-tab-group { margin-top: -8px; }
+.narrow { max-width: 760px; }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.setting > div:first-child { min-width: 0; }
+.row.two > *, .row.three > * { flex: 1 1 0; min-width: 0; }
+.row.two, .row.three { align-items: flex-start; gap: 12px; }
+.full { width: 100%; }
+.code-area { font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.mono { font-family: var(--mono); }
+.copyable { display: flex; align-items: center; gap: 4px; word-break: break-all; }
+button.sm { --mat-icon-button-state-layer-size: 28px; width: 28px; height: 28px; padding: 4px; flex: none; }
+button.sm mat-icon { width: 16px; height: 16px; }
+.hint-p { margin: 12px 0 0; }
+.savebar { display: flex; justify-content: flex-end; position: sticky; bottom: 0; padding: 12px 0; background: linear-gradient(transparent, var(--mat-sys-surface) 40%); }
+@media (max-width: 640px) {
+  .row.two, .row.three { flex-direction: column; align-items: stretch; }
+}

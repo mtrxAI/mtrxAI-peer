@@ -59,7 +59,7 @@ impl LlmBackend {
         client: Client,
     ) -> Result<Self> {
         let kind = parse_kind(&entry.kind);
-        let url = entry.url.trim_end_matches('/').to_string();
+        let url = normalize_base_url(&entry.url, kind);
         match kind {
             LlmBackendKind::Ollama => Ok(LlmBackend::Ollama(OllamaBackend {
                 base_url: url,
@@ -70,7 +70,7 @@ impl LlmBackend {
                 Ok(LlmBackend::OpenAiCompat(OpenAiCompatBackend {
                     base_url: url,
                     client,
-                    label: entry.kind.clone(),
+                    label: normalize_backend_label(&entry.kind),
                     api_key,
                 }))
             }
@@ -96,7 +96,7 @@ impl LlmBackend {
         if is_inference_cell_kind(&entry.kind) {
             if let Ok(Some(engine)) = probe_inference_cell_engine(&client, &entry.url).await {
                 if engine == "ollama" {
-                    let url = entry.url.trim_end_matches('/').to_string();
+                    let url = normalize_base_url(&entry.url, LlmBackendKind::Ollama);
                     return Ok(LlmBackend::Ollama(OllamaBackend {
                         base_url: url,
                         client,
@@ -200,6 +200,27 @@ impl LlmBackend {
         body: &Value,
     ) -> Result<reqwest::Response, reqwest::Error> {
         let mut req = self.client().post(url).json(body);
+        req = auth::apply_api_key(req, self.api_key());
+        req.send().await
+    }
+
+    /// POST raw bytes with an explicit content type and extra headers (sealed envelopes).
+    pub async fn forward_post_bytes(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        headers: &[(&str, String)],
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let url = format!("{}{}", self.base_url(), path);
+        let mut req = self
+            .client()
+            .post(&url)
+            .header("Content-Type", content_type)
+            .body(body);
+        for (name, value) in headers {
+            req = req.header(*name, value.as_str());
+        }
         req = auth::apply_api_key(req, self.api_key());
         req.send().await
     }
@@ -327,6 +348,24 @@ impl LlmBackend {
     }
 }
 
+/// Trim trailing slashes and, for built-in backends, a trailing `/v1`.
+///
+/// Users often paste the OpenAI "base URL" (`http://localhost:1234/v1`, `https://api.openai.com/v1`)
+/// while every backend here appends `/v1/...` (or `/api/...` for Ollama) itself, which produced
+/// `/v1/v1/models` and a failed health check. Custom endpoints keep the URL verbatim because
+/// their per-model paths are relative to it.
+pub fn normalize_base_url(url: &str, kind: LlmBackendKind) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    if kind == LlmBackendKind::Custom {
+        return trimmed.to_string();
+    }
+    trimmed
+        .strip_suffix("/v1")
+        .map(|s| s.trim_end_matches('/'))
+        .unwrap_or(trimmed)
+        .to_string()
+}
+
 pub fn parse_kind(s: &str) -> LlmBackendKind {
     if is_custom_server_kind(s) {
         return LlmBackendKind::Custom;
@@ -335,7 +374,7 @@ pub fn parse_kind(s: &str) -> LlmBackendKind {
         "ollama" => LlmBackendKind::Ollama,
         "localai" => LlmBackendKind::LocalAi,
         "openai" | "vllm" | "llamacpp" | "llama.cpp" | "inference-cell" | "inference_cell"
-        | "lmstudio" | "lm-studio" | "tgi" | "tensorrt" | "tensorrt-llm" => {
+        | "lmstudio" | "lm-studio" | "tgi" | "tensorrt" | "tensorrt-llm" | "sglang" => {
             LlmBackendKind::OpenAiCompat
         }
         _ => LlmBackendKind::Ollama,
@@ -363,7 +402,16 @@ pub async fn probe_inference_cell_engine(
     let tags_url = format!("{base}/api/tags");
     if let Ok(resp) = client.get(&tags_url).send().await {
         if resp.status().is_success() {
-            return Ok(Some("ollama".to_string()));
+            // Some llama.cpp builds alias `/api/tags` to their model list, which also carries
+            // an OpenAI `data` array; real Ollama only returns `models`.
+            let is_openai_shape = resp
+                .json::<Value>()
+                .await
+                .map(|v| v.get("data").is_some())
+                .unwrap_or(false);
+            if !is_openai_shape {
+                return Ok(Some("ollama".to_string()));
+            }
         }
     }
 
@@ -389,6 +437,7 @@ pub fn normalize_backend_label(s: &str) -> String {
         "localai" => "localai".to_string(),
         "tgi" => "tgi".to_string(),
         "tensorrt" | "tensorrt-llm" => "tensorrt".to_string(),
+        "sglang" => "sglang".to_string(),
         "openai" => "openai".to_string(),
         _ => "ollama".to_string(),
     }
@@ -402,7 +451,7 @@ pub fn backend_help(kind: LlmBackendKind) -> &'static str {
     match kind {
         LlmBackendKind::Ollama => "Make sure Ollama is running: ollama serve",
         LlmBackendKind::OpenAiCompat => {
-            "Start your OpenAI-compatible server (vLLM, llama.cpp, LM Studio)"
+            "Start your OpenAI-compatible server (vLLM, llama.cpp, LM Studio, TGI, SGLang)"
         }
         LlmBackendKind::LocalAi => "Start LocalAI on the configured port",
         LlmBackendKind::Custom => "Configure a custom chat-completions endpoint with static models",

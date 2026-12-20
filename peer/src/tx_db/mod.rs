@@ -981,8 +981,25 @@ async fn sync_transactions_once(proxy_state: &crate::llm_proxy::ProxyState, tx_s
     }
 
     let lobby_host = proxy_state.lobby_host.clone();
-    let url = crate::lobby_url::lobby_api_url(&lobby_host, "/api/public/transactions?limit=200");
-    let Ok(resp) = proxy_state.http_client.get(&url).send().await else {
+    let url = crate::lobby_url::lobby_api_url(&lobby_host, "/api/public/transactions");
+    // The lobby only names consumer/provider peers to the peer itself, so sign
+    // the request (same proof as the WebSocket connect).
+    let Ok((timestamp, signature)) = crate::security::build_ws_auth_query(tx_store, &local_peer_id)
+    else {
+        return;
+    };
+    let Ok(resp) = proxy_state
+        .http_client
+        .get(&url)
+        .query(&[
+            ("limit", "200"),
+            ("peer_id", local_peer_id.as_str()),
+            ("timestamp", timestamp.as_str()),
+            ("signature", signature.as_str()),
+        ])
+        .send()
+        .await
+    else {
         return;
     };
     if !resp.status().is_success() {

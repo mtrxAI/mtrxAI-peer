@@ -17,15 +17,18 @@ mtrxai-attestation = { path = "../../mtrxAI-common/mtrxai-attestation" }
 mtrxai-protocol = { path = "../../mtrxAI-common/mtrxai-protocol" }
 mtrxai-auth = { path = "../../mtrxAI-common/mtrxai-auth" }
 mtrxai-icell-api = { path = "../../mtrxAI-common/mtrxai-icell-api" }
+mtrxai-sealed = { path = "../../mtrxAI-common/mtrxai-sealed" }
+mtrxai-tpm = { path = "../../mtrxAI-common/mtrxai-tpm" }
 webrtc = "0.11.0"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-reqwest = { version = "0.11", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.11", default-features = false, features = ["json", "stream", "multipart", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 anyhow = "1.0"
 axum = { version = "0.7", features = ["query"] }
+include_dir = "0.7"
 tower-http = { version = "0.5", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -39,14 +42,27 @@ native_model = "0.4"
 once_cell = "1"
 chrono = { version = "0.4", features = ["serde"] }
 # No `quic`: libp2p 0.54's quic → rcgen 0.11 → ring 0.16 breaks Windows ARM64 builds.
-libp2p = { version = "0.54", features = ["tcp", "dns", "identify", "kad", "gossipsub", "rendezvous", "autonat", "relay", "request-response", "macros", "noise", "yamux", "tokio"] }
+libp2p = { version = "0.54", features = ["tcp", "dns", "identify", "kad", "gossipsub", "rendezvous", "autonat", "relay", "request-response", "json", "dcutr", "ping", "macros", "noise", "yamux", "tokio"] }
+# Same version libp2p-dns uses; only for reading the system resolver config (see dns_config.rs).
+hickory-resolver = { version = "0.24", default-features = false, features = ["system-config"] }
 hex = "0.4.3"
+base64 = "0.22"
 async-trait = "0.1.89"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 hmac = "0.12"
 rand = "0.8"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
+# Camera vision (object detection + OCR): ONNX Runtime loaded at run time (no native build step).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde_yaml = "0.9"
+
+[features]
+default = ["vision-onnx"]
+# In-process ONNX engines for camera vision (detect / OCR). Without it, only external
+# vision endpoints and paired peers are used.
+vision-onnx = ["dep:ort"]
 
 [build-dependencies]
 uuid = { version = "1.23.3", features = ["v4"] }

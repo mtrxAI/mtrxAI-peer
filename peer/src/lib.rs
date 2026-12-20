@@ -1,4 +1,5 @@
 pub mod agent_compat;
+pub mod agent_harness;
 pub mod api;
 pub mod attestation;
 pub mod chat_models;
@@ -7,6 +8,7 @@ pub mod cluster_dc_e2ee;
 pub mod cluster_manager;
 pub mod connect_allowance;
 pub mod crypto;
+pub mod dns_config;
 pub mod gpu;
 pub mod gpu_history;
 pub mod gpu_thermal_guard;
@@ -26,6 +28,8 @@ pub mod network_actions;
 pub mod network_catalog;
 pub mod network_scheduler;
 pub mod ollama_client;
+pub mod ollama_openai;
+pub mod ollama_translate;
 pub mod p2p_manager;
 pub mod p2p_protocol;
 pub mod p2p_proxy;
@@ -33,6 +37,7 @@ pub mod peer_discovery;
 pub mod peer_ranking;
 pub mod peer_stats;
 pub mod proxy_e2ee;
+pub mod sealed_cell;
 pub mod security;
 pub mod shared;
 pub mod swarm_manager;
@@ -561,6 +566,10 @@ pub async fn run() -> anyhow::Result<()> {
             }
         }
     });
+
+    // Personal device link (phone ↔ desktop agent control), independent of clusters/swarms.
+    agent_harness::link::spawn((*proxy_state).clone());
+    agent_harness::schedule::spawn((*proxy_state).clone());
 
     let proxy_state_for_server = (*proxy_state).clone();
     let sidecar_state = proxy_state.clone();

@@ -40,13 +40,15 @@ impl CustomEndpointBackend {
 
     pub async fn health_check(&self) -> Result<()> {
         let health_url = format!("{}/health", self.base_url.trim_end_matches('/'));
-        if let Ok(resp) = self.client.get(&health_url).send().await {
+        let req = super::auth::apply_api_key(self.client.get(&health_url), self.api_key.as_deref());
+        if let Ok(resp) = req.send().await {
             if resp.status().is_success() {
                 return Ok(());
             }
         }
         let models_url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
-        if let Ok(resp) = self.client.get(&models_url).send().await {
+        let req = super::auth::apply_api_key(self.client.get(&models_url), self.api_key.as_deref());
+        if let Ok(resp) = req.send().await {
             if resp.status().is_success() {
                 return Ok(());
             }

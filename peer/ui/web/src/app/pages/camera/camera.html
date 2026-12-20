@@ -1,0 +1,78 @@
+<div class="page">
+  <app-page-header heading="Camera" icon="photo_camera" description="Point at something: detected objects get a box. Tap one to read its text or ask AI about it.">
+    <app-pill [tone]="engineSummary().tone">{{ engineSummary().text }}</app-pill>
+    @if (!mobile) { <a mat-icon-button routerLink="/settings" [queryParams]="{ tab: 'camera' }" matTooltip="Camera engine settings"><mat-icon svgIcon="settings" /></a> }
+  </app-page-header>
+
+  <div class="stage">
+    <div class="frame" [style.aspect-ratio]="videoW() + ' / ' + videoH()" [style.width]="'min(100%, calc(66vh * ' + frameRatio().toFixed(4) + '))'">
+      <video #video playsinline muted autoplay></video>
+      @for (d of detections(); track d.key) {
+        <button class="box" [style]="boxStyle(d)" (click)="openRegion(d)" [attr.aria-label]="'Analyze ' + d.label">
+          <span class="tag">{{ d.label }} {{ (d.score * 100).toFixed(0) }}%</span>
+        </button>
+      }
+      @if (!running()) {
+        <div class="idle">
+          <mat-icon svgIcon="photo_camera" />
+          <button mat-flat-button (click)="start()" [disabled]="starting()">{{ starting() ? 'Opening camera…' : 'Start camera' }}</button>
+          <span class="small muted">Frames are processed in memory and never stored. They only go to your own paired devices, never to swarm members.</span>
+        </div>
+      }
+    </div>
+
+    @if (running()) {
+      <div class="controls">
+        <button mat-stroked-button (click)="stop()"><mat-icon svgIcon="stop" /> Stop</button>
+        <button mat-stroked-button (click)="flip()"><mat-icon svgIcon="flip_camera_android" /> Flip</button>
+        <mat-slide-toggle [checked]="live()" (change)="toggleLive()">Live detection</mat-slide-toggle>
+        <button mat-flat-button (click)="openRegion(null)"><mat-icon svgIcon="center_focus_strong" /> Analyze frame</button>
+        <div class="thr">
+          <span class="small muted">Min confidence</span>
+          <mat-slider min="0.1" max="0.95" step="0.05" discrete [displayWith]="pct"><input matSliderThumb [value]="threshold()" (valueChange)="setThreshold($event)" /></mat-slider>
+        </div>
+        @if (lastMs()) { <span class="small muted">{{ lastMs() }} ms · {{ fps().toFixed(1) }} fps{{ source() ? ' · ' + source() : '' }}</span> }
+      </div>
+    }
+    @if (error()) { <div class="err"><mat-icon svgIcon="error" /> {{ error() }}</div> }
+  </div>
+</div>
+
+@if (sheetOpen()) {
+  <div class="scrim" (click)="closeSheet()"></div>
+  <aside class="sheet" role="dialog" aria-label="Analyze">
+    <div class="row between">
+      <h3>{{ label() ? 'Analyze: ' + label() : 'Analyze frame' }}</h3>
+      <button mat-icon-button (click)="closeSheet()" aria-label="Close"><mat-icon svgIcon="close" /></button>
+    </div>
+    <img [src]="crop()" alt="Selected region" class="crop" />
+    <mat-button-toggle-group [value]="mode" (change)="setMode($event.value)" class="modes" hideSingleSelectionIndicator>
+      @for (m of modes; track m.id) {
+        <mat-button-toggle [value]="m.id" [matTooltip]="m.hint"><mat-icon [svgIcon]="m.icon" /> {{ m.label }}</mat-button-toggle>
+      }
+    </mat-button-toggle-group>
+    @if (needsLlm()) {
+      <mat-form-field class="full"><mat-label>Question (optional)</mat-label>
+        <input matInput [(ngModel)]="prompt" placeholder="e.g. What is the expiry date?" (keydown.enter)="analyze()" /></mat-form-field>
+      <mat-form-field class="full"><mat-label>Model</mat-label>
+        <mat-select [value]="model" (selectionChange)="setModel($event.value)">
+          <mat-option value="">Automatic</mat-option>
+          @for (m of visionModels(); track m.name) { <mat-option [value]="m.name">{{ modelLabel(m) }}</mat-option> }
+        </mat-select></mat-form-field>
+    }
+    <button mat-flat-button (click)="analyze()" [disabled]="busy()">{{ busy() ? 'Working…' : 'Run' }}</button>
+    @if (busy()) { <mat-progress-bar mode="indeterminate" /> }
+    @if (sheetError()) { <p class="error-text">{{ sheetError() }}</p> }
+    @if (result(); as r) {
+      <div class="result">
+        @if (r.answer) { <div class="label">AI{{ r.model ? ' · ' + r.model : '' }}</div><p class="ans">{{ r.answer }}</p> }
+        @if (r.ocr) { <div class="label">Text (OCR)</div><pre class="code">{{ r.ocr.text || 'No text found.' }}</pre> }
+        <div class="row wrap">
+          <button mat-button (click)="copyResult()"><mat-icon svgIcon="content_copy" /> Copy</button>
+          <button mat-button (click)="speak()"><mat-icon svgIcon="volume_up" /> Read aloud</button>
+          <span class="spacer"></span><span class="small subtle">{{ r.elapsed_ms }} ms · {{ r.source }}</span>
+        </div>
+      </div>
+    }
+  </aside>
+}

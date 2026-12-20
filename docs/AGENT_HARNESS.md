@@ -1,0 +1,190 @@
+# Agent harness (coding agents on your own peer)
+
+The peer ships a coding-agent harness: a chat loop with tools (read/write/edit files,
+bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **each session inside a
+dedicated container** (Docker, Podman or nerdctl) or, when you choose it, **directly on the
+computer** without a sandbox. It is a personal desktop/mobile integration and lives
+**outside clusters and swarms**: those stay inference-only. The agent's LLM calls go to the
+peer's own OpenAI-compatible proxy (`/v1/chat/completions`), so any model the peer can
+reach (local backend or mesh) can drive an agent.
+
+Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`).
+
+## Sessions and sandbox
+
+- One container per session: `docker run -d --init` with `--cap-drop ALL` (plus the few
+  caps needed by package managers), `no-new-privileges`, memory/CPU/pids limits, optional
+  `--runtime` (e.g. `runsc` for gVisor), network `bridge` or `none`.
+- Default image `node:22-bookworm` (`MTRXAI_AGENT_IMAGE`, or `default_image` in config).
+- `run_as_host_user`: run as the host uid:gid so files written to rw mounts keep your
+  ownership.
+- Tools run with `docker exec` (argv, never string-interpolated). Output is capped at 256 KB,
+  commands time out after `command_timeout_secs` (300).
+- Approval modes: `auto`, `ask_writes` (default: write_file/edit_file/bash/schedule_task need
+  approval) and `read_only` (only read tools are offered). "Always allow" switches the
+  session to `auto`.
+
+## Container engines
+
+`container_engine` picks the engine: `auto` (default: Docker, then Podman, then nerdctl, first
+one that answers), `docker`, `podman` or `nerdctl`. `docker_bin` (or `MTRXAI_AGENT_DOCKER_BIN`)
+can name a specific CLI or full path; the plain default `docker` means "detect".
+
+Detection searches `PATH` and the standard install folders (Docker Desktop, Podman Desktop,
+Rancher Desktop, Homebrew, `~/.docker/bin`, …), so a peer started before the engine was
+installed, or from a shortcut with a short `PATH`, still finds it. The CLI's folder and the
+engine's helper folders are prepended to the child `PATH`: Docker Desktop's `docker.exe` on
+Windows re-executes `com.docker.cli.exe` and otherwise fails with
+`exec: "com.docker.cli.exe": executable file not found in %PATH%`. As a last resort the
+Docker Desktop CLI `com.docker.cli.exe` itself is used. Podman is probed with `podman info`
+(so a stopped Podman machine is reported) and gets `--userns=keep-id` with `run_as_host_user`.
+The result is cached and probed again when settings change, when `/info` is called, or when a
+container fails to start.
+
+## Running directly on the computer (host mode)
+
+`execution: "host"` on a session (or `default_execution: "host"` in settings) skips the
+container: tools run with the host's POSIX `sh` as the peer's user, in the session folder
+(the first mount's host path, or `<data_dir>/agent_workspaces/<id>` without one). On Windows
+this needs Git for Windows (`usr\bin\sh.exe` is found automatically; `host_shell` overrides
+it). MCP stdio servers start on the host too.
+
+There is **no isolation**: commands can read and change anything the user can, the network is
+the computer's own and read-only mounts are not enforced (the model is told to respect them).
+Keep `ask_writes` approvals for untrusted tasks. Paired devices (phones) can only start host
+sessions when `allow_host_for_remote` is enabled on the desktop.
+
+## Mounts (Docker syntax)
+
+Mounts use the standard Docker `-v` form: `host:container[:ro|rw]` (`ro,z` options accepted,
+Windows drive letters supported), or an object `{host, container, mode}`. Mounted with
+`--mount type=bind,...[,readonly]`.
+
+Refused: the Docker socket, `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `~/.ssh`, `~/.gnupg`,
+`~/.aws`, `~/.docker`, `~/.kube` and similar credential folders, the peer's own config and
+session files, reserved container paths (`/`, `/etc`, `/usr`, `/tmp`, ...) and duplicate
+targets. `allowed_mount_roots` restricts host paths; **remote (mobile) callers can only mount
+under `allowed_mount_roots`** and get nothing if it is empty.
+
+## Skills, instructions, MCP, todos, scheduling
+
+- **Skills**: `SKILL.md` with `name`/`description` front matter, from `<data_dir>/skills`
+  (or `skills_dir`, mounted read-only at `/skills`) plus `.agents/skills` and
+  `.claude/skills` in each mount. The model sees the list and loads one with `load_skill`.
+- **Instructions**: `AGENTS.md` / `CLAUDE.md` at the root of each mount go into the system
+  prompt.
+- **MCP**: `mcp_servers` in config, per session overridable. `stdio` servers run *inside the
+  sandbox* (`docker exec -i`), `http` servers use Streamable HTTP (SSE, `Mcp-Session-Id`,
+  protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; they need approval unless
+  the server is marked `trusted`.
+- **todo_write**: visible task list in the UI. **web_fetch**: fetched from inside the sandbox
+  (follows the session's network policy), HTML converted to text.
+- **Scheduling**: `once`, `interval`, `daily`, `weekly` (local time). Each run starts a new
+  session or posts into an existing one. Managed in the UI or by the agent with
+  `schedule_task`. Stored in `agent_schedules.json`.
+
+## Multi-model mode
+
+A session can run with a **multi-model profile** instead of a single model (Agents → New
+session → Mode). Each user request then goes through:
+
+1. **Plan**: the profile's planner model (default: the session model) splits the request into
+   ordered subtasks and gives each a task type and an estimated effort (`low`, `medium`, `high`).
+   A simple request becomes one subtask.
+2. **Route**: each subtask runs on the model of the route that matches its type and effort: exact
+   effort first, then a route with "any effort", then the closest effort (the stronger tier on
+   ties). Types without a route use the session model, and the subtask shows why.
+3. **Re-split**: a subtask estimated `high` is sent back to the planner, which can split it into
+   smaller subtasks (or keep it whole), up to `max_depth` levels.
+4. **Execute**: leaves run one after another with the normal tool loop, in the same sandbox, each
+   with its own transcript plus the overall request, the plan and the results of finished
+   subtasks. Approvals, MCP, skills and todos work as usual.
+5. **Reply**: the planner summarizes the results into the final answer (single-subtask plans reply
+   directly).
+
+The plan is a tree (`TaskNode`) published as `plan` events (full snapshot on every change) and kept
+in the session file (`plans`, last 20 requests). Tool and message events of a subtask carry its
+`task_id`. The UI draws the tree as a chart above the conversation: colour = status, dot = effort,
+each box shows task type and model; tap a box for details, its result and "Only this task" to
+filter the activity. If a subtask fails, the remaining ones are skipped and the session shows the
+error; cancelling marks open nodes as cancelled.
+
+Profiles live in `agent_harness.json` → `multi_model_profiles` and are edited in Agents →
+Settings → Multi-model profiles (a template with planning / coding low / coding high / review /
+research is provided):
+
+```json
+{"multi_model_profiles": [{
+  "name": "Plan · code · review",
+  "planner_model": "qwen3:32b",
+  "max_depth": 2,
+  "max_subtasks": 6,
+  "routes": [
+    {"task": "planning", "model": "qwen3:32b", "description": "Break down the work, design the approach"},
+    {"task": "coding", "effort": "low", "model": "qwen2.5-coder:7b", "description": "Small, local code changes"},
+    {"task": "coding", "effort": "high", "model": "qwen2.5-coder:32b", "description": "Large features and refactors"},
+    {"task": "review", "model": "deepseek-r1:14b", "description": "Review the changes, run the tests"}
+  ]
+}]}
+```
+
+The `id` is derived from the name when empty. Sessions keep a snapshot of their profile but use
+the current version from the config when it still exists. `POST /api/client/agent/sessions` and
+schedules take `multi_model: "<profile id>"`; `/api/client/agent/info` lists the profiles, so a
+paired phone can start multi-model sessions on the desktop. Every model must be reachable through
+this peer's proxy (local backends or the mesh).
+
+## Mobile to desktop (device link)
+
+The phone drives the desktop over a **dedicated libp2p node** (own key `agent_link.key`,
+protocol `/mtrxai/agent-link/1.0.0`, TCP `4021` or `MTRXAI_AGENT_LINK_PORT`), separate from
+the swarm. It uses identify, ping, the relay client and DCUtR hole punching.
+
+1. Desktop: Agents → Pair → shows a QR / `mtrxai-pair:` code (expires after 30 min if
+   unused) with link peer id, addresses and a per-device secret.
+2. Phone: Agents → Pair → scan or paste. The first call binds the device to the phone's
+   link peer id.
+3. Every request is an HMAC-SHA256 signed envelope (timestamp ±300 s, nonce replay cache)
+   and only an allowlist of `/api/client/agent/*` and speech routes can be called. Config,
+   pairing and device management stay local-only.
+
+Reachability: direct addresses, `MTRXAI_AGENT_LINK_ANNOUNCE` (public address to advertise),
+and relays from `relay_addrs` or `MTRXAI_AGENT_LINK_RELAYS` (comma separated multiaddrs incl.
+`/p2p/<id>`). The server bootnode now runs a libp2p circuit relay
+(`MTRXAI_BOOTNODE_RELAY=0` disables it).
+
+## Voice (speech-to-text / text-to-speech)
+
+OpenAI-compatible endpoints: `POST /v1/audio/transcriptions` and `POST /v1/audio/speech`
+(speaches, LocalAI, whisper.cpp server, Kokoro-FastAPI, ...). Resolution order, like LLMs:
+
+1. Local backend (`speech.stt` / `speech.tts`).
+2. Paired remotes over the device link (`use_paired_remotes`, default on): the phone uses
+   the desktop's Whisper/TTS.
+3. Swarm peers listed in `speech.remote_peers` that set `share_with_swarm`. Over the swarm
+   only speech is reachable, anonymously, never the harness.
+
+Mobile records with MediaRecorder, transcribes and sends the text as a message. Replies can
+be read aloud (server TTS, falling back to the browser's `speechSynthesis`). Limits: 8 MB
+audio, 4000 TTS characters.
+
+## Camera vision
+
+The mobile app's **Camera** tab sends frames over the same device link to the paired desktop
+for object detection, OCR and image questions (paired devices only, never swarms). See
+[CAMERA_VISION.md](CAMERA_VISION.md).
+
+## Files
+
+`<data_dir>` = `MTRXAI_AGENT_DATA_DIR` or the folder of the client config.
+`agent_harness.json` (0600: config, paired devices, remotes), `agent_sessions/`,
+`agent_schedules.json`, `agent_link.key`, `skills/`.
+
+## Tests
+
+- Unit: `cargo test -p peer --lib agent_harness`
+- Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
+- End to end with real Docker (skipped when Docker is unavailable):
+  `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
+  skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, speech-only swarm access, and
+  the device link between two processes, direct and through a relay.

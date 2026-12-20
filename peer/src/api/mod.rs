@@ -1,10 +1,11 @@
 mod alias;
+mod web_ui;
 
 use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     middleware,
-    response::{Html, IntoResponse},
+    response::IntoResponse,
     routing::{delete, get, patch, post, put},
     Json, Router,
 };
@@ -32,8 +33,6 @@ use crate::llm_registry::{LlmServerView, ModelCollision};
 use crate::ollama_client::{fetch_show_info, is_embed_only, supports_embed, supports_generate};
 use crate::shared::{ConnectionAction, ModelStartAction, RuntimeEvent};
 use crate::swarm_manager::sync_swarm_status_for_proxy;
-
-const INDEX_HTML: &str = include_str!("../../ui/v2/index.html");
 
 fn lobby_gateway_err(context: &str, err: impl std::fmt::Display) -> (StatusCode, String) {
     let mut msg = format!("{context}: {err}");
@@ -188,7 +187,9 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/transactions", get(get_transactions))
         .route("/api/client/transactions/stats", get(get_transaction_stats))
         .route("/assets/logo.svg", get(logo_asset))
-        .route("/", get(index_page))
+        .route("/", get(web_ui::index_page))
+        .route("/classic", get(web_ui::classic_page))
+        .route("/ui/*path", get(web_ui::asset))
         // Prefer `/api/peer/*` going forward; `/api/client/*` remains for the embedded UI.
         .layer(middleware::from_fn(alias::alias_api_peer_to_client))
         .with_state(state)
@@ -199,10 +200,6 @@ async fn logo_asset() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "image/svg+xml")],
         include_bytes!("../../ui/assets/logo.svg").as_slice(),
     )
-}
-
-async fn index_page() -> Html<&'static str> {
-    Html(INDEX_HTML)
 }
 
 #[derive(Serialize)]
@@ -563,25 +560,9 @@ async fn finish_register(
         app.credit_balance = reg.credit_balance;
     }
 
-    let setup_complete = {
-        let mut cfg = state.client_config.write().await;
-        cfg.setup_complete = cfg.peer_id.is_some()
-            && cfg.service_id.is_some()
-            && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        cfg.setup_complete
-    };
-
-    if setup_complete {
-        state
-            .setup_complete
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = state
-            .runtime_event_tx
-            .send(RuntimeEvent::SetupComplete)
-            .await;
-    }
+    // Keep setup_complete as-is after register. First-time peers stay in the
+    // wizard (cluster step). Peers that already finished without a local LLM
+    // must not have setup revoked just because none is attached.
 
     Ok(Json(RegisterResponse {
         peer_id: reg.peer_id.to_string(),
@@ -862,7 +843,7 @@ struct SwarmActionResponse {
     p2p_token: String,
 }
 
-async fn notify_swarms_changed(state: &ProxyState) {
+pub(crate) async fn notify_swarms_changed(state: &ProxyState) {
     sync_swarm_status_for_proxy(state).await;
     state.bump_cluster_state();
     let _ = state.swarm_notify_tx.send(()).await;
@@ -1170,15 +1151,23 @@ async fn post_llm_select(
             .attach(&mut cfg, &server_id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-        cfg.setup_complete = cfg.peer_id.is_some()
+        // Only promote setup_complete when attaching during the wizard; never revoke it.
+        if !cfg.setup_complete
+            && cfg.peer_id.is_some()
             && cfg.service_id.is_some()
             && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
+            && has_attached_llm_servers(&cfg)
+        {
+            cfg.setup_complete = true;
+        }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         sync_registry_after_config_change(&state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
+        state
+            .setup_complete
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = state
             .runtime_event_tx
             .send(RuntimeEvent::SetupComplete)
@@ -1398,15 +1387,23 @@ async fn post_llm_server_attach(
             .attach(&mut cfg, &id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
-        cfg.setup_complete = cfg.peer_id.is_some()
+        // Only promote setup_complete when attaching during the wizard; never revoke it.
+        if !cfg.setup_complete
+            && cfg.peer_id.is_some()
             && cfg.service_id.is_some()
             && !cfg.clusters.is_empty()
-            && has_attached_llm_servers(&cfg);
+            && has_attached_llm_servers(&cfg)
+        {
+            cfg.setup_complete = true;
+        }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         sync_registry_after_config_change(&state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
+        state
+            .setup_complete
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = state
             .runtime_event_tx
             .send(RuntimeEvent::SetupComplete)
@@ -2681,11 +2678,25 @@ async fn inference_cell_model_action(
         .to_string();
 
     let cfg = state.client_config.read().await;
-    let admin_token = state
-        .tx_store
-        .get_server_admin_token(server_id, cfg.peer_id.as_deref(), cfg.service_id.as_deref())
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let env_admin = cfg
+        .llm_servers
+        .iter()
+        .find(|s| s.id == server_id)
+        .and_then(|s| {
+            crate::client_config::env_inference_cell_secret(
+                &s.kind,
+                &s.url,
+                crate::client_config::INFERENCE_CELL_ADMIN_TOKEN_ENV,
+            )
+        });
+    let admin_token = match env_admin {
+        Some(token) => Some(token),
+        None => state
+            .tx_store
+            .get_server_admin_token(server_id, cfg.peer_id.as_deref(), cfg.service_id.as_deref())
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?,
+    };
     drop(cfg);
 
     let client = state.ollama_http_client.read().await.clone();

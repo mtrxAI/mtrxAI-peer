@@ -41,6 +41,11 @@ const PORT_PROBES: &[PortProbe] = &[
         candidate_kinds: &["tgi"],
     },
     PortProbe {
+        url: "http://127.0.0.1:30000",
+        paths: &["/v1/models"],
+        candidate_kinds: &["sglang"],
+    },
+    PortProbe {
         url: "http://127.0.0.1:1234",
         paths: &["/v1/models"],
         candidate_kinds: &["lmstudio"],
@@ -114,29 +119,8 @@ async fn probe_endpoint(
         .and_then(|v| v.to_str().ok())
         .map(str::to_lowercase);
     let json: serde_json::Value = resp.json().await.ok()?;
-
-    if json.get("models").and_then(|m| m.as_array()).is_some() {
-        let model_count = json
-            .get("models")
-            .and_then(|m| m.as_array())
-            .map(|a| a.len())
-            .unwrap_or(0);
-        return Some(DiscoveredServer {
-            kind: "ollama".to_string(),
-            url: base_url.to_string(),
-            model_count,
-            latency_ms: started.elapsed().as_millis() as u64,
-            healthy: true,
-        });
-    }
-
-    let model_count = json
-        .get("data")
-        .and_then(|d| d.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-
-    let kind = classify_openai_compat(&json, candidate_kinds, server_header.as_deref());
+    let (kind, model_count) =
+        classify_probe_response(&json, candidate_kinds, server_header.as_deref());
 
     Some(DiscoveredServer {
         kind,
@@ -145,6 +129,27 @@ async fn probe_endpoint(
         latency_ms: started.elapsed().as_millis() as u64,
         healthy: true,
     })
+}
+
+/// Returns `(kind, model_count)` for a successful probe response.
+///
+/// Ollama's `/api/tags` returns only `{"models": [...]}`. llama.cpp's `/v1/models` returns
+/// *both* an Ollama-style `models` array and the OpenAI `data` array, so the presence of
+/// `data` must win, otherwise llama.cpp gets attached as Ollama and `/api/chat` 404s.
+fn classify_probe_response(
+    json: &serde_json::Value,
+    candidate_kinds: &[String],
+    server_header: Option<&str>,
+) -> (String, usize) {
+    if let Some(data) = json.get("data").and_then(|d| d.as_array()) {
+        let kind = classify_openai_compat(json, candidate_kinds, server_header);
+        return (kind, data.len());
+    }
+    if let Some(models) = json.get("models").and_then(|m| m.as_array()) {
+        return ("ollama".to_string(), models.len());
+    }
+    let kind = classify_openai_compat(json, candidate_kinds, server_header);
+    (kind, 0)
 }
 
 fn classify_openai_compat(
@@ -180,6 +185,12 @@ fn classify_openai_compat(
                 if owned_lower.contains("localai") {
                     return "localai".to_string();
                 }
+                if owned_lower.contains("sglang") {
+                    return "sglang".to_string();
+                }
+                if owned_lower.contains("llamacpp") || owned_lower.contains("llama.cpp") {
+                    return "llamacpp".to_string();
+                }
             }
         }
     }
@@ -206,5 +217,43 @@ mod tests {
         let json = serde_json::json!({ "data": [] });
         let kind = classify_openai_compat(&json, &["llamacpp".to_string()], Some("tgi"));
         assert_eq!(kind, "tgi");
+    }
+
+    #[test]
+    fn classify_sglang_and_llamacpp_from_owned_by() {
+        let json = serde_json::json!({ "data": [{ "id": "qwen", "owned_by": "sglang" }] });
+        assert_eq!(classify_openai_compat(&json, &["sglang".to_string()], None), "sglang");
+
+        // llama.cpp server reports `owned_by: llamacpp`; on :8080 it must win over LocalAI/TGI.
+        let json = serde_json::json!({ "data": [{ "id": "model.gguf", "owned_by": "llamacpp" }] });
+        assert_eq!(
+            classify_openai_compat(&json, &["localai".to_string(), "tgi".to_string()], None),
+            "llamacpp"
+        );
+    }
+
+    #[test]
+    fn llamacpp_models_payload_is_not_mistaken_for_ollama() {
+        // Shape returned by llama.cpp server `/v1/models` (both `models` and `data`).
+        let json = serde_json::json!({
+            "models": [{ "name": "qwen.gguf", "model": "qwen.gguf" }],
+            "object": "list",
+            "data": [{ "id": "qwen.gguf", "object": "model", "owned_by": "llamacpp" }]
+        });
+        let (kind, count) = classify_probe_response(
+            &json,
+            &["llamacpp".to_string(), "localai".to_string(), "tgi".to_string()],
+            None,
+        );
+        assert_eq!(kind, "llamacpp");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn ollama_tags_payload_is_ollama() {
+        let json = serde_json::json!({ "models": [{ "name": "llama3:8b" }, { "name": "qwen3" }] });
+        let (kind, count) = classify_probe_response(&json, &["ollama".to_string()], None);
+        assert_eq!(kind, "ollama");
+        assert_eq!(count, 2);
     }
 }
