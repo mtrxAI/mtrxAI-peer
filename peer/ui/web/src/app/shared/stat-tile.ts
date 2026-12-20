@@ -24,7 +24,7 @@ import { RouterLink } from '@angular/router';
   styles: `
     .tile { display: block; text-decoration: none; color: inherit; background: var(--app-card); border: 1px solid var(--app-border);
       border-radius: 12px; padding: 14px 16px; height: 100%; box-sizing: border-box; transition: border-color .15s, background .15s; }
-    .tile.link:hover { border-color: color-mix(in srgb, var(--mat-sys-primary) 60%, var(--app-border)); background: #1e2230; }
+    .tile.link:hover { border-color: color-mix(in srgb, var(--mat-sys-primary) 60%, var(--app-border)); background: #1c1c1c; }
     .top { display: flex; align-items: center; gap: 6px; color: var(--app-muted); }
     .top mat-icon { width: 18px; height: 18px; }
     .lbl { font: var(--mat-sys-label-medium); text-transform: uppercase; letter-spacing: .06em; }

@@ -17,7 +17,7 @@ import { Tone } from '../core/format';
     :host(.tone-bad) { color: var(--app-bad); background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.25); }
     :host(.tone-info) { color: var(--app-info); background: rgba(96, 165, 250, 0.12); border-color: rgba(96, 165, 250, 0.25); }
     :host(.tone-accent) { color: #c4b5fd; background: rgba(167, 139, 250, 0.12); border-color: rgba(167, 139, 250, 0.25); }
-    :host(.tone-neutral) { color: var(--app-muted); background: rgba(154, 163, 178, 0.1); border-color: rgba(154, 163, 178, 0.2); }
+    :host(.tone-neutral) { color: var(--app-muted); background: rgba(163, 163, 163, 0.1); border-color: rgba(163, 163, 163, 0.2); }
   `,
 })
 export class Pill {

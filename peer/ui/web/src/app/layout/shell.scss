@@ -45,7 +45,7 @@
 .main { flex: 1 1 auto; overflow: auto; min-height: 0; }
 .main.full-bleed { overflow: hidden; display: flex; flex-direction: column; }
 .main.with-bottom { padding-bottom: 0; }
-.bottom-nav { display: flex; border-top: 1px solid var(--app-border); background: #13161e; flex-shrink: 0;
+.bottom-nav { display: flex; border-top: 1px solid var(--app-border); background: #0f0f0f; flex-shrink: 0;
   padding-bottom: env(safe-area-inset-bottom, 0); }
 .bottom-nav a, .bottom-nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 6px;
   color: var(--app-muted); text-decoration: none; font: var(--mat-sys-label-small); background: none; border: 0; cursor: pointer; }

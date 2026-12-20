@@ -4,8 +4,8 @@
 @use '@fontsource/roboto/latin-700.css' as r700;
 @use '@fontsource/roboto-mono/latin-400.css' as m400;
 
-// mtrxAI dark theme: Material 3 with the brand blue, on the same deep slate surfaces
-// the previous dashboard used (#0f1117 background, #1a1d27 cards).
+// mtrxAI dark theme: Material 3 on neutral black and dark-gray surfaces (no blue tint);
+// blue stays only as the accent for primary actions, links and focus.
 html {
   color-scheme: dark;
   @include mat.theme((
@@ -14,31 +14,36 @@ html {
     density: 0,
   ));
   @include mat.theme-overrides((
-    background: #0f1117,
-    surface: #0f1117,
-    surface-dim: #0b0d12,
-    surface-bright: #2a2f3d,
-    surface-container-lowest: #0b0d12,
-    surface-container-low: #151821,
-    surface-container: #1a1d27,
-    surface-container-high: #222633,
-    surface-container-highest: #2a2f3d,
-    outline-variant: #2a3142,
-    on-surface-variant: #9aa3b2,
+    background: #0a0a0a,
+    surface: #0a0a0a,
+    surface-dim: #050505,
+    surface-bright: #2a2a2a,
+    surface-container-lowest: #050505,
+    surface-container-low: #121212,
+    surface-container: #161616,
+    surface-container-high: #1f1f1f,
+    surface-container-highest: #2a2a2a,
+    outline-variant: #2a2a2a,
+    on-surface-variant: #a3a3a3,
+    surface-variant: #2a2a2a,
+    outline: #737373,
+    secondary-container: #262626,
+    on-secondary-container: #ededed,
+    surface-tint: #0a0a0a,
   ));
-  @include mat.sidenav-overrides((container-shape: 0, container-background-color: #13161e));
-  @include mat.card-overrides((outlined-container-color: #1a1d27, outlined-outline-color: #2a3142));
-  @include mat.dialog-overrides((container-color: #1a1d27));
+  @include mat.sidenav-overrides((container-shape: 0, container-background-color: #0f0f0f));
+  @include mat.card-overrides((outlined-container-color: #161616, outlined-outline-color: #2a2a2a));
+  @include mat.dialog-overrides((container-color: #161616));
 
   // App tokens (data-viz palette validated for this dark surface: dataviz validator, all checks pass).
   --app-good: #34d399;
   --app-warn: #fbbf24;
   --app-bad: #f87171;
   --app-info: #60a5fa;
-  --app-muted: #9aa3b2;
-  --app-subtle: #6b7280;
-  --app-border: #2a3142;
-  --app-card: #1a1d27;
+  --app-muted: #a3a3a3;
+  --app-subtle: #737373;
+  --app-border: #2a2a2a;
+  --app-card: #161616;
   --series-1: #338ced;
   --series-2: #e76624;
   --series-3: #00a888;
@@ -117,14 +122,14 @@ form .mat-mdc-form-field, .stack > .mat-mdc-form-field { width: 100%; }
 .md { line-height: 1.55; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md pre { background: #0b0d12; border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
+.md pre { background: #050505; border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
 .md code { background: rgba(255,255,255,0.06); border-radius: 4px; padding: 1px 4px; }
 .md pre code { background: none; padding: 0; }
 .md table { border-collapse: collapse; }
 .md th, .md td { border: 1px solid var(--app-border); padding: 4px 8px; }
 .md a { color: var(--mat-sys-primary); }
 
-pre.code { font-family: var(--mono); font-size: 12px; background: #0b0d12; border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word; margin: 0; }
+pre.code { font-family: var(--mono); font-size: 12px; background: #050505; border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; overflow: auto; max-height: 320px; white-space: pre-wrap; word-break: break-word; margin: 0; }
 
 @media (max-width: 720px) {
   .page { padding: 12px; gap: 12px; }

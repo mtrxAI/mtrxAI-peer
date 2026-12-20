@@ -15,7 +15,7 @@
 .filter mat-icon { width: 18px; height: 18px; color: var(--app-muted); }
 .filter input { flex: 1; background: none; border: 0; outline: none; color: inherit; padding: 8px 0; font: var(--mat-sys-body-medium); }
 .models { max-height: 360px; overflow-y: auto; }
-.model { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 4px; border-bottom: 1px solid rgba(42,49,66,.5); min-height: 44px; }
+.model { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 4px; border-bottom: 1px solid rgba(64, 64, 64,.5); min-height: 44px; }
 .model:last-child { border-bottom: 0; }
 .model .mono { font-size: 13px; }
 .pad { padding: 12px 4px; }

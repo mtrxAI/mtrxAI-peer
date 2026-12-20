@@ -518,8 +518,8 @@ export function planSvg(root: PlanNode | null, selected: string | null): string 
   place(root, 0);
   const width = P * 2 + col * (W + GX) - GX, height = P * 2 + (maxD + 1) * (H + GY) - GY;
   const colors: Record<string, [string, string]> = {
-    pending: ['#1e293b', '#475569'], planning: ['#2e1065', '#a78bfa'], running: ['#172554', '#60a5fa'],
-    done: ['#052e16', '#4ade80'], failed: ['#450a0a', '#f87171'], skipped: ['#1e293b', '#64748b'], cancelled: ['#1e293b', '#64748b'],
+    pending: ['#262626', '#525252'], planning: ['#2e1065', '#a78bfa'], running: ['#172554', '#60a5fa'],
+    done: ['#052e16', '#4ade80'], failed: ['#450a0a', '#f87171'], skipped: ['#262626', '#737373'], cancelled: ['#262626', '#737373'],
   };
   const effortColor: Record<string, string> = { low: '#4ade80', medium: '#fbbf24', high: '#f87171' };
   const icon: Record<string, string> = { pending: '○', planning: '✎', running: '▸', done: '✓', failed: '✗', skipped: '–', cancelled: '–' };
@@ -528,20 +528,20 @@ export function planSvg(root: PlanNode | null, selected: string | null): string 
     for (const c of n.children ?? []) {
       const q = pos.get(c.id)!;
       const x1 = x + W / 2, y1 = y + H, x2 = q.x + W / 2, y2 = q.y, my = (y1 + y2) / 2;
-      edges += `<path d="M${x1} ${y1} C${x1} ${my} ${x2} ${my} ${x2} ${y2}" fill="none" stroke="#475569" stroke-width="1.5"/>`;
+      edges += `<path d="M${x1} ${y1} C${x1} ${my} ${x2} ${my} ${x2} ${y2}" fill="none" stroke="#525252" stroke-width="1.5"/>`;
     }
     const [fill, stroke] = colors[n.status] || colors['pending'];
     const sel = selected === n.id;
     const active = n.status === 'running' || n.status === 'planning';
     const sub = n.depth === 0 ? 'request · planner' : (n.task + ' · ' + n.effort + ' effort');
     nodes += `<g data-task="${esc(n.id)}" style="cursor:pointer"><title>${esc(n.title + '\n' + (TASK_STATUS[n.status] || n.status) + ' · ' + n.model + (n.route_note ? ' (' + n.route_note + ')' : ''))}</title>`
-      + `<rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" fill="${fill}" stroke="${sel ? '#f8fafc' : stroke}" stroke-width="${sel ? 2.5 : 1.5}">`
+      + `<rect x="${x}" y="${y}" width="${W}" height="${H}" rx="8" fill="${fill}" stroke="${sel ? '#fafafa' : stroke}" stroke-width="${sel ? 2.5 : 1.5}">`
       + (active ? '<animate attributeName="stroke-opacity" values="1;0.35;1" dur="1.6s" repeatCount="indefinite"/>' : '') + '</rect>'
       + `<text x="${x + 10}" y="${y + 18}" fill="${stroke}" font-size="12" font-weight="600">${esc(icon[n.status] || '')}</text>`
-      + `<text x="${x + 24}" y="${y + 18}" fill="#e2e8f0" font-size="12" font-weight="600">${esc(cut(n.title, 20))}</text>`
-      + (n.depth > 0 ? `<circle cx="${x + W - 12}" cy="${y + 14}" r="4" fill="${effortColor[n.effort || ''] || '#94a3b8'}"/>` : '')
-      + `<text x="${x + 10}" y="${y + 36}" fill="#94a3b8" font-size="10.5">${esc(cut(sub, 30))}</text>`
-      + `<text x="${x + 10}" y="${y + 52}" fill="#cbd5e1" font-size="10.5" font-family="ui-monospace,monospace">${esc(cut(n.model, 26))}</text></g>`;
+      + `<text x="${x + 24}" y="${y + 18}" fill="#e5e5e5" font-size="12" font-weight="600">${esc(cut(n.title, 20))}</text>`
+      + (n.depth > 0 ? `<circle cx="${x + W - 12}" cy="${y + 14}" r="4" fill="${effortColor[n.effort || ''] || '#a3a3a3'}"/>` : '')
+      + `<text x="${x + 10}" y="${y + 36}" fill="#a3a3a3" font-size="10.5">${esc(cut(sub, 30))}</text>`
+      + `<text x="${x + 10}" y="${y + 52}" fill="#d4d4d4" font-size="10.5" font-family="ui-monospace,monospace">${esc(cut(n.model, 26))}</text></g>`;
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Roboto,system-ui,sans-serif">${edges}${nodes}</svg>`;
 }

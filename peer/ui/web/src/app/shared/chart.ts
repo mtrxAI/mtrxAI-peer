@@ -8,8 +8,8 @@ Chart.register(BarController, BarElement, LineController, LineElement, PointElem
   DoughnutController, ArcElement, Filler, Legend, Tooltip);
 
 // Recessive chart chrome for the dark surface; series colors come from the validated --series-* tokens.
-Chart.defaults.color = '#9aa3b2';
-Chart.defaults.borderColor = 'rgba(42, 49, 66, 0.6)';
+Chart.defaults.color = '#a3a3a3';
+Chart.defaults.borderColor = 'rgba(64, 64, 64, 0.6)';
 Chart.defaults.font.family = 'Roboto, system-ui, sans-serif';
 Chart.defaults.font.size = 11;
 Chart.defaults.animation = false;
@@ -76,7 +76,7 @@ export class ChartView implements AfterViewInit, OnDestroy {
       const s = series[0];
       return {
         type: 'doughnut',
-        data: { labels: this.labels(), datasets: [{ label: s?.label ?? '', data: s?.data ?? [], backgroundColor: SERIES, borderColor: '#1a1d27', borderWidth: 2 }] },
+        data: { labels: this.labels(), datasets: [{ label: s?.label ?? '', data: s?.data ?? [], backgroundColor: SERIES, borderColor: '#161616', borderWidth: 2 }] },
         options: {
           responsive: true, maintainAspectRatio: false, cutout: '68%',
           plugins: { legend: { position: 'right', labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true, pointStyle: 'rectRounded' } },
@@ -88,11 +88,11 @@ export class ChartView implements AfterViewInit, OnDestroy {
       ? { type: 'bar' as const, label: s.label, data: s.data, backgroundColor: s.color, borderColor: 'transparent',
           borderRadius: 4, borderSkipped: 'start' as const, stack: s.stack, maxBarThickness: 28, categoryPercentage: 0.8, barPercentage: 0.9 }
       : { type: 'line' as const, label: s.label, data: s.data, borderColor: s.color, borderWidth: 2, pointRadius: 0,
-          pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBorderColor: '#1a1d27', pointBackgroundColor: s.color,
+          pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBorderColor: '#161616', pointBackgroundColor: s.color,
           tension: 0.25, fill: s.fill ? 'origin' : false, backgroundColor: s.color + '22', spanGaps: true });
     const valueAxis = {
       beginAtZero: true, max: this.yMax(), stacked: this.stacked(),
-      grid: { color: 'rgba(42, 49, 66, 0.55)' }, border: { display: false },
+      grid: { color: 'rgba(64, 64, 64, 0.55)' }, border: { display: false },
       title: { display: !!this.yLabel(), text: this.yLabel() },
       ticks: { maxTicksLimit: 6 },
     };
@@ -108,8 +108,8 @@ export class ChartView implements AfterViewInit, OnDestroy {
         plugins: {
           legend: { display: multi, align: 'start', labels: { boxWidth: 14, boxHeight: type === 'line' ? 2 : 10, usePointStyle: false } },
           tooltip: {
-            backgroundColor: '#0b0d12', borderColor: '#2a3142', borderWidth: 1, padding: 10, titleColor: '#e8eaef',
-            bodyColor: '#e8eaef', boxWidth: 10, boxHeight: 2,
+            backgroundColor: '#050505', borderColor: '#2a2a2a', borderWidth: 1, padding: 10, titleColor: '#ededed',
+            bodyColor: '#ededed', boxWidth: 10, boxHeight: 2,
             callbacks: { label: (c: any) => ` ${c.formattedValue}${unit}  ${c.dataset.label ?? ''}` },
           },
         },

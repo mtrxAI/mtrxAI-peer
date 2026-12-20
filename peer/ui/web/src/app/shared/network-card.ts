@@ -94,7 +94,7 @@ import { CatalogDialog } from '../dialogs/catalog-dialog';
     .filter mat-icon { width: 18px; height: 18px; color: var(--app-muted); }
     .filter input { flex: 1; background: none; border: 0; outline: none; color: inherit; padding: 8px 0; }
     .models { max-height: 300px; overflow-y: auto; }
-    .model { display: flex; gap: 8px; align-items: center; padding: 6px 2px; border-bottom: 1px solid rgba(42,49,66,.5); }
+    .model { display: flex; gap: 8px; align-items: center; padding: 6px 2px; border-bottom: 1px solid rgba(64, 64, 64,.5); }
     .model .mono { font-size: 13px; }
   `,
 })
