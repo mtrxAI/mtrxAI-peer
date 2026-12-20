@@ -177,6 +177,8 @@ jobs:
         with:
           name: attestation-docker-linux-${{ matrix.arch }}
           if-no-files-found: error
+          # Only passed between jobs of this run; the release job publishes them.
+          retention-days: 1
           path: |
             mtrxAI-peer/release/docker/client
             mtrxAI-peer/release/docker/allowed_build.json
@@ -386,6 +388,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error
+          # Only passed between jobs of this run; the release job publishes them.
+          retention-days: 1
           path: |
             mtrxAI-peer/${{ matrix.binary }}
             mtrxAI-peer/${{ matrix.manifest }}
@@ -509,6 +513,8 @@ jobs:
         with:
           name: attestation-android-aarch64
           if-no-files-found: error
+          # Only passed between jobs of this run; the release job publishes them.
+          retention-days: 1
           path: |
             mtrxAI-peer/release/android/release/mtrxai-android-aarch64.apk
             mtrxAI-peer/release/android/release/libmtrxai_tauri.so
