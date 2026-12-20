@@ -54,7 +54,9 @@ hmac = "0.12"
 rand = "0.8"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 # Camera vision (object detection + OCR): ONNX Runtime loaded at run time (no native build step).
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22"], optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22", "cuda", "directml", "coreml", "rocm", "migraphx", "openvino"], optional = true }
+# Unpacks ONNX Runtime / DirectML NuGet packages and NVIDIA's CUDA wheels (all zip files).
+zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde_yaml = "0.9"
 

@@ -12,8 +12,11 @@
 //! sent to a text LLM. LLM calls go to this peer's own OpenAI-compatible proxy, so local backends,
 //! icell and mesh models all work.
 
+pub mod accel;
 pub mod catalog;
+pub mod custom;
 pub mod detect;
+pub mod fetch;
 pub mod img;
 pub mod ocr;
 
@@ -497,6 +500,59 @@ pub async fn status(state: &ProxyState) -> Value {
         "score_threshold": cfg.score_threshold,
         "limits": {"max_image_b64": MAX_IMAGE_B64, "max_remote_image_b64": MAX_REMOTE_IMAGE_B64},
     })
+}
+
+/// Import a custom model (see [`custom`]); returns the refreshed status.
+pub async fn import(state: &ProxyState, req: custom::ImportRequest) -> Result<Value, String> {
+    let h = harness(state);
+    let cfg = h.config.read().await.vision.clone();
+    let m = custom::import(&cfg, req).await?;
+    Ok(json!({"model": m, "status": status(state).await}))
+}
+
+/// Delete an imported model, or free the disk space of a downloaded built-in one.
+pub async fn delete_model(state: &ProxyState, id: &str) -> Result<Value, String> {
+    let h = harness(state);
+    let cfg = h.config.read().await.vision.clone();
+    let dir = catalog::vision_dir(&cfg);
+    let in_use = id == cfg.detect_model || id == cfg.ocr_model;
+    if id.starts_with("custom-") {
+        if in_use {
+            return Err("this model is in use: choose another one and save first".into());
+        }
+        if !custom::delete(&dir, id)? {
+            return Err(format!("unknown model {id}"));
+        }
+        engine::forget(id).await;
+        return Ok(json!({"deleted": id, "status": status(state).await}));
+    }
+    let files: Vec<catalog::ModelFile> = if let Some(m) = catalog::builtin_detect_models().into_iter().find(|m| m.id == id) {
+        vec![m.onnx]
+    } else if let Some(m) = catalog::builtin_ocr_models().into_iter().find(|m| m.id == id) {
+        vec![m.det, m.rec, m.dict]
+    } else {
+        return Err(format!("unknown model {id}"));
+    };
+    // Keep files that the selected models (other than this one) still use.
+    let mut keep: Vec<String> = Vec::new();
+    if let Some(m) = catalog::detect_model(&dir, &cfg.detect_model).filter(|m| m.id != id) {
+        keep.push(m.onnx.file);
+    }
+    if let Some(m) = catalog::ocr_model(&dir, &cfg.ocr_model).filter(|m| m.id != id) {
+        keep.extend([m.det.file, m.rec.file, m.dict.file]);
+    }
+    engine::forget(id).await;
+    let mut freed = 0u64;
+    for f in files.iter().filter(|f| !keep.contains(&f.file)) {
+        let p = f.path(&dir);
+        if let Ok(md) = tokio::fs::metadata(&p).await {
+            tokio::fs::remove_file(&p)
+                .await
+                .map_err(|e| format!("cannot delete {}: {e}", p.display()))?;
+            freed += md.len();
+        }
+    }
+    Ok(json!({"deleted": id, "freed_bytes": freed, "status": status(state).await}))
 }
 
 /// Download and load the engines (the UI's "Prepare" button).
