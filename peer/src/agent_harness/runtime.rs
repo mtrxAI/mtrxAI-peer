@@ -80,12 +80,22 @@ pub struct ContainerCli {
 
 impl ContainerCli {
     pub fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = no_window(Command::new(&self.program));
         if let Some(p) = joined_path(&self.extra_path) {
             cmd.env("PATH", p);
         }
         cmd
     }
+}
+
+/// Keep console windows from flashing up when a GUI peer spawns console programs on Windows.
+fn no_window(mut cmd: Command) -> Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 /// POSIX shell on the host (`/bin/sh`, or Git for Windows' `sh.exe`).
@@ -97,7 +107,7 @@ pub struct HostShell {
 
 impl HostShell {
     pub fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.sh);
+        let mut cmd = no_window(Command::new(&self.sh));
         if let Some(p) = joined_path(&self.extra_path) {
             cmd.env("PATH", p);
         }
@@ -115,12 +125,32 @@ fn joined_path(extra: &[PathBuf]) -> Option<OsString> {
     let mut parts: Vec<PathBuf> = extra.to_vec();
     if let Some(cur) = std::env::var_os("PATH") {
         for p in std::env::split_paths(&cur) {
-            if !parts.contains(&p) {
+            if !p.as_os_str().is_empty() && !parts.contains(&p) {
                 parts.push(p);
             }
         }
     }
-    std::env::join_paths(parts).ok()
+    Some(join_path_list(&parts))
+}
+
+/// Join folders into a `PATH` value. Unlike `std::env::join_paths` this never fails: on Windows
+/// a user PATH entry with quotes (common) made the whole join fail, so the child silently kept
+/// the peer's original PATH.
+fn join_path_list(parts: &[PathBuf]) -> OsString {
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let mut out = OsString::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(sep);
+        }
+        let s = p.to_string_lossy();
+        if cfg!(windows) {
+            out.push(s.trim_matches('"'));
+        } else {
+            out.push(p.as_os_str());
+        }
+    }
+    out
 }
 
 /// Detection result shown in the UI.
@@ -154,6 +184,10 @@ fn known_engine_dirs() -> Vec<PathBuf> {
         v.push(env_path(
             "LOCALAPPDATA",
             &["Programs", "Docker", "Docker", "resources", "bin"],
+        ));
+        v.push(env_path(
+            "LOCALAPPDATA",
+            &["Programs", "DockerDesktop", "resources", "bin"],
         ));
         v.push(env_path("ProgramFiles", &["RedHat", "Podman"]));
         v.push(env_path("LOCALAPPDATA", &["Programs", "RedHat", "Podman"]));
@@ -190,7 +224,10 @@ fn known_engine_dirs() -> Vec<PathBuf> {
 }
 
 fn executable_names(name: &str) -> Vec<String> {
-    if cfg!(windows) && Path::new(name).extension().is_none() {
+    // `com.docker.cli` has an "extension" as far as `Path` is concerned, so look at the suffix.
+    let lower = name.to_ascii_lowercase();
+    let has_ext = [".exe", ".cmd", ".bat", ".com"].iter().any(|e| lower.ends_with(e));
+    if cfg!(windows) && !has_ext {
         vec![
             format!("{name}.exe"),
             format!("{name}.cmd"),
@@ -245,23 +282,82 @@ fn path_for(program: &Path) -> Vec<PathBuf> {
             }
         }
     }
+    if cfg!(windows) {
+        for cli in docker_desktop_cli() {
+            if let Some(d) = cli.parent().map(Path::to_path_buf) {
+                if !v.contains(&d) {
+                    v.push(d);
+                }
+            }
+        }
+    }
     v
+}
+
+/// Docker Desktop install roots on Windows (searched a few levels deep for its CLI).
+fn docker_desktop_roots() -> Vec<PathBuf> {
+    [
+        env_path("ProgramFiles", &["Docker"]),
+        env_path("ProgramW6432", &["Docker"]),
+        env_path("LOCALAPPDATA", &["Programs", "Docker"]),
+        env_path("LOCALAPPDATA", &["Programs", "DockerDesktop"]),
+        env_path("ProgramData", &["DockerDesktop"]),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.is_dir())
+    .collect()
+}
+
+/// Files named `name` (case-insensitive) under `root`, at most `depth` folders down.
+fn find_in_tree(root: &Path, name: &str, depth: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut queue = vec![(root.to_path_buf(), 0usize)];
+    let mut visited = 0usize;
+    while let Some((dir, d)) = queue.pop() {
+        visited += 1;
+        if visited > 5_000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() && d < depth {
+                queue.push((p, d + 1));
+            } else if ft.is_file()
+                && p.file_name().map(|f| f.to_string_lossy().eq_ignore_ascii_case(name)) == Some(true)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The real Docker CLI that Docker Desktop's `docker.exe` wrapper runs.
+fn docker_desktop_cli() -> Vec<PathBuf> {
+    let mut found = find_program("com.docker.cli.exe", &known_engine_dirs());
+    for root in docker_desktop_roots() {
+        for p in find_in_tree(&root, "com.docker.cli.exe", 4) {
+            if !found.contains(&p) {
+                found.push(p);
+            }
+        }
+    }
+    found
 }
 
 fn candidates_for(flavor: Flavor) -> Vec<(PathBuf, Flavor)> {
     let dirs = known_engine_dirs();
-    let mut out: Vec<(PathBuf, Flavor)> = find_program(flavor.name(), &dirs)
-        .into_iter()
-        .map(|p| (p, flavor))
-        .collect();
+    let mut out: Vec<(PathBuf, Flavor)> = Vec::new();
     if flavor == Flavor::Docker && cfg!(windows) {
-        // The real CLI behind Docker Desktop's `docker.exe` shim.
-        out.extend(
-            find_program("com.docker.cli", &dirs)
-                .into_iter()
-                .map(|p| (p, Flavor::Docker)),
-        );
+        // Docker Desktop's `docker.exe` is a wrapper that re-executes `com.docker.cli.exe` and
+        // fails when that is not on its PATH; the real CLI does everything the harness needs.
+        out.extend(docker_desktop_cli().into_iter().map(|p| (p, Flavor::Docker)));
     }
+    out.extend(find_program(flavor.name(), &dirs).into_iter().map(|p| (p, flavor)));
     out
 }
 
@@ -346,6 +442,10 @@ fn not_running_hint(flavor: Flavor, err: &str) -> &'static str {
         || e.contains("is the docker daemon running")
         || e.contains("connection refused")
         || e.contains("no such file") && e.contains("sock");
+    if e.contains("com.docker.cli") {
+        return " (Docker Desktop's real CLI, com.docker.cli.exe, was not found in its install folder; \
+set Container CLI in Agent settings to the full path of a docker.exe that works in your terminal, see `where.exe docker`)";
+    }
     match (flavor, down) {
         (Flavor::Docker, true) => " (is Docker Desktop / the Docker daemon running?)",
         (Flavor::Podman, true) => " (is the Podman machine started? try `podman machine start`)",
@@ -547,6 +647,39 @@ mod tests {
         assert!(found[0].starts_with(&dir));
         assert!(find_program("definitely-not-a-real-binary-xyz", &[dir.clone()]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executable_names_handle_dotted_names() {
+        let n = executable_names("com.docker.cli");
+        if cfg!(windows) {
+            assert_eq!(n[0], "com.docker.cli.exe");
+        } else {
+            assert_eq!(n, vec!["com.docker.cli".to_string()]);
+        }
+        assert_eq!(executable_names("com.docker.cli.exe"), vec!["com.docker.cli.exe".to_string()]);
+    }
+
+    #[test]
+    fn path_join_never_fails() {
+        let parts = vec![PathBuf::from("/a"), PathBuf::from("\"/b\"")];
+        let joined = join_path_list(&parts).to_string_lossy().to_string();
+        if cfg!(windows) {
+            assert_eq!(joined, "/a;/b");
+        } else {
+            assert_eq!(joined, "/a:\"/b\"");
+        }
+    }
+
+    #[test]
+    fn finds_files_in_tree() {
+        let root = std::env::temp_dir().join(format!("mtrxai-tree-{}", std::process::id()));
+        let deep = root.join("Docker").join("resources").join("bin");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("com.docker.cli.exe"), b"").unwrap();
+        assert_eq!(find_in_tree(&root, "COM.DOCKER.CLI.EXE", 4), vec![deep.join("com.docker.cli.exe")]);
+        assert!(find_in_tree(&root, "com.docker.cli.exe", 1).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
