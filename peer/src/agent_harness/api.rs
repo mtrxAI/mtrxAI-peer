@@ -138,6 +138,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "approval_modes": ["auto", "ask_writes", "read_only"],
         "mcp_servers": cfg.mcp_servers.iter().filter(|m| m.enabled).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "link_peer_id": super::link::get().map(|l| l.peer_id.to_string()),
+        "link_error": super::link::get().and_then(|l| l.stopped_reason()),
         "speech": {
             "stt_local": cfg.speech.stt.is_configured(),
             "tts_local": cfg.speech.tts.is_configured(),

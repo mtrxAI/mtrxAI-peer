@@ -4424,6 +4424,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "hex",
+ "hickory-resolver",
  "hmac",
  "image",
  "libp2p",

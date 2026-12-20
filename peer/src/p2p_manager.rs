@@ -533,6 +533,10 @@ impl P2pManager {
             rendezvous,
         };
 
+        let (dns_cfg, dns_opts, dns_fallback) = crate::dns_config::resolver();
+        if dns_fallback {
+            eprintln!("ℹ️  P2P: no system DNS configuration, using public resolvers");
+        }
         let mut swarm = SwarmBuilder::with_existing_identity(keypair)
             .with_tokio()
             .with_tcp(
@@ -540,7 +544,7 @@ impl P2pManager {
                 noise::Config::new,
                 yamux::Config::default,
             )?
-            .with_dns()?
+            .with_dns_config(dns_cfg, dns_opts)
             .with_behaviour(|_| behaviour)?
             .build();
 

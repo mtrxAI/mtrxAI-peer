@@ -53,6 +53,8 @@ pub struct AgentLink {
     relay_addrs: Arc<RwLock<Vec<Multiaddr>>>,
     /// Addresses learned for remote peers via identify (newest first).
     learned: Arc<RwLock<HashMap<PeerId, Vec<Multiaddr>>>>,
+    /// Why the link task stopped, if it did (shown in errors and in the agent info).
+    stopped: std::sync::Mutex<Option<String>>,
 }
 
 static LINK: OnceCell<Arc<AgentLink>> = OnceCell::new();
@@ -117,6 +119,11 @@ fn shareable(addr: &Multiaddr) -> bool {
 }
 
 impl AgentLink {
+    /// `Some(reason)` once the link task has exited.
+    pub fn stopped_reason(&self) -> Option<String> {
+        self.stopped.lock().ok().and_then(|g| g.clone())
+    }
+
     /// Dialable addresses (each ending with `/p2p/<id>`) for pairing codes.
     pub async fn shareable_addrs(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -176,7 +183,10 @@ impl AgentLink {
         self.cmd_tx
             .send(LinkCmd::Call { peer, addrs: parsed, env, reply: tx })
             .await
-            .map_err(|_| "device link is not running".to_string())?;
+            .map_err(|_| match self.stopped_reason() {
+                Some(why) => format!("device link is not running ({why})"),
+                None => "device link is not running".to_string(),
+            })?;
         match tokio::time::timeout(CALL_TIMEOUT, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err("device link dropped the request".into()),
@@ -205,13 +215,19 @@ pub fn spawn(state: ProxyState) {
         listen_addrs: Arc::new(RwLock::new(Vec::new())),
         relay_addrs: Arc::new(RwLock::new(Vec::new())),
         learned: Arc::new(RwLock::new(HashMap::new())),
+        stopped: std::sync::Mutex::new(None),
     });
     if LINK.set(link.clone()).is_err() {
         return;
     }
     tokio::spawn(async move {
-        if let Err(e) = run(state, key, link, cmd_rx).await {
-            eprintln!("⚠️  Agent device link stopped: {e}");
+        let why = match run(state, key, link.clone(), cmd_rx).await {
+            Ok(()) => "stopped".to_string(),
+            Err(e) => e.to_string(),
+        };
+        eprintln!("⚠️  Agent device link stopped: {why}");
+        if let Ok(mut g) = link.stopped.lock() {
+            *g = Some(why);
         }
     });
 }
@@ -223,10 +239,14 @@ async fn run(
     mut cmd_rx: mpsc::Receiver<LinkCmd>,
 ) -> anyhow::Result<()> {
     let local = key.public().to_peer_id();
+    let (dns_cfg, dns_opts, dns_fallback) = crate::dns_config::resolver();
+    if dns_fallback {
+        println!("ℹ️  Agent device link: no system DNS configuration, using public resolvers");
+    }
     let mut swarm = SwarmBuilder::with_existing_identity(key)
         .with_tokio()
         .with_tcp(tcp::Config::default().nodelay(true), noise::Config::new, yamux::Config::default)?
-        .with_dns()?
+        .with_dns_config(dns_cfg, dns_opts)
         .with_relay_client(noise::Config::new, yamux::Config::default)?
         .with_behaviour(|key, relay_client| LinkBehaviour {
             relay_client,
