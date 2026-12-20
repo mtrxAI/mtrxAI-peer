@@ -1,0 +1,86 @@
+<div class="page">
+  <app-page-header heading="LLM servers" icon="dns" description="Model servers this peer uses for local inference and can share with your networks.">
+    <button mat-flat-button (click)="add()"><mat-icon svgIcon="add" /> Add server</button>
+  </app-page-header>
+
+  @if (store.servers().length) {
+    <div class="row wrap small muted">
+      <span>{{ store.servers().length }} server(s) · {{ store.connectedServers() }} online · {{ store.localModels().length }} models</span>
+    </div>
+  }
+
+  @for (c of store.status()?.local_model_collisions ?? []; track c.name + c.skipped_server) {
+    @if ($first) { <div class="warnbox"><mat-icon svgIcon="warning" /><div><b>Same model name on several servers.</b> The first server wins; these copies are ignored:</div></div> }
+    <div class="small muted collide">{{ c.name }} on {{ c.skipped_server }}</div>
+  }
+
+  <div class="stack">
+    @for (srv of servers(); track srv.id) {
+      <mat-expansion-panel class="srv" [class.off]="!srv.attached" hideToggle #p>
+        <mat-expansion-panel-header collapsedHeight="72px" expandedHeight="72px">
+          <div class="head">
+            <span class="ic" [class.on]="srv.attached && srv.connected" [class.down]="srv.attached && !srv.connected"><mat-icon svgIcon="dns" /></span>
+            <div class="min0 grow">
+              <div class="row"><span class="name">{{ srv.label || srv.kind }}</span>@if (srv.label) { <span class="small muted kind">{{ srv.kind }}</span> }</div>
+              <div class="mono small muted ellipsis">{{ srv.url }}</div>
+            </div>
+            <div class="pills">
+              @if (!srv.attached) { <app-pill tone="neutral" icon="link_off">Not attached</app-pill> }
+              @else if (srv.connected) { <app-pill tone="good" icon="check_circle">Online</app-pill> }
+              @else { <app-pill tone="bad" icon="error" hint="Attached, but the server does not answer">Unreachable</app-pill> }
+              @if (srv.attached) {
+                @if (srv.advertise_to_cluster) { <app-pill tone="info" icon="share">Shared</app-pill> } @else { <app-pill tone="neutral" icon="lock">Local only</app-pill> }
+              }
+              <span class="small muted count">{{ srv.model_count ?? 0 }} models{{ loadedCount(srv) ? ' · ' + loadedCount(srv) + ' loaded' : '' }}</span>
+            </div>
+            <mat-icon class="chev" [svgIcon]="p.expanded ? 'keyboard_arrow_up' : 'keyboard_arrow_down'" />
+          </div>
+        </mat-expansion-panel-header>
+
+        <div class="toolbar">
+          @if (srv.attached) {
+            <mat-slide-toggle [checked]="srv.advertise_to_cluster" (change)="share(srv, $event.checked)">Share models with my clusters and swarms</mat-slide-toggle>
+          }
+          <span class="spacer"></span>
+          <button mat-stroked-button (click)="runModel(srv)" [disabled]="!srv.attached"><mat-icon svgIcon="download" /> Get a model</button>
+          @if (srv.attached) { <button mat-button (click)="detach(srv)">Detach</button> } @else { <button mat-flat-button (click)="attach(srv)">Attach</button> }
+          <button mat-icon-button [matMenuTriggerFor]="more" aria-label="More"><mat-icon svgIcon="more_vert" /></button>
+          <mat-menu #more="matMenu">
+            <button mat-menu-item (click)="edit(srv)"><mat-icon svgIcon="key" /><span>API key{{ srv.kind.includes('cell') ? ' and admin token' : '' }}…</span></button>
+            <button mat-menu-item (click)="remove(srv)"><mat-icon svgIcon="delete" /><span>Remove server</span></button>
+          </mat-menu>
+        </div>
+        @if (srv.has_api_key || srv.has_admin_token) {
+          <div class="small muted">@if (srv.has_api_key) { API key stored. } @if (srv.has_admin_token) { Admin token stored. }</div>
+        }
+
+        <div class="filter">
+          <mat-icon svgIcon="search" />
+          <input type="search" placeholder="Filter models on this server" [value]="filter()[srv.id] || ''" (input)="setFilter(srv.id, $any($event.target).value)" />
+        </div>
+        <div class="models">
+          @for (m of modelsOf(srv); track m.name) {
+            <div class="model">
+              <span class="mono ellipsis grow">{{ m.name }}</span>
+              @if (runtime(m)) { <app-pill tone="info" icon="bolt">{{ runtime(m) }}</app-pill> }
+              @if (cap(m)) { <app-pill tone="neutral">{{ cap(m) }}</app-pill> }
+              @if (m.details?.parameter_size) { <span class="small subtle">{{ m.details?.parameter_size }}</span> }
+              <app-model-actions [model]="m" />
+            </div>
+          } @empty { <div class="small muted pad">No models on this server{{ filter()[srv.id] ? ' match the filter' : '' }}.</div> }
+        </div>
+      </mat-expansion-panel>
+    } @empty {
+      <mat-card appearance="outlined">
+        <app-empty icon="dns" heading="No LLM servers yet" text="Attach Ollama, llama.cpp, vLLM, LM Studio, an mtrxAI inference-cell or any OpenAI-compatible endpoint.">
+          <button mat-flat-button (click)="add()">Add server</button>
+        </app-empty>
+      </mat-card>
+    }
+  </div>
+
+  <mat-card appearance="outlined" class="panel">
+    <div class="panel-head"><h3>Downloads on this machine</h3></div>
+    <div class="panel-body flush"><app-jobs-list kind="local" emptyText="No downloads. Use “Get a model” on a server to pull one." /></div>
+  </mat-card>
+</div>

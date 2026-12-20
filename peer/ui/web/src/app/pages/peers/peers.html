@@ -1,0 +1,83 @@
+<div class="page wide">
+  <app-page-header heading="Peers" icon="group" description="Machines connected to this peer right now through your clusters and swarms." />
+
+  <div class="grid tiles">
+    <app-stat label="Connected" icon="group" [value]="store.peers().length" [sub]="totals().inbound + ' inbound · ' + totals().outbound + ' outbound'" />
+    <app-stat label="Live throughput" icon="speed" [value]="rate(store.trafficNow().tokensPerSec) + ' tok/s'" [sub]="store.trafficNow().activeRequests + ' active request(s)'" />
+    <app-stat label="Attested" icon="verified_user" [value]="totals().attested + ' / ' + store.peers().length" sub="peers running an attested build" />
+    <app-stat label="Warnings" icon="warning" [value]="store.trafficNow().warningPeers" [tone]="store.trafficNow().warningPeers ? 'warn' : ''" [sub]="totals().errors + ' request error(s)'" />
+  </div>
+
+  <mat-card appearance="outlined" class="panel">
+    <div class="panel-head wrap">
+      <mat-button-toggle-group [value]="dir()" (change)="dir.set($event.value)" hideSingleSelectionIndicator aria-label="Direction">
+        <mat-button-toggle value="all">All</mat-button-toggle>
+        <mat-button-toggle value="inbound">Inbound</mat-button-toggle>
+        <mat-button-toggle value="outbound">Outbound</mat-button-toggle>
+      </mat-button-toggle-group>
+      <div class="filter"><mat-icon svgIcon="search" /><input type="search" placeholder="Filter by peer, network or model" [value]="search()" (input)="search.set($any($event.target).value)" /></div>
+    </div>
+    <div class="panel-body flush scroll">
+      @if (rows().length) {
+        <table mat-table [dataSource]="rows()" matSort [matSortActive]="sort().active" [matSortDirection]="sort().direction" (matSortChange)="sort.set($event)">
+          <ng-container matColumnDef="peer">
+            <th mat-header-cell *matHeaderCellDef mat-sort-header>Peer</th>
+            <td mat-cell *matCellDef="let p">
+              <div class="peer">
+                <mat-icon [svgIcon]="p.direction === 'inbound' ? 'call_received' : 'call_made'" class="dir" [matTooltip]="p.direction" />
+                <button class="pid mono" (click)="copy(p.peer_id)" [matTooltip]="p.peer_id + ' (click to copy)'">{{ p.peer_id.slice(0, 8) }}…</button>
+                <mat-icon [svgIcon]="attested(p) ? 'verified_user' : 'gpp_maybe'" [class.att]="attested(p)" class="shield" [matTooltip]="att(p.attestation_flags)" />
+                @if (p.blocked) { <app-pill tone="bad">Blocked</app-pill> }
+              </div>
+            </td>
+          </ng-container>
+          <ng-container matColumnDef="net">
+            <th mat-header-cell *matHeaderCellDef>Network</th>
+            <td mat-cell *matCellDef="let p"><span class="ellipsis nw">{{ netLabel(p) }}</span>@if (p.stats?.last_model) {<div class="small subtle mono ellipsis nw">{{ p.stats.last_model }}</div>}</td>
+          </ng-container>
+          <ng-container matColumnDef="since"><th mat-header-cell *matHeaderCellDef mat-sort-header>Connected</th><td mat-cell *matCellDef="let p">{{ dur(p.since_secs) }}</td></ng-container>
+          <ng-container matColumnDef="tps"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">Tok/s</th><td mat-cell *matCellDef="let p" class="num">{{ p.stats ? rate(p.stats.tokens_per_sec) : '—' }}</td></ng-container>
+          <ng-container matColumnDef="rpm"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">Req/min</th><td mat-cell *matCellDef="let p" class="num">{{ p.stats ? rate(p.stats.requests_per_min) : '—' }}</td></ng-container>
+          <ng-container matColumnDef="active"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">Active</th><td mat-cell *matCellDef="let p" class="num">{{ p.stats?.active_requests ?? 0 }}</td></ng-container>
+          <ng-container matColumnDef="tokens"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">Tokens</th>
+            <td mat-cell *matCellDef="let p" class="num" [matTooltip]="'Session ' + tok(p.stats?.session_tokens) + ' · lifetime ' + tok(p.stats?.lifetime_tokens)">{{ tok(p.stats?.session_tokens) }} <span class="subtle">/ {{ tok(p.stats?.lifetime_tokens) }}</span></td></ng-container>
+          <ng-container matColumnDef="traffic"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">In / out</th><td mat-cell *matCellDef="let p" class="num">{{ bytes(p.stats?.bytes_received) }} / {{ bytes(p.stats?.bytes_sent) }}</td></ng-container>
+          <ng-container matColumnDef="latency"><th mat-header-cell *matHeaderCellDef mat-sort-header class="num">Avg latency</th><td mat-cell *matCellDef="let p" class="num">{{ p.stats ? p.stats.avg_duration_ms + ' ms' : '—' }}</td></ng-container>
+          <ng-container matColumnDef="flags">
+            <th mat-header-cell *matHeaderCellDef>Warnings</th>
+            <td mat-cell *matCellDef="let p"><div class="flags">@for (w of p.stats?.warnings ?? []; track w) { <app-pill [tone]="w === 'token_mismatch' ? 'bad' : 'warn'">{{ warn(w) }}</app-pill> }</div></td>
+          </ng-container>
+          <ng-container matColumnDef="actions">
+            <th mat-header-cell *matHeaderCellDef></th>
+            <td mat-cell *matCellDef="let p">
+              <button mat-icon-button [matMenuTriggerFor]="m" aria-label="Peer actions"><mat-icon svgIcon="more_vert" /></button>
+              <mat-menu #m="matMenu" xPosition="before">
+                <button mat-menu-item (click)="copy(p.peer_id)"><mat-icon svgIcon="content_copy" /><span>Copy peer ID</span></button>
+                <button mat-menu-item (click)="block(p)" [disabled]="p.blocked"><mat-icon svgIcon="block" /><span>Block</span></button>
+                <button mat-menu-item (click)="report(p)"><mat-icon svgIcon="flag" /><span>Report as malicious…</span></button>
+              </mat-menu>
+            </td>
+          </ng-container>
+          <tr mat-header-row *matHeaderRowDef="cols; sticky: true"></tr>
+          <tr mat-row *matRowDef="let row; columns: cols"></tr>
+        </table>
+      } @else {
+        <app-empty icon="group" [heading]="store.peers().length ? 'No peers match' : 'No connected peers'" [text]="store.peers().length ? '' : 'Peers appear here when you use or serve models over a cluster or swarm.'" />
+      }
+    </div>
+  </mat-card>
+
+  <mat-card appearance="outlined" class="panel">
+    <div class="panel-head"><h3>Blocked peers</h3><span class="spacer"></span>
+      <button mat-icon-button (click)="store.loadBlockedPeers()" matTooltip="Refresh"><mat-icon svgIcon="refresh" /></button></div>
+    <div class="panel-body flush">
+      @for (b of store.blockedPeers(); track b.peer_id) {
+        <div class="entity">
+          <mat-icon svgIcon="block" class="subtle" />
+          <div class="grow"><div class="mono small break">{{ b.peer_id }}</div><div class="meta">{{ b.source || 'local' }}{{ b.reason ? ' · ' + b.reason : '' }} · {{ when(b.blocked_at_unix) }}</div></div>
+          <button mat-button (click)="unblock(b.peer_id)">Unblock</button>
+        </div>
+      } @empty { <div class="entity muted small">No blocked peers.</div> }
+    </div>
+  </mat-card>
+</div>

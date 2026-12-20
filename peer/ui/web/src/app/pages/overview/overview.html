@@ -1,0 +1,104 @@
+<div class="page">
+  <app-page-header heading="Overview" icon="space_dashboard"
+    [description]="(s()?.service_name ? s()!.service_name + ' · ' : '') + 'peer ' + (s()?.peer_id?.slice(0, 8) || '…')">
+    <a mat-stroked-button routerLink="/chat"><mat-icon svgIcon="chat" /> New chat</a>
+  </app-page-header>
+
+  @for (t of todo(); track t.link) {
+    <div class="hint"><mat-icon [svgIcon]="t.icon" /><span>{{ t.text }}</span><span class="spacer"></span><a mat-button [routerLink]="t.link">{{ t.action }}</a></div>
+  }
+
+  <div class="grid tiles">
+    <app-stat label="Lobby" icon="cloud" link="/clusters" [value]="s()?.lobby_connected ? 'Online' : 'Offline'" [tone]="s()?.lobby_connected ? 'good' : 'bad'" [sub]="s()?.lobby_host || ''" />
+    <app-stat label="Clusters" icon="hub" link="/clusters" [value]="store.connectedClusters() + ' / ' + store.clusters().length" sub="connected" />
+    <app-stat label="Swarms" icon="bubble_chart" link="/swarms" [value]="store.connectedSwarms() + ' / ' + store.swarms().length" sub="connected" />
+    @if (!store.mobile) {
+      <app-stat label="Servers" icon="dns" link="/servers" [value]="store.connectedServers() + ' / ' + store.servers().length" sub="LLM servers online" />
+    }
+    <app-stat label="Peers" icon="group" link="/peers" [value]="(s()?.connections?.inbound_count ?? 0) + (s()?.connections?.outbound_count ?? 0)"
+      [sub]="(s()?.connections?.inbound_count ?? 0) + ' in · ' + (s()?.connections?.outbound_count ?? 0) + ' out'" />
+    <app-stat label="Models" icon="deployed_code" [link]="store.mobile ? '' : '/models'" [value]="store.uniqueModelCount()" [sub]="(s()?.local_models?.length ?? 0) + ' on this peer'" />
+    <app-stat label="Credits" icon="toll" link="/analytics" [value]="s()?.p2p_mode === 'swarm' ? 'N/A' : (s()?.credit_balance ?? '—')" sub="lobby balance" />
+  </div>
+
+  <div class="cols">
+    <div class="stack">
+      @if (store.pendingOffers()) {
+        <mat-card appearance="outlined" class="panel attention">
+          <div class="panel-head"><mat-icon svgIcon="notifications_active" class="warn-ic" /><h3>Waiting for your approval</h3></div>
+          <div class="panel-body"><app-offers-panel /></div>
+        </mat-card>
+      }
+
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Live traffic</h3><span class="spacer"></span><a mat-button routerLink="/analytics">Analytics</a></div>
+        <div class="panel-body live">
+          <div class="live-nums">
+            <div><div class="big">{{ rate(store.trafficNow().tokensPerSec) }}</div><div class="small muted">tokens / s</div></div>
+            <div><div class="big">{{ store.trafficNow().activeRequests }}</div><div class="small muted">active requests</div></div>
+            <div><div class="big">{{ tok(sessionTokens()) }}</div><div class="small muted">tokens this session</div></div>
+            @if (store.trafficNow().warningPeers) {
+              <a routerLink="/peers"><app-pill tone="warn" icon="warning">{{ store.trafficNow().warningPeers }} peer(s) with warnings</app-pill></a>
+            }
+          </div>
+          <app-sparkline [values]="liveSeries()" color="#338ced" />
+          <div class="small subtle">Sampled while this page is open (last 15 min).</div>
+        </div>
+      </mat-card>
+
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Jobs</h3><span class="spacer"></span><span class="small muted">model downloads and start requests</span></div>
+        <div class="panel-body flush"><app-jobs-list emptyText="Nothing in progress. Start a model from Servers, Clusters or Swarms." /></div>
+      </mat-card>
+    </div>
+
+    <div class="stack">
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Networks</h3></div>
+        <div class="panel-body flush">
+          @for (c of store.clusters(); track c.cluster_id) {
+            <a class="net" routerLink="/clusters" [queryParams]="{ focus: c.cluster_id }">
+              <mat-icon svgIcon="hub" />
+              <span class="grow ellipsis">{{ cname(c.name) }}</span>
+              <span class="small muted">{{ c.network_models.length }} models · {{ c.inbound_peers + c.outbound_peers }} peers</span>
+              <app-pill [tone]="c.connected ? (c.lobby_connected ? (c.accepting_jobs ? 'good' : 'warn') : 'info') : 'neutral'">
+                {{ c.connected ? (c.lobby_connected ? (c.accepting_jobs ? 'Online' : 'Paused') : 'Connecting') : 'Off' }}
+              </app-pill>
+            </a>
+          }
+          @for (w of store.swarms(); track w.swarm_id) {
+            <a class="net" routerLink="/swarms" [queryParams]="{ focus: w.swarm_id }">
+              <mat-icon svgIcon="bubble_chart" />
+              <span class="grow ellipsis">{{ w.name || w.swarm_id.slice(0, 8) }}</span>
+              <span class="small muted">{{ w.network_models.length }} models · {{ w.inbound_peers + w.outbound_peers }} peers</span>
+              <app-pill [tone]="w.connected ? (w.p2p_connected ? (w.accepting_jobs ? 'good' : 'warn') : 'info') : 'neutral'">
+                {{ w.connected ? (w.p2p_connected ? (w.accepting_jobs ? 'Online' : 'Paused') : 'Connecting') : 'Off' }}
+              </app-pill>
+            </a>
+          }
+          @if (!store.clusters().length && !store.swarms().length) { <div class="net muted">No clusters or swarms yet.</div> }
+        </div>
+      </mat-card>
+
+      @if (!store.mobile) {
+        <mat-card appearance="outlined" class="panel">
+          <div class="panel-head"><h3>GPU</h3><span class="spacer"></span><a mat-button routerLink="/hardware">Details</a></div>
+          <div class="panel-body">
+            @if (gpu()?.available) {
+              <div class="stack">
+                <div class="row between"><span class="ellipsis">{{ gpu()!.name }}</span>
+                  @if (s()?.gpu_thermal_guard?.active) { <app-pill tone="bad" icon="device_thermostat">Thermal pause</app-pill> }
+                  @else if (gpu()!.temperature_c != null) { <span class="small muted">{{ gpu()!.temperature_c }} °C</span> }
+                </div>
+                <div><div class="row between small"><span class="muted">GPU load</span><span>{{ gpu()!.utilization_pct ?? 0 }}%</span></div>
+                  <mat-progress-bar mode="determinate" [value]="gpu()!.utilization_pct ?? 0" aria-label="GPU load" /></div>
+                <div><div class="row between small"><span class="muted">Memory</span><span>{{ mb(gpu()!.memory_used_mb) }} / {{ mb(gpu()!.memory_total_mb) }}</span></div>
+                  <mat-progress-bar mode="determinate" [value]="vramPct()" aria-label="GPU memory used" /></div>
+              </div>
+            } @else { <div class="muted small">No GPU detected, or monitoring is unavailable.</div> }
+          </div>
+        </mat-card>
+      }
+    </div>
+  </div>
+</div>

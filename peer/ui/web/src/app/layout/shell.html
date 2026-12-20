@@ -1,0 +1,110 @@
+<mat-sidenav-container class="container" [hasBackdrop]="overlay()">
+  <mat-sidenav class="nav" [class.collapsed]="collapsed() && !overlay()" [mode]="overlay() ? 'over' : 'side'"
+               [opened]="overlay() ? drawerOpen() : true" (closedStart)="drawerOpen.set(false)">
+    <div class="brand">
+      <img src="/assets/logo.svg" alt="" />
+      @if (!collapsed() || overlay()) { <span class="word"><b>mtrx</b><span>AI</span></span> }
+      <span class="spacer"></span>
+      @if (!overlay()) {
+        <button mat-icon-button (click)="toggleCollapsed()" [matTooltip]="collapsed() ? 'Expand menu' : 'Collapse menu'" matTooltipPosition="right">
+          <mat-icon [svgIcon]="collapsed() ? 'left_panel_open' : 'left_panel_close'" />
+        </button>
+      }
+    </div>
+    <nav class="groups">
+      @for (g of groups; track $index) {
+        @if (g.label && (!collapsed() || overlay())) { <div class="group-label">{{ g.label }}</div> }
+        @if (g.label && collapsed() && !overlay()) { <mat-divider class="group-div" /> }
+        @for (item of g.items; track item.path) {
+          <a class="nav-item" [routerLink]="'/' + item.path" routerLinkActive="active" (click)="navClicked()"
+             [matTooltip]="collapsed() && !overlay() ? item.label + ' · ' + item.hint : item.hint" matTooltipPosition="right" [matTooltipShowDelay]="collapsed() ? 0 : 700">
+            <mat-icon [svgIcon]="item.icon" [matBadge]="item.path === 'overview' && store.pendingOffers() ? store.pendingOffers() : null" matBadgeSize="small" matBadgeColor="warn" />
+            @if (!collapsed() || overlay()) { <span>{{ item.label }}</span> }
+          </a>
+        }
+      }
+    </nav>
+    <div class="nav-foot">
+      <a class="nav-item" routerLink="/settings" routerLinkActive="active" (click)="navClicked()" matTooltip="Peer, network, agent and camera settings" matTooltipPosition="right">
+        <mat-icon svgIcon="settings" />@if (!collapsed() || overlay()) { <span>Settings</span> }
+      </a>
+      <a class="nav-item lobby" routerLink="/clusters" (click)="navClicked()" matTooltipPosition="right"
+         [matTooltip]="(store.status()?.lobby_connected ? 'Lobby reachable' : 'Lobby offline') + (store.status()?.lobby_host ? ' · ' + store.status()?.lobby_host : '')">
+        <span class="dot" [class]="lobbyTone()"></span>
+        @if (!collapsed() || overlay()) {
+          <span class="ellipsis">{{ store.status()?.lobby_connected ? 'Lobby online' : 'Lobby offline' }}</span>
+        }
+      </a>
+    </div>
+  </mat-sidenav>
+
+  <mat-sidenav-content class="content">
+    <mat-toolbar class="topbar">
+      @if (overlay()) {
+        <button mat-icon-button (click)="drawerOpen.set(true)" aria-label="Open menu"><mat-icon svgIcon="menu" /></button>
+      }
+      @if (!mobile) { <app-global-search class="search" /> } @else { <span class="m-brand"><b>mtrx</b>AI</span><span class="spacer"></span> }
+
+      @if (!narrow() && store.status(); as s) {
+        <div class="chips">
+          <a class="chip" routerLink="/analytics" [matTooltip]="s.p2p_mode === 'swarm' ? 'Credits are not used in swarm-only mode' : 'Credit balance on the lobby'">
+            <mat-icon svgIcon="toll" /><span class="k">Credits</span><b>{{ s.p2p_mode === 'swarm' ? 'N/A' : (s.credit_balance ?? '—') }}</b>
+          </a>
+          <a class="chip" routerLink="/models" matTooltip="Unique models reachable (local + network)">
+            <mat-icon svgIcon="deployed_code" /><span class="k">Models</span><b>{{ store.uniqueModelCount() }}</b>
+          </a>
+          <a class="chip" routerLink="/peers" [matTooltip]="'Inbound ' + (s.connections.inbound_count ?? 0) + ' · outbound ' + (s.connections.outbound_count ?? 0)">
+            <mat-icon svgIcon="group" /><span class="k">Peers</span><b>{{ (s.connections.inbound_count ?? 0) + (s.connections.outbound_count ?? 0) }}</b>
+          </a>
+        </div>
+      }
+
+      <app-offers-menu />
+
+      <button mat-icon-button [matMenuTriggerFor]="netMenu" matTooltip="Network controls" aria-label="Network controls">
+        <mat-icon svgIcon="settings_ethernet" />
+      </button>
+      <mat-menu #netMenu="matMenu" xPosition="before">
+        @if (store.status()?.network_disconnected) { <div class="menu-note warn">All networks are disconnected</div> }
+        @else if (store.status()?.network_paused) { <div class="menu-note warn">Remote jobs are paused</div> }
+        <button mat-menu-item (click)="network('connect-all')"><mat-icon svgIcon="link" /><span>Reconnect all networks</span></button>
+        <button mat-menu-item (click)="network('disconnect-all')"><mat-icon svgIcon="link_off" /><span>Disconnect all networks</span></button>
+        <mat-divider />
+        <button mat-menu-item (click)="network('pause')"><mat-icon svgIcon="pause_circle" /><span>Pause remote jobs</span></button>
+        <button mat-menu-item (click)="network('resume')"><mat-icon svgIcon="play_circle" /><span>Resume remote jobs</span></button>
+        <mat-divider />
+        <a mat-menu-item routerLink="/settings" [queryParams]="{ tab: 'network' }"><mat-icon svgIcon="schedule" /><span>Daily online hours…</span></a>
+        <button mat-menu-item (click)="store.refresh()"><mat-icon svgIcon="refresh" /><span>Refresh now</span></button>
+      </mat-menu>
+    </mat-toolbar>
+
+    @if (store.status()?.network_disconnected || store.status()?.network_paused) {
+      <div class="banner">
+        <mat-icon svgIcon="warning" />
+        <span>{{ store.status()?.network_disconnected ? 'All clusters and swarms are disconnected.' : 'All networks are in maintenance: remote jobs are paused.' }}</span>
+        <span class="spacer"></span>
+        <button mat-button (click)="network(store.status()?.network_disconnected ? 'connect-all' : 'resume')">
+          {{ store.status()?.network_disconnected ? 'Reconnect' : 'Resume' }}
+        </button>
+      </div>
+    }
+    @if (store.loadError()) {
+      <div class="banner bad"><mat-icon svgIcon="cloud_off" /><span>Cannot reach this peer's API: {{ store.loadError() }}</span></div>
+    }
+
+    <main class="main" [class.full-bleed]="fullBleed()" [class.with-bottom]="mobile">
+      <router-outlet />
+    </main>
+
+    @if (mobile) {
+      <nav class="bottom-nav">
+        @for (item of bottomNav; track item.path) {
+          <a [routerLink]="'/' + item.path" routerLinkActive="active" [class.active]="item.path === 'clusters' && isNetworkActive()">
+            <mat-icon [svgIcon]="item.icon" /><span>{{ item.label }}</span>
+          </a>
+        }
+        <button type="button" (click)="drawerOpen.set(true)"><mat-icon svgIcon="more_horiz" /><span>More</span></button>
+      </nav>
+    }
+  </mat-sidenav-content>
+</mat-sidenav-container>

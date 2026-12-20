@@ -1,0 +1,133 @@
+<div class="wrap">
+  <header class="hero">
+    <img src="/assets/logo.svg" alt="" />
+    <h1><span>mtrx</span><b>AI</b></h1>
+    <p class="muted">Set up this device in {{ steps.length }} short steps.</p>
+    <ol class="steps" aria-label="Setup progress">
+      @for (s of steps; track s; let i = $index) {
+        <li [class.done]="step() > i + 1" [class.current]="step() === i + 1" [attr.aria-current]="step() === i + 1 ? 'step' : null">
+          <span class="n">@if (step() > i + 1) { <mat-icon svgIcon="check" /> } @else { {{ i + 1 }} }</span>{{ s }}
+        </li>
+      }
+    </ol>
+  </header>
+
+  @if (store.status()?.lobby_host && !store.status()?.lobby_connected) {
+    <div class="warn"><mat-icon svgIcon="cloud_off" /> Trying to reach the lobby at <code>{{ store.status()?.lobby_host }}</code>. Check the address and that the server is running.</div>
+  }
+
+  <mat-card appearance="outlined" class="card">
+    @switch (step()) {
+      @case (1) {
+        <h2>Register this device</h2>
+        @if (result(); as r) {
+          <div class="success">
+            <mat-icon svgIcon="check_circle" />
+            <div>
+              @if (r.created_new_service) { <p><b>Save these credentials</b>: you need them to add other devices.</p> }
+              <p>Service: <code>{{ r.service_name }}</code></p>
+              <p>Peer ID: <code class="break">{{ r.peer_id }}</code></p>
+            </div>
+          </div>
+        } @else {
+          @if (!controlled()) {
+            <p class="muted">Do you already have mtrxAI service credentials?</p>
+            <mat-button-toggle-group [(ngModel)]="hasService" class="choice">
+              <mat-button-toggle [value]="true">Yes, add this device</mat-button-toggle>
+              <mat-button-toggle [value]="false">No, create an account</mat-button-toggle>
+            </mat-button-toggle-group>
+            @if (hasService !== null) {
+              <div class="form">
+                @if (hasService === false) {
+                  <mat-form-field><mat-label>Email</mat-label><input matInput type="email" [(ngModel)]="email" autocomplete="email" /></mat-form-field>
+                }
+                <mat-form-field><mat-label>{{ hasService ? 'Service name' : 'Choose a service name' }}</mat-label><input matInput [(ngModel)]="serviceName" placeholder="my-service" /></mat-form-field>
+                <mat-form-field><mat-label>{{ hasService ? 'Service password' : 'Choose a password' }}</mat-label><input matInput type="password" [(ngModel)]="servicePassword" [placeholder]="hasService ? '' : 'at least 8 characters'" /></mat-form-field>
+                @if (hasService === false) {
+                  <mat-checkbox [(ngModel)]="acceptTerms">I agree to the <a href="https://mtrxai.net/terms.html#part-i" target="_blank" rel="noopener">Terms of Service</a> and acknowledge the <a href="https://mtrxai.net/terms.html#part-ii" target="_blank" rel="noopener">Privacy Policy</a>.</mat-checkbox>
+                }
+              </div>
+            }
+          } @else {
+            <p class="muted">Are you already registered with mtrxAI?</p>
+            <mat-button-toggle-group [(ngModel)]="registered" class="choice">
+              <mat-button-toggle [value]="true">Yes, I'm registered</mat-button-toggle>
+              <mat-button-toggle [value]="false">No, not yet</mat-button-toggle>
+            </mat-button-toggle-group>
+            @if (registered === true) {
+              <div class="form">
+                <mat-form-field><mat-label>Service name</mat-label><input matInput [(ngModel)]="serviceName" /></mat-form-field>
+                <mat-form-field><mat-label>Service password</mat-label><input matInput type="password" [(ngModel)]="servicePassword" /></mat-form-field>
+                <mat-form-field><mat-label>Peer ID (optional)</mat-label><input matInput class="mono" [(ngModel)]="peerId" placeholder="leave empty to add a new device" /></mat-form-field>
+              </div>
+            } @else if (registered === false) {
+              @if (mode() === 'register') {
+                <p class="muted">Join the beta: your request is reviewed and you will be contacted.</p>
+                <div class="form">
+                  <mat-form-field><mat-label>Email</mat-label><input matInput type="email" [(ngModel)]="email" /></mat-form-field>
+                  <mat-form-field><mat-label>Desired service name</mat-label><input matInput [(ngModel)]="serviceName" /></mat-form-field>
+                  <mat-form-field><mat-label>Desired password</mat-label><input matInput type="password" [(ngModel)]="servicePassword" /></mat-form-field>
+                  <mat-checkbox [(ngModel)]="acceptTerms">I agree to the <a href="https://mtrxai.net/terms.html#part-i" target="_blank" rel="noopener">Terms of Service</a> and acknowledge the <a href="https://mtrxai.net/terms.html#part-ii" target="_blank" rel="noopener">Privacy Policy</a> (Beta Program).</mat-checkbox>
+                  <button mat-flat-button (click)="betaSignup()" [disabled]="busy() || !email.trim() || !serviceName.trim() || !servicePassword.trim() || !acceptTerms">{{ busy() ? 'Submitting…' : 'Request beta access' }}</button>
+                  @if (betaResult()) { <p class="ok-text">{{ betaResult() }}</p> }
+                </div>
+              } @else {
+                <p class="muted">Registration is by invitation only. Ask your administrator for a service name, password and (optionally) a peer ID.</p>
+              }
+            }
+          }
+          @if (!controlled() ? hasService !== null : registered === true) {
+            <mat-form-field class="full"><mat-label>Default public cluster</mat-label>
+              <mat-select [(ngModel)]="clusterName">
+                @for (c of publicClusters(); track c.name) { <mat-option [value]="c.name">{{ label(c.continent || c.name) }} ({{ label(c.name) }})</mat-option> }
+              </mat-select>
+              <mat-hint>Pick the continent closest to you. You can join more clusters later.</mat-hint>
+            </mat-form-field>
+          }
+        }
+        @if (error()) { <p class="error-text">{{ error() }}</p> }
+        <div class="actions">
+          @if (result()) {
+            <button mat-flat-button (click)="store.setup.update(s => s ? { ...s, step: 2 } : s)">Next: clusters <mat-icon svgIcon="arrow_forward" iconPositionEnd /></button>
+          } @else if (!controlled() ? hasService !== null : registered === true) {
+            <button mat-flat-button (click)="register()" [disabled]="busy() || !canRegister()">
+              {{ busy() ? 'Registering…' : (!controlled() && hasService === false ? 'Create account' : 'Continue') }}
+            </button>
+          }
+        </div>
+      }
+      @case (2) {
+        <h2>Join clusters</h2>
+        <p class="muted">Clusters are groups of peers that share models. You can belong to several at once.</p>
+        <div class="members">
+          @for (c of store.memberships(); track c.cluster_id) {
+            <div class="member">
+              <mat-icon svgIcon="hub" />
+              <div class="grow min0"><div>{{ label(c.name) }}</div><div class="mono small subtle ellipsis">{{ c.cluster_id }}</div></div>
+              @if ((c.required_attestation_flags ?? 0) > 0) { <span class="small muted">attested builds only</span> }
+              <button mat-icon-button (click)="leave(c.cluster_id)" aria-label="Leave cluster"><mat-icon svgIcon="close" /></button>
+            </div>
+          } @empty { <p class="subtle small">You haven't joined a cluster yet.</p> }
+        </div>
+        <app-cluster-join-form />
+        @if (error()) { <p class="error-text">{{ error() }}</p> }
+        <div class="actions">
+          @if (!store.mobile) {
+            <button mat-stroked-button (click)="toLocalModels()" [disabled]="!store.memberships().length">Add local LLM servers</button>
+          }
+          <button mat-flat-button (click)="finish()" [disabled]="!store.memberships().length || busy()">{{ busy() ? 'Finishing…' : 'Finish setup' }}</button>
+        </div>
+      }
+      @case (3) {
+        <h2>Attach local LLM servers <span class="muted small">optional</span></h2>
+        <p class="muted">Share models running on this machine, or skip and use cluster and swarm models only.</p>
+        <app-server-picker [attachOnAdd]="true" />
+        @if (error()) { <p class="error-text">{{ error() }}</p> }
+        <div class="actions">
+          <button mat-stroked-button (click)="finish()" [disabled]="busy()">Skip for now</button>
+          <button mat-flat-button (click)="finish()" [disabled]="busy()">{{ busy() ? 'Finishing…' : 'Finish setup' }}</button>
+        </div>
+      }
+    }
+  </mat-card>
+</div>

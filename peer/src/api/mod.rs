@@ -1,10 +1,11 @@
 mod alias;
+mod web_ui;
 
 use axum::{
     extract::{Path, Query, State},
     http::{header, StatusCode},
     middleware,
-    response::{Html, IntoResponse},
+    response::IntoResponse,
     routing::{delete, get, patch, post, put},
     Json, Router,
 };
@@ -32,8 +33,6 @@ use crate::llm_registry::{LlmServerView, ModelCollision};
 use crate::ollama_client::{fetch_show_info, is_embed_only, supports_embed, supports_generate};
 use crate::shared::{ConnectionAction, ModelStartAction, RuntimeEvent};
 use crate::swarm_manager::sync_swarm_status_for_proxy;
-
-const INDEX_HTML: &str = include_str!("../../ui/v2/index.html");
 
 fn lobby_gateway_err(context: &str, err: impl std::fmt::Display) -> (StatusCode, String) {
     let mut msg = format!("{context}: {err}");
@@ -188,7 +187,9 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/transactions", get(get_transactions))
         .route("/api/client/transactions/stats", get(get_transaction_stats))
         .route("/assets/logo.svg", get(logo_asset))
-        .route("/", get(index_page))
+        .route("/", get(web_ui::index_page))
+        .route("/classic", get(web_ui::classic_page))
+        .route("/ui/*path", get(web_ui::asset))
         // Prefer `/api/peer/*` going forward; `/api/client/*` remains for the embedded UI.
         .layer(middleware::from_fn(alias::alias_api_peer_to_client))
         .with_state(state)
@@ -199,10 +200,6 @@ async fn logo_asset() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "image/svg+xml")],
         include_bytes!("../../ui/assets/logo.svg").as_slice(),
     )
-}
-
-async fn index_page() -> Html<&'static str> {
-    Html(INDEX_HTML)
 }
 
 #[derive(Serialize)]
