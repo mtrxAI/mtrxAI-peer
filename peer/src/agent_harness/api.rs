@@ -230,7 +230,13 @@ async fn put_config(
         cfg.enabled = v;
     }
     if let Some(v) = u.docker_bin.filter(|s| !s.trim().is_empty()) {
-        cfg.docker_bin = v.trim().to_string();
+        // Quotes are common when a path is copied from Explorer or `where.exe`.
+        let v = v.trim().trim_matches('"').trim().to_string();
+        let looks_like_path = v.contains('/') || v.contains('\\');
+        if looks_like_path && !std::path::Path::new(&v).is_file() {
+            return Err(bad(format!("container runtime '{v}' does not exist")));
+        }
+        cfg.docker_bin = v;
     }
     if let Some(v) = u.container_engine {
         cfg.container_engine = v;
