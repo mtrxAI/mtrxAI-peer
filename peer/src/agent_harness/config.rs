@@ -3,6 +3,7 @@
 //! Stored in `agent_harness.json` next to `client_config.json` so the main client config (and its
 //! IaC export) stays unchanged.
 
+use super::runtime::{Engine, ExecutionMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -25,9 +26,23 @@ pub struct AgentHarnessConfig {
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Docker (or compatible, e.g. `podman`) CLI binary.
+    /// Container engine to use: `auto` (Docker, then Podman, then nerdctl), or a specific one.
+    #[serde(default)]
+    pub container_engine: Engine,
+    /// Container CLI name or full path. The default `docker` means "detect": with
+    /// `container_engine: auto` every supported engine is tried.
     #[serde(default = "default_docker_bin")]
     pub docker_bin: String,
+    /// Where new sessions run by default: `container` (isolated) or `host` (directly on this
+    /// computer, no isolation).
+    #[serde(default)]
+    pub default_execution: ExecutionMode,
+    /// Let paired devices (phones) start sessions that run directly on this computer.
+    #[serde(default)]
+    pub allow_host_for_remote: bool,
+    /// POSIX shell for host sessions (default `/bin/sh`; on Windows Git for Windows' `sh.exe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_shell: Option<String>,
     /// Optional OCI runtime (e.g. `runsc` for gVisor, `sysbox-runc`, `kata`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_runtime: Option<String>,
@@ -308,6 +323,11 @@ pub fn config_path() -> PathBuf {
 
 pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
+}
+
+/// Scratch folders of host sessions started without a folder.
+pub fn workspaces_dir() -> PathBuf {
+    data_dir().join("agent_workspaces")
 }
 
 pub fn load() -> AgentHarnessConfig {

@@ -18,7 +18,7 @@ function agentsPanel() {
     error: '',
     notice: '',
     models: [],
-    form: { title: '', model: '', approval_mode: '', network: '', image: '', prompt: '', mounts: [blankMount(0)], advanced: false },
+    form: { title: '', model: '', approval_mode: '', network: '', execution: 'container', image: '', prompt: '', mounts: [blankMount(0)], advanced: false },
     browse: { open: false, idx: 0, path: null, dirs: [], roots: [], error: '' },
     current: null,
     items: [],
@@ -150,12 +150,30 @@ function agentsPanel() {
       this.form = {
         title: '', model: '', approval_mode: (this.info && this.info.default_approval) || 'ask_writes',
         network: (this.info && this.info.default_network) || 'bridge', image: '', prompt: '',
+        execution: this.defaultExecution(),
         mounts: [blankMount(0)], advanced: false,
       };
       const roots = (this.info && this.info.allowed_mount_roots) || [];
       if (roots.length) this.form.mounts[0].host = roots[0];
       this.view = 'new';
       await this.loadModels();
+    },
+    // Where a new session runs: the peer's default, unless that is not possible for this caller.
+    defaultExecution() {
+      const ex = (this.info && this.info.execution) || {};
+      if (ex.default === 'host' && ex.host_available) return 'host';
+      return 'container';
+    },
+    hostAvailable() {
+      return !!(this.info && this.info.execution && this.info.execution.host_available);
+    },
+    containerAvailable() {
+      return !!(this.info && this.info.docker && this.info.docker.available);
+    },
+    engineLabel() {
+      const d = (this.info && this.info.docker) || {};
+      const names = { docker: 'Docker', podman: 'Podman', nerdctl: 'nerdctl' };
+      return d.available ? ((names[d.engine] || 'Container engine') + (d.version ? ' ' + d.version : '')) : '';
     },
     addMount() { this.form.mounts.push(blankMount(this.form.mounts.length)); },
     removeMount(i) { this.form.mounts.splice(i, 1); },
@@ -195,7 +213,8 @@ function agentsPanel() {
         title: this.form.title || undefined,
         model: this.form.model,
         approval_mode: this.form.approval_mode,
-        network: this.form.network,
+        network: this.form.execution === 'host' ? undefined : this.form.network,
+        execution: this.form.execution || undefined,
         image: this.form.image || undefined,
         mounts,
         prompt: this.form.prompt || undefined,
@@ -650,6 +669,8 @@ function agentsPanel() {
       const s = this.settings;
       const body = {
         enabled: s.enabled, docker_bin: s.docker_bin, docker_runtime: s.docker_runtime || '',
+        container_engine: s.container_engine || 'auto', default_execution: s.default_execution || 'container',
+        allow_host_for_remote: !!s.allow_host_for_remote, host_shell: s.host_shell || '',
         default_image: s.default_image, default_network: s.default_network,
         run_as_host_user: s.run_as_host_user, memory_limit: s.memory_limit, cpu_limit: s.cpu_limit,
         pids_limit: Number(s.pids_limit) || 512, max_steps: Number(s.max_steps) || 40,

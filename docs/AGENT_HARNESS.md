@@ -1,8 +1,9 @@
 # Agent harness (coding agents on your own peer)
 
 The peer ships a coding-agent harness: a chat loop with tools (read/write/edit files,
-bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **every session inside a
-dedicated Docker container**. It is a personal desktop/mobile integration and lives
+bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **each session inside a
+dedicated container** (Docker, Podman or nerdctl) or, when you choose it, **directly on the
+computer** without a sandbox. It is a personal desktop/mobile integration and lives
 **outside clusters and swarms**: those stay inference-only. The agent's LLM calls go to the
 peer's own OpenAI-compatible proxy (`/v1/chat/completions`), so any model the peer can
 reach (local backend or mesh) can drive an agent.
@@ -15,7 +16,6 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
   caps needed by package managers), `no-new-privileges`, memory/CPU/pids limits, optional
   `--runtime` (e.g. `runsc` for gVisor), network `bridge` or `none`.
 - Default image `node:22-bookworm` (`MTRXAI_AGENT_IMAGE`, or `default_image` in config).
-  Docker binary: `MTRXAI_AGENT_DOCKER_BIN` (default `docker`, Podman works too).
 - `run_as_host_user`: run as the host uid:gid so files written to rw mounts keep your
   ownership.
 - Tools run with `docker exec` (argv, never string-interpolated). Output is capped at 256 KB,
@@ -23,6 +23,36 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
 - Approval modes: `auto`, `ask_writes` (default: write_file/edit_file/bash/schedule_task need
   approval) and `read_only` (only read tools are offered). "Always allow" switches the
   session to `auto`.
+
+## Container engines
+
+`container_engine` picks the engine: `auto` (default: Docker, then Podman, then nerdctl, first
+one that answers), `docker`, `podman` or `nerdctl`. `docker_bin` (or `MTRXAI_AGENT_DOCKER_BIN`)
+can name a specific CLI or full path; the plain default `docker` means "detect".
+
+Detection searches `PATH` and the standard install folders (Docker Desktop, Podman Desktop,
+Rancher Desktop, Homebrew, `~/.docker/bin`, …), so a peer started before the engine was
+installed, or from a shortcut with a short `PATH`, still finds it. The CLI's folder and the
+engine's helper folders are prepended to the child `PATH`: Docker Desktop's `docker.exe` on
+Windows re-executes `com.docker.cli.exe` and otherwise fails with
+`exec: "com.docker.cli.exe": executable file not found in %PATH%`. As a last resort the
+Docker Desktop CLI `com.docker.cli.exe` itself is used. Podman is probed with `podman info`
+(so a stopped Podman machine is reported) and gets `--userns=keep-id` with `run_as_host_user`.
+The result is cached and probed again when settings change, when `/info` is called, or when a
+container fails to start.
+
+## Running directly on the computer (host mode)
+
+`execution: "host"` on a session (or `default_execution: "host"` in settings) skips the
+container: tools run with the host's POSIX `sh` as the peer's user, in the session folder
+(the first mount's host path, or `<data_dir>/agent_workspaces/<id>` without one). On Windows
+this needs Git for Windows (`usr\bin\sh.exe` is found automatically; `host_shell` overrides
+it). MCP stdio servers start on the host too.
+
+There is **no isolation**: commands can read and change anything the user can, the network is
+the computer's own and read-only mounts are not enforced (the model is told to respect them).
+Keep `ask_writes` approvals for untrusted tasks. Paired devices (phones) can only start host
+sessions when `allow_host_for_remote` is enabled on the desktop.
 
 ## Mounts (Docker syntax)
 
@@ -102,6 +132,7 @@ for object detection, OCR and image questions (paired devices only, never swarms
 ## Tests
 
 - Unit: `cargo test -p peer --lib agent_harness`
+- Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
   skills, AGENTS.md, an MCP stdio server, todos, scheduling, speech-only swarm access, and

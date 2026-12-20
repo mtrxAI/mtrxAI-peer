@@ -126,6 +126,7 @@ jobs:
       matrix:
         test:
           - agent_compat
+          - agent_harness_host
           - agent_proxy_http
           - attestation
           - e2ee_security

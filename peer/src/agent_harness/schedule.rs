@@ -36,6 +36,9 @@ pub struct ScheduledTask {
     pub image: Option<String>,
     #[serde(default)]
     pub network: Option<String>,
+    /// Container or host execution (None = the peer's default at run time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<super::runtime::ExecutionMode>,
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
     #[serde(default)]
@@ -80,6 +83,8 @@ pub struct ScheduleRequest {
     pub image: Option<String>,
     #[serde(default)]
     pub network: Option<String>,
+    #[serde(default)]
+    pub execution: Option<super::runtime::ExecutionMode>,
     #[serde(default)]
     pub mounts: Option<Vec<MountRequest>>,
     #[serde(default)]
@@ -228,6 +233,7 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         model,
         image: req.image.clone().filter(|i| !i.trim().is_empty()),
         network: req.network.clone(),
+        execution: req.execution,
         mounts,
         approval_mode: req.approval_mode.clone(),
         mcp_servers: req.mcp_servers.clone(),
@@ -273,6 +279,9 @@ pub async fn update(h: &AgentHarness, id: &str, req: ScheduleRequest, remote_dev
     }
     if let Some(v) = req.network {
         task.network = Some(v);
+    }
+    if let Some(v) = req.execution {
+        task.execution = Some(v);
     }
     if let Some(m) = req.mounts {
         task.mounts = super::mounts::validate_mounts(
@@ -361,6 +370,7 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 mounts: mount_requests(&task.mounts),
                 workdir: None,
                 approval_mode: task.approval_mode.clone(),
+                execution: task.execution,
                 prompt: Some(task.prompt.clone()),
                 mcp_servers: task.mcp_servers.clone(),
                 schedule_id: Some(task.id.clone()),

@@ -2090,8 +2090,9 @@
               <span x-text="(isRemote() ? targetName() + ' is not reachable: ' : '') + infoError"></span>
             </div>
             <div x-show="info && !info.docker.available" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-              Docker is not available on <span x-text="targetName()"></span>: <span x-text="info && info.docker.error"></span>.
-              Agent sessions need Docker (or a compatible runtime) to run their sandbox.
+              No container engine (Docker, Podman or nerdctl) is reachable on <span x-text="targetName()"></span>: <span x-text="info && info.docker.error"></span>.
+              <span x-show="hostAvailable()">Container sessions won't start; you can still run sessions directly on this computer (choose it when creating a session).</span>
+              <span x-show="!hostAvailable()">Agent sessions need a container engine to run their sandbox<span x-show="!isRemote()">, or enable running directly on this computer in Settings</span>.</span>
             </div>
             <div x-show="info && !info.enabled" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
               The agent harness is disabled on <span x-text="targetName()"></span>.
@@ -2189,11 +2190,20 @@
                 </select>
               </label>
               <label class="block text-xs text-slate-400">Network
-                <select x-model="form.network" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm">
+                <select x-model="form.network" :disabled="form.execution === 'host'" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm disabled:opacity-50">
                   <option value="bridge">Internet (bridge)</option>
                   <option value="none">No network</option>
                 </select>
               </label>
+              <label class="col-span-2 block text-xs text-slate-400">Run in
+                <select x-model="form.execution" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm">
+                  <option value="container" x-text="'Isolated container' + (engineLabel() ? ' (' + engineLabel() + ')' : ' (no engine found)')"></option>
+                  <option value="host" :disabled="!hostAvailable()">Directly on this computer (no sandbox)</option>
+                </select>
+              </label>
+            </div>
+            <div x-show="form.execution === 'host'" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.
             </div>
             <button type="button" class="text-[11px] text-slate-500 hover:text-slate-300" @click="form.advanced = !form.advanced">Advanced</button>
             <div x-show="form.advanced" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -2395,8 +2405,18 @@
                     <select x-model="settings.default_network" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs">
                       <option value="bridge">bridge</option><option value="none">none</option>
                     </select></label>
-                  <label class="block text-xs text-slate-400">Docker CLI
+                  <label class="block text-xs text-slate-400">Container engine
+                    <select x-model="settings.container_engine" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs">
+                      <option value="auto">Auto (Docker, then Podman, then nerdctl)</option><option value="docker">Docker</option><option value="podman">Podman</option><option value="nerdctl">nerdctl</option>
+                    </select></label>
+                  <label class="block text-xs text-slate-400">Container CLI (name or full path; "docker" = detect)
                     <input x-model="settings.docker_bin" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
+                  <label class="block text-xs text-slate-400">Run new sessions
+                    <select x-model="settings.default_execution" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs">
+                      <option value="container">In an isolated container</option><option value="host">Directly on this computer (no sandbox)</option>
+                    </select></label>
+                  <label class="block text-xs text-slate-400">Host shell for direct sessions (optional; Windows: Git's sh.exe)
+                    <input x-model="settings.host_shell" placeholder="(auto)" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
                   <label class="block text-xs text-slate-400">OCI runtime (optional, e.g. runsc)
                     <input x-model="settings.docker_runtime" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" /></label>
                   <label class="block text-xs text-slate-400">Memory / CPUs / PIDs
@@ -2412,6 +2432,10 @@
                     </div></label>
                 </div>
                 <label class="flex items-center gap-2 text-xs text-slate-400"><input type="checkbox" x-model="settings.run_as_host_user" /> Run sandbox as my host user (keeps file ownership on rw mounts)</label>
+                <label class="flex items-center gap-2 text-xs text-slate-400"><input type="checkbox" x-model="settings.allow_host_for_remote" /> Let paired phones start sessions that run directly on this computer (no sandbox)</label>
+                <div class="text-[11px] text-slate-500" x-show="info && info.docker">
+                  Engine: <span x-text="engineLabel() || 'none found'"></span><span x-show="info && info.docker && info.docker.path" x-text="' · ' + (info && info.docker && info.docker.path)"></span>
+                </div>
                 <label class="block text-xs text-slate-400">Extra instructions for every session
                   <textarea x-model="settings.system_prompt_extra" rows="2" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs"></textarea></label>
 

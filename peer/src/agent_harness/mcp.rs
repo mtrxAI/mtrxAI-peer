@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -190,15 +190,11 @@ impl McpClient {
         validate_config(&config)?;
         let conn = match config.transport {
             McpTransport::Stdio => {
-                let mut cmd = Command::new(&spec.docker_bin);
-                cmd.arg("exec").arg("-i").args(["-w", &spec.workdir]);
-                for (k, v) in &config.env {
-                    cmd.arg("-e").arg(format!("{k}={v}"));
-                }
-                cmd.arg(&spec.container_name)
-                    .arg(config.command.as_deref().unwrap_or_default())
-                    .args(&config.args)
-                    .stdin(Stdio::piped())
+                let mut argv: Vec<&str> = vec![config.command.as_deref().unwrap_or_default()];
+                argv.extend(config.args.iter().map(String::as_str));
+                let env: Vec<(String, String)> = config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut cmd = super::sandbox::exec_command(spec, &argv, true, &env);
+                cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
                     .kill_on_drop(true);
