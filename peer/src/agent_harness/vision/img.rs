@@ -57,6 +57,25 @@ pub fn to_chw(img: &RgbImage, w: u32, h: u32, mean: [f32; 3], std: [f32; 3], bgr
     out
 }
 
+/// Scale to fit a `size`×`size` square keeping the aspect ratio, pad with grey (114) and lay out
+/// as a 1×3×size×size tensor in `[0, 1]`. Returns the data, the scale and the x/y padding.
+pub fn letterbox_chw(img: &RgbImage, size: u32) -> (Vec<f32>, f32, f32, f32) {
+    let scale = (size as f32 / img.width() as f32).min(size as f32 / img.height() as f32);
+    let nw = ((img.width() as f32 * scale).round() as u32).clamp(1, size);
+    let nh = ((img.height() as f32 * scale).round() as u32).clamp(1, size);
+    let resized = image::imageops::resize(img, nw, nh, FilterType::Triangle);
+    let (px, py) = ((size - nw) / 2, (size - nh) / 2);
+    let plane = (size * size) as usize;
+    let mut out = vec![114.0 / 255.0; 3 * plane];
+    for (x, y, p) in resized.enumerate_pixels() {
+        let i = ((y + py) * size + x + px) as usize;
+        for c in 0..3 {
+            out[c * plane + i] = p[c] as f32 / 255.0;
+        }
+    }
+    (out, scale, px as f32, py as f32)
+}
+
 pub fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
@@ -82,6 +101,16 @@ mod tests {
         assert!(decode_rgb(&png_b64(4, 4)).is_err());
         assert_eq!(split_data_url(&d, None).1, "image/png");
         assert_eq!(split_data_url(&b, Some("image/webp")).1, "image/webp");
+    }
+
+    #[test]
+    fn letterbox_pads_the_short_side() {
+        let img = RgbImage::from_pixel(40, 20, image::Rgb([255, 255, 255]));
+        let (data, scale, px, py) = letterbox_chw(&img, 20);
+        assert_eq!((scale, px, py), (0.5, 0.0, 5.0));
+        assert_eq!(data.len(), 3 * 400);
+        assert!((data[0] - 114.0 / 255.0).abs() < 1e-6); // top padding
+        assert!((data[10 * 20 + 10] - 1.0).abs() < 1e-6); // image centre
     }
 
     #[test]

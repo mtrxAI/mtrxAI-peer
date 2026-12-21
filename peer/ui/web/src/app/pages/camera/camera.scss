@@ -19,5 +19,5 @@ video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fil
 .modes { flex-wrap: wrap; }
 .modes mat-icon { width: 18px; height: 18px; vertical-align: -4px; }
 .result { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--app-border); padding-top: 10px; }
-.ans { white-space: pre-wrap; margin: 0; }
+.ans { margin: 0; }
 @media (max-width: 600px) { .sheet { top: auto; height: 85dvh; border-left: 0; border-top: 1px solid var(--app-border); border-radius: 16px 16px 0 0; } }

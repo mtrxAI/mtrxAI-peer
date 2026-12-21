@@ -320,6 +320,18 @@ function cameraPanel() {
       return [r.answer, r.ocr && r.ocr.text].filter(Boolean).join('\n\n');
     },
 
+    // Model answers are Markdown: render them sanitized, or as plain text if the libs did not load.
+    renderMd(text) {
+      try {
+        if (window.marked && window.DOMPurify) {
+          return DOMPurify.sanitize(marked.parse(text || '', { breaks: true, gfm: true }));
+        }
+      } catch (_) {}
+      const d = document.createElement('div');
+      d.textContent = text || '';
+      return d.innerHTML.replace(/\n/g, '<br>');
+    },
+
     async copy(text) {
       try { await navigator.clipboard.writeText(text || ''); } catch (_) {}
     },

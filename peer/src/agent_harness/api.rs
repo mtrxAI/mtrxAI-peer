@@ -83,9 +83,13 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/vision/detect", post(post_vision_detect))
         .route("/api/client/vision/ocr", post(post_vision_ocr))
         .route("/api/client/vision/analyze", post(post_vision_analyze))
+        .route("/api/client/vision/models", post(post_vision_import))
+        .route("/api/client/vision/models/:id", delete(delete_vision_model))
         .route("/assets/camera.js", get(camera_js))
         // Camera frames are sent as base64 JSON (up to ~2 MB).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
+        // Model uploads stream the raw body to disk (own size cap), so no body limit layer.
+        .route("/api/client/vision/uploads", axum::routing::put(put_vision_upload))
         .with_state(state)
 }
 
@@ -230,7 +234,13 @@ async fn put_config(
         cfg.enabled = v;
     }
     if let Some(v) = u.docker_bin.filter(|s| !s.trim().is_empty()) {
-        cfg.docker_bin = v.trim().to_string();
+        // Quotes are common when a path is copied from Explorer or `where.exe`.
+        let v = v.trim().trim_matches('"').trim().to_string();
+        let looks_like_path = v.contains('/') || v.contains('\\');
+        if looks_like_path && !std::path::Path::new(&v).is_file() {
+            return Err(bad(format!("container runtime '{v}' does not exist")));
+        }
+        cfg.docker_bin = v;
     }
     if let Some(v) = u.container_engine {
         cfg.container_engine = v;
@@ -311,10 +321,20 @@ async fn put_config(
         }
         vi.score_threshold = vi.score_threshold.clamp(0.05, 0.99);
         vi.threads = vi.threads.min(64);
-        if vision::catalog::detect_model(&vi.detect_model).is_none() {
+        let vdir = vision::catalog::vision_dir(&vi);
+        if vision::catalog::detect_model(&vdir, &vi.detect_model).is_none() {
             return Err(bad(format!("unknown detection model '{}'", vi.detect_model)));
         }
-        if vision::catalog::ocr_model(&vi.ocr_model).is_none() {
+        vi.accelerator = vi.accelerator.trim().to_lowercase();
+        if !vision::accel::valid(&vi.accelerator) {
+            return Err(bad(format!(
+                "unknown accelerator '{}' (one of {})",
+                vi.accelerator,
+                vision::accel::CHOICES.join(", ")
+            )));
+        }
+        vi.gpu_device = vi.gpu_device.min(64);
+        if vision::catalog::ocr_model(&vdir, &vi.ocr_model).is_none() {
             return Err(bad(format!("unknown OCR model '{}'", vi.ocr_model)));
         }
         for m in [&mut vi.chat_model, &mut vi.text_model] {
@@ -755,6 +775,68 @@ async fn get_vision_status(State(state): State<ProxyState>) -> ApiResult {
 async fn post_vision_prepare(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
     local_only(&headers)?;
     let v = vision::prepare(&state).await.map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(v))
+}
+
+/// Raw model file upload (the browser sends the file as the request body). Returns an id for
+/// `POST /api/client/vision/models`.
+async fn put_vision_upload(State(state): State<ProxyState>, headers: HeaderMap, body: axum::body::Body) -> ApiResult {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    local_only(&headers)?;
+    let cfg = super::harness(&state).config.read().await.vision.clone();
+    let dir = vision::catalog::vision_dir(&cfg);
+    let (id, path) = vision::custom::new_upload(&dir).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut file = tokio::fs::File::create(&path)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut stream = body.into_data_stream();
+    let mut bytes = 0u64;
+    let result: Result<(), (StatusCode, Json<Value>)> = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| bad(format!("upload interrupted: {e}")))?;
+            bytes += chunk.len() as u64;
+            if bytes > vision::custom::MAX_MODEL_BYTES {
+                return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "the file is larger than 2 GB"));
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        file.flush()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    }
+    .await;
+    drop(file);
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(e);
+    }
+    if bytes == 0 {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(bad("the file is empty"));
+    }
+    Ok(Json(json!({"upload_id": id, "bytes": bytes})))
+}
+
+async fn post_vision_import(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(req): Json<vision::custom::ImportRequest>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let v = vision::import(&state, req).await.map_err(bad)?;
+    Ok(Json(v))
+}
+
+async fn delete_vision_model(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let v = vision::delete_model(&state, &id).await.map_err(bad)?;
     Ok(Json(v))
 }
 
