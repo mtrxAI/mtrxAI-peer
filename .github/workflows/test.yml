@@ -138,6 +138,7 @@ jobs:
           - llm_server_integrations
           - network_controls
           - network_models
+          - network_tasks
           - ollama_client
           - sealed_inference
           - swarm_mode
