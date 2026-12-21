@@ -1711,7 +1711,27 @@ struct ChatModelsResponse {
     models: Vec<crate::chat_models::ChatModelEntry>,
 }
 
-async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResponse> {
+#[derive(Deserialize)]
+struct ChatModelsQuery {
+    /// `camera`: only models that may receive camera images. Default: chat text.
+    data: Option<String>,
+}
+
+/// Models the chat picker offers: those that may receive the data, per "Where it runs".
+async fn get_chat_models(
+    State(state): State<ProxyState>,
+    axum::extract::Query(q): axum::extract::Query<ChatModelsQuery>,
+) -> Json<ChatModelsResponse> {
+    use crate::agent_harness::policy;
+    let kind = policy::DataKind::parse(q.data.as_deref());
+    let scope = policy::scope(&state, kind, None).await;
+    let mut models = chat_model_entries(&state).await;
+    models.retain(|m| scope.allows_model(m));
+    Json(ChatModelsResponse { models })
+}
+
+/// Every chat model this peer can reach, wherever it runs.
+pub async fn chat_model_entries(state: &ProxyState) -> Vec<crate::chat_models::ChatModelEntry> {
     let cfg = state.client_config.read().await.clone();
     let (local_models, network_models, clusters, swarms) = {
         let app = state.shared_state.lock().await;
@@ -1732,6 +1752,9 @@ async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResp
         crate::chat_models::build_chat_models(&local_models, &network_models, &servers);
 
     for entry in &mut models {
+        if let Some(server) = llm_servers.iter().find(|s| Some(&s.id) == entry.server_id.as_ref()) {
+            entry.cloud = crate::agent_harness::policy::endpoint_is_cloud(&server.url);
+        }
         if entry.source_kind == "cluster" {
             if let Some(c) = clusters.iter().find(|c| c.cluster_id == entry.source_label) {
                 if let Some(name) = c.name.as_deref().filter(|n| !n.is_empty()) {
@@ -1747,7 +1770,7 @@ async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResp
         }
     }
 
-    Json(ChatModelsResponse { models })
+    models
 }
 
 #[derive(Serialize)]

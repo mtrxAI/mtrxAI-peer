@@ -375,10 +375,9 @@ impl SwarmManager {
         let models_by_swarm = self.swarm_network_models.lock().await.clone();
         let mut state = self.shared_state.lock().await;
         for swarm in &mut state.swarms {
-            swarm.network_models = models_by_swarm
-                .get(&swarm.swarm_id)
-                .cloned()
-                .unwrap_or_default();
+            swarm.network_models = crate::agent_harness::policy::chat_models_of(
+                models_by_swarm.get(&swarm.swarm_id),
+            );
         }
     }
 }

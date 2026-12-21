@@ -5,10 +5,11 @@
 //! per-device secret, binds the device to its link identity on first use, and replays the call on
 //! its own local API (allow-listed paths only), returning `{status, body}`.
 //!
-//! The only thing exposed on the swarm transport is speech (STT/TTS), which — like LLMs — is
-//! inference and can be shared with swarm members when the owner opts in.
+//! Members of clusters and swarms can only reach the inference tasks (detection, OCR, STT, TTS)
+//! the owner offers on that network ([`super::policy`]); agent control is never exposed there.
 
 use super::config::{now_secs, PairedDevice, RemotePeer};
+use super::policy::{self, NetworkRef, Scope, Task};
 use super::AgentHarness;
 use crate::llm_proxy::ProxyState;
 use base64::Engine;
@@ -26,15 +27,16 @@ use std::time::Duration;
 pub enum Transport {
     /// Dedicated device link; `peer` is the caller's link identity (noise-authenticated).
     DeviceLink { peer: String },
-    /// Swarm inference transport: speech only, never agent control.
-    Swarm,
+    /// Inference transport of a cluster or swarm: offered tasks only, never agent control.
+    Network(NetworkRef),
 }
 
 pub const CONTROL_PATH: &str = "/mtrxai/control/v1";
-pub const CONTROL_MODEL: &str = "mtrxai-control";
 pub const PAIRING_PREFIX: &str = "mtrxai-pair:";
 /// Header set on control requests replayed on the local API.
 pub const REMOTE_DEVICE_HEADER: &str = "x-mtrxai-remote-device";
+/// Value of [`REMOTE_DEVICE_HEADER`] for cluster and swarm members.
+pub const NETWORK_CALLER: &str = "network";
 const MAX_CLOCK_SKEW_SECS: u64 = 300;
 /// Unclaimed pairing codes expire.
 const PAIRING_TTL_SECS: u64 = 30 * 60;
@@ -58,6 +60,10 @@ pub struct ControlEnvelope {
     pub body: String,
     #[serde(default)]
     pub sig: Option<String>,
+    /// Where the calling device lets its data go ([`policy::Ceiling`]). Not part of the signature,
+    /// so that older desktops still accept the call; the link itself is authenticated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<String>,
 }
 
 impl ControlEnvelope {
@@ -109,25 +115,20 @@ pub fn random_secret() -> String {
 // Allow-list of local API calls a paired device may make.
 // ---------------------------------------------------------------------------------------------
 
-/// What an unauthenticated / authenticated caller may reach.
+/// What a network member (`authenticated: false`) or a paired device may reach.
 pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bool {
     let p = path.split('?').next().unwrap_or("");
     if p.contains("..") || p.contains("//") {
         return false;
     }
     let m = method.to_ascii_uppercase();
-    let speech = m == "POST"
-        && (p == "/api/client/speech/transcribe" || p == "/api/client/speech/synthesize");
-    if !authenticated {
-        return speech;
-    }
-    if speech {
+    if Task::from_call(&m, path).is_some() {
         return true;
     }
-    // Camera vision: paired devices only (images never go to swarm members).
-    if m == "POST"
-        && matches!(p, "/api/client/vision/detect" | "/api/client/vision/ocr" | "/api/client/vision/analyze")
-    {
+    if !authenticated {
+        return false;
+    }
+    if m == "POST" && p == "/api/client/vision/analyze" {
         return true;
     }
     if m == "GET" && p == "/api/client/vision/status" {
@@ -232,8 +233,20 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
     if !remote_route_allowed(&env.method, &env.path, authenticated) {
         return control_error(403, "this call is not allowed remotely");
     }
-    if !authenticated && !cfg.speech.share_with_swarm {
-        return control_error(403, "this peer does not share speech services");
+    if let Transport::Network(net) = &transport {
+        let Some(task) = Task::from_call(&env.method, &env.path) else {
+            return control_error(403, "this call is not allowed remotely");
+        };
+        let shared = {
+            let client = state.client_config.read().await;
+            policy::shares(&cfg, &client, task, net)
+        };
+        if !shared {
+            return control_error(403, &format!("this peer does not share {} here", task.model()));
+        }
+        if !policy::can_serve(&cfg, task) {
+            return control_error(503, &format!("{} is not available on this peer", task.model()));
+        }
     }
 
     let url = format!("{}{}", h.local_base_url(), env.path);
@@ -242,7 +255,10 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
     let mut req = h
         .http
         .request(method, url)
-        .header(REMOTE_DEVICE_HEADER, device_id.clone().unwrap_or_else(|| "swarm".into()));
+        .header(REMOTE_DEVICE_HEADER, device_id.clone().unwrap_or_else(|| NETWORK_CALLER.into()));
+    if let (true, Some(c)) = (authenticated, &env.ceiling) {
+        req = req.header(policy::DATA_CEILING_HEADER, policy::Ceiling::decode(c).encode());
+    }
     if !env.body.is_empty() {
         req = req
             .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -253,7 +269,12 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
             let status = res.status().as_u16();
             let text = res.text().await.unwrap_or_default();
             let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
-            json!({"status": status, "body": body}).to_string()
+            let mut out = json!({"status": status, "body": body});
+            if !authenticated {
+                // Lets the caller name the peer and keep using it for the next frames.
+                out["peer_id"] = json!(state.shared_state.lock().await.peer_id);
+            }
+            out.to_string()
         }
         Err(e) => control_error(502, &format!("local call failed: {e}")),
     }
@@ -276,21 +297,23 @@ async fn mark_device_seen(h: &AgentHarness, device_id: &str, link_peer: &str, no
     }
 }
 
-/// Swarm entry point (speech only), as a single-chunk stream for
-/// [`crate::llm_proxy::ProxyState::forward_chat_stream`].
+/// Cluster/swarm entry point (offered tasks only), as a single-chunk stream for
+/// [`crate::llm_proxy::ProxyState::forward_network_stream`].
 pub async fn control_stream(
     state: &ProxyState,
     body: &Value,
+    net: Option<&NetworkRef>,
 ) -> std::pin::Pin<
     Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send>,
 > {
-    let text = match serde_json::from_value::<ControlEnvelope>(body.clone()) {
-        Ok(mut env) => {
-            // Device signatures are meaningless here; swarm callers are always anonymous.
+    let text = match (serde_json::from_value::<ControlEnvelope>(body.clone()), net) {
+        (Ok(mut env), Some(net)) => {
+            // Device signatures are meaningless here; network callers are always anonymous.
             env.device_id = None;
-            handle_control(state, &env, Transport::Swarm).await
+            handle_control(state, &env, Transport::Network(net.clone())).await
         }
-        Err(e) => control_error(400, &format!("invalid control envelope: {e}")),
+        (Ok(_), None) => control_error(403, "this call is not allowed on this transport"),
+        (Err(e), _) => control_error(400, &format!("invalid control envelope: {e}")),
     };
     Box::pin(futures_util::stream::once(async move {
         Ok(axum::body::Bytes::from(text))
@@ -419,16 +442,16 @@ pub async fn add_remote(state: &ProxyState, code: &str, name: Option<String>) ->
 // Consumer side (phone)
 // ---------------------------------------------------------------------------------------------
 
-/// One in-flight swarm call per peer: the swarm E2EE path keeps a single active stream per
-/// consumer, so concurrent calls would supersede each other.
+/// One in-flight call per network: the swarm E2EE path keeps a single active stream per
+/// consumer, so concurrent calls to the same peer would supersede each other.
 static CALL_LOCKS: Lazy<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-fn call_lock(peer_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+fn call_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     CALL_LOCKS
         .lock()
         .expect("call locks")
-        .entry(peer_id.to_string())
+        .entry(key.to_string())
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
 }
@@ -449,55 +472,118 @@ fn new_envelope(method: &str, path: &str, body: Option<&Value>) -> ControlEnvelo
         path: path.to_string(),
         body: body.map(|b| b.to_string()).unwrap_or_default(),
         sig: None,
+        ceiling: None,
     }
 }
 
-/// Anonymous speech call to a swarm peer (inference transport).
-pub async fn call_swarm_speech(
+/// Peer that last answered a task on a network. Reusing it keeps the open connection for live video
+/// instead of asking the lobby for a peer on every frame.
+static LAST_PROVIDER: Lazy<std::sync::Mutex<HashMap<(NetworkRef, Task), String>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Result of a task run by a network member.
+pub struct NetworkAnswer {
+    pub response: RemoteResponse,
+    pub peer_id: Option<String>,
+}
+
+/// Run `task` on a member of `net`. `scope` must allow that network: this is the last check before
+/// camera or voice data leaves the user's devices.
+pub async fn call_network_task(
     state: &ProxyState,
-    peer_id: &str,
-    swarm_id: &str,
-    path: &str,
+    scope: &Scope,
+    net: &NetworkRef,
+    task: Task,
     body: &Value,
-) -> Result<RemoteResponse, String> {
-    if !remote_route_allowed("POST", path, false) {
-        return Err("only speech calls are allowed over swarms".into());
+) -> Result<NetworkAnswer, String> {
+    let key = (net.clone(), task);
+    let last = LAST_PROVIDER.lock().expect("providers").get(&key).cloned();
+    if let Some(peer) = last {
+        match call_network_peer(state, scope, net, task, Some(peer), body).await {
+            Ok(a) if a.response.status < 300 || a.response.status == 400 => return Ok(a),
+            // Gone, busy or no longer sharing: let the network pick another peer.
+            _ => {
+                LAST_PROVIDER.lock().expect("providers").remove(&key);
+            }
+        }
     }
-    let env = new_envelope("POST", path, Some(body));
-    let envelope = serde_json::to_value(&env).map_err(|e| e.to_string())?;
-    let lock = call_lock(peer_id);
+    let answer = call_network_peer(state, scope, net, task, None, body).await?;
+    if let (true, Some(peer)) = (answer.response.status < 300, &answer.peer_id) {
+        LAST_PROVIDER.lock().expect("providers").insert(key, peer.clone());
+    }
+    Ok(answer)
+}
+
+/// Like [`call_network_task`] for one given peer (`None`: chosen by the network).
+pub async fn call_network_peer(
+    state: &ProxyState,
+    scope: &Scope,
+    net: &NetworkRef,
+    task: Task,
+    peer_id: Option<String>,
+    body: &Value,
+) -> Result<NetworkAnswer, String> {
+    if scope.kind != task.data() || !scope.allows_network(net) {
+        return Err(scope.network_blocked(task.model()));
+    }
+    let mut envelope = serde_json::to_value(new_envelope("POST", task.path(), Some(body))).map_err(|e| e.to_string())?;
+    // Providers match the request against the model the connection was approved for.
+    envelope["model"] = json!(task.model());
+    let lock = call_lock(&format!("{}:{}", net.kind(), net.id()));
     let _guard = lock.lock().await;
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let (cluster_id, swarm_id) = match net {
+        NetworkRef::Cluster(id) => (Some(id.clone()), None),
+        NetworkRef::Swarm(id) => (None, Some(id.clone())),
+    };
     let cmd = crate::shared::ProxyRequestCommand {
-        target_peer: Some(peer_id.to_string()),
-        model: CONTROL_MODEL.to_string(),
+        target_peer: peer_id,
+        model: task.model().to_string(),
         path: CONTROL_PATH.to_string(),
         body: envelope,
         response_tx: tx,
-        cluster_id: None,
-        swarm_id: Some(swarm_id.to_string()),
+        cluster_id,
+        swarm_id,
     };
-    let sender = state.shared_state.lock().await.swarm_proxy_request_tx.clone();
+    let sender = {
+        let app = state.shared_state.lock().await;
+        match net {
+            NetworkRef::Cluster(_) => app.proxy_request_tx.clone(),
+            NetworkRef::Swarm(_) => app.swarm_proxy_request_tx.clone(),
+        }
+    };
     sender
         .send(cmd)
         .await
-        .map_err(|_| "swarm transport is not running".to_string())?;
+        .map_err(|_| format!("the {} transport is not running", net.kind()))?;
     let mut buf = String::new();
     let collect = async {
         while let Some(item) = rx.recv().await {
-            match item {
-                Ok(chunk) => buf.push_str(&chunk),
-                Err(e) => return Err(e),
-            }
+            buf.push_str(&item?);
         }
-        Ok(())
+        Ok::<(), String>(())
     };
     match tokio::time::timeout(REMOTE_CALL_TIMEOUT, collect).await {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(format!("swarm peer unreachable: {e}")),
-        Err(_) => return Err("swarm peer did not answer in time".into()),
+        Ok(Err(e)) => return Err(format!("peer unreachable: {e}")),
+        Err(_) => return Err("the peer did not answer in time".into()),
     }
-    parse_control_response(&buf)
+    let peer_id = serde_json::from_str::<Value>(buf.trim())
+        .ok()
+        .and_then(|v| v.get("peer_id").and_then(|p| p.as_str()).map(str::to_string));
+    Ok(NetworkAnswer {
+        response: parse_control_response(&buf)?,
+        peer_id,
+    })
+}
+
+/// Error message of a failed remote call.
+pub fn error_text(res: &RemoteResponse) -> String {
+    res.body
+        .get("error")
+        .and_then(|e| e.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| res.body.to_string())
 }
 
 pub fn parse_control_response(buf: &str) -> Result<RemoteResponse, String> {
@@ -511,6 +597,17 @@ pub fn parse_control_response(buf: &str) -> Result<RemoteResponse, String> {
     Ok(RemoteResponse { status, body: v.get("body").cloned().unwrap_or(Value::Null) })
 }
 
+/// Call that carries camera or voice data to a paired remote, which must respect `scope` too.
+pub async fn call_remote_scoped(
+    state: &ProxyState,
+    remote: &RemotePeer,
+    path: &str,
+    body: &Value,
+    scope: &Scope,
+) -> Result<RemoteResponse, String> {
+    call_remote_with(state, remote, "POST", path, Some(body), Some(scope.ceiling().encode())).await
+}
+
 /// Signed call to a paired remote over the device link.
 pub async fn call_remote(
     state: &ProxyState,
@@ -519,9 +616,31 @@ pub async fn call_remote(
     path: &str,
     body: Option<&Value>,
 ) -> Result<RemoteResponse, String> {
+    // A call relayed for the UI (camera page driving the desktop directly) carries data too.
+    let kind = match path.split('?').next().unwrap_or("") {
+        p if p.starts_with("/api/client/vision/") => Some(policy::DataKind::Camera),
+        p if p.starts_with("/api/client/speech/") => Some(policy::DataKind::Voice),
+        _ => None,
+    };
+    let ceiling = match kind {
+        Some(k) => Some(policy::scope(state, k, None).await.ceiling().encode()),
+        None => None,
+    };
+    call_remote_with(state, remote, method, path, body, ceiling).await
+}
+
+async fn call_remote_with(
+    state: &ProxyState,
+    remote: &RemotePeer,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    ceiling: Option<String>,
+) -> Result<RemoteResponse, String> {
     let link = super::link::get().ok_or("the device link is not running on this peer")?;
     let mut env = new_envelope(method, path, body);
     env.device_id = Some(remote.device_id.clone());
+    env.ceiling = ceiling;
     env.sign(&remote.secret);
     let text = link.call(&remote.link_peer_id, &remote.addrs, env).await?;
     // Remember fresh addresses (e.g. the desktop changed network) for next time.
@@ -564,6 +683,7 @@ mod tests {
             path: "/api/client/agent/sessions".into(),
             body: "{\"a\":1}".into(),
             sig: None,
+            ceiling: None,
         };
         env.sign(&secret);
         assert!(env.verify(&secret));
@@ -617,7 +737,10 @@ mod tests {
         assert!(remote_route_allowed("POST", "/api/client/vision/detect", true));
         assert!(remote_route_allowed("GET", "/api/client/vision/status", true));
         assert!(!remote_route_allowed("POST", "/api/client/vision/prepare", true));
-        assert!(!remote_route_allowed("POST", "/api/client/vision/detect", false), "never over swarms");
+        assert!(remote_route_allowed("POST", "/api/client/vision/detect", false));
+        assert!(!remote_route_allowed("POST", "/api/client/vision/analyze", false), "own devices only");
+        assert!(!remote_route_allowed("GET", "/api/client/vision/status", false));
+        assert!(!remote_route_allowed("POST", "/api/client/vision/detect?x=1", false));
     }
 
     #[test]

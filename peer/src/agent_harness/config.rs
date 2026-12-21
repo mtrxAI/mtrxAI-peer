@@ -90,6 +90,9 @@ pub struct AgentHarnessConfig {
     /// Camera vision: object detection, OCR and image questions.
     #[serde(default)]
     pub vision: VisionConfig,
+    /// Where camera, voice and text may be processed, and what this peer offers to others.
+    #[serde(default)]
+    pub inference: super::policy::InferencePolicy,
     /// MCP servers offered to agent sessions.
     #[serde(default)]
     pub mcp_servers: Vec<super::mcp::McpServerConfig>,
@@ -346,12 +349,22 @@ pub fn workspaces_dir() -> PathBuf {
 
 pub fn load() -> AgentHarnessConfig {
     match std::fs::read_to_string(config_path()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+        Ok(s) => parse(&s).unwrap_or_else(|e| {
             eprintln!("⚠️  agent_harness.json is invalid ({e}); using defaults");
             AgentHarnessConfig::default()
         }),
         Err(_) => AgentHarnessConfig::default(),
     }
+}
+
+fn parse(s: &str) -> serde_json::Result<AgentHarnessConfig> {
+    let raw: serde_json::Value = serde_json::from_str(s)?;
+    let has_policy = raw.get("inference").is_some();
+    let mut cfg: AgentHarnessConfig = serde_json::from_value(raw)?;
+    if !has_policy {
+        super::policy::migrate(&mut cfg);
+    }
+    Ok(cfg)
 }
 
 pub fn save(cfg: &AgentHarnessConfig) -> std::io::Result<()> {
@@ -397,6 +410,16 @@ mod tests {
         assert!(cfg.vision.enabled && cfg.vision.use_paired_remotes);
         assert!(!cfg.vision.endpoint.is_configured());
         assert_eq!(cfg.vision.detect_model, "rfdetr-nano-int8");
+    }
+
+    #[test]
+    fn older_files_get_a_policy_once() {
+        let old = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}}"#;
+        let cfg = parse(old).unwrap();
+        assert!(cfg.inference.voice.cloud && !cfg.inference.camera.cloud);
+        // A saved choice is never overridden.
+        let saved = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}, "inference": {}}"#;
+        assert!(!parse(saved).unwrap().inference.voice.cloud);
     }
 
     #[test]

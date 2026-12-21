@@ -781,7 +781,11 @@ async fn dispatch_cluster_encrypted_proxy_body(
             return;
         }
 
-        match proxy_state.forward_chat_stream(&path, &body, &model).await {
+        let net = crate::agent_harness::policy::NetworkRef::Cluster(cluster_id.clone());
+        match proxy_state
+            .forward_network_stream(&path, &body, &model, Some(&net))
+            .await
+        {
             Ok(mut stream) => {
                 let mut response_buffer = String::new();
                 let mut pending_send = String::new();

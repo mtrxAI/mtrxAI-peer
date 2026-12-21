@@ -367,6 +367,7 @@ pub async fn run() -> anyhow::Result<()> {
         local_models: Vec::new(),
         local_models_full: Vec::new(),
         network_models: Vec::new(),
+        network_tasks: Vec::new(),
         proxy_request_tx: proxy_cmd_tx,
         model_start_tx,
         connection_tx,

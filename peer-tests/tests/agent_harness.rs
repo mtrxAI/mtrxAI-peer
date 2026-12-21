@@ -325,7 +325,7 @@ async fn agent_runs_tools_in_docker_with_ro_and_rw_mounts() {
 
     harness_features(&server, &http, &base, &rw).await;
     multi_model_mode(&server, &http, &base, &rw).await;
-    swarm_is_speech_only(&state, &http, &base).await;
+    swarm_reaches_offered_tasks_only(&state, &http, &base).await;
     device_link_between_processes(&http, &base, &tmp).await;
     device_link_through_relay(&http, &base, &tmp).await;
     let _ = std::fs::remove_dir_all(&tmp);
@@ -333,9 +333,10 @@ async fn agent_runs_tools_in_docker_with_ro_and_rw_mounts() {
 
 async fn control(state: &ProxyState, env: &Value) -> Value {
     use futures_util::StreamExt;
-    // Entry point used by every swarm transport on the provider side.
+    // Entry point used by every cluster and swarm transport on the provider side.
+    let net = peer::agent_harness::policy::NetworkRef::Swarm("swarm-1".into());
     let mut stream = state
-        .forward_chat_stream(peer::agent_harness::remote::CONTROL_PATH, env, "mtrxai-control")
+        .forward_network_stream(peer::agent_harness::remote::CONTROL_PATH, env, "", Some(&net))
         .await
         .unwrap();
     let mut buf = Vec::new();
@@ -355,6 +356,7 @@ fn envelope(device: Option<(&str, &str)>, method: &str, path: &str, body: &str) 
         path: path.into(),
         body: body.into(),
         sig: None,
+        ceiling: None,
     };
     if let Some((_, secret)) = device {
         env.sign(secret);
@@ -363,7 +365,7 @@ fn envelope(device: Option<(&str, &str)>, method: &str, path: &str, body: &str) 
 }
 
 /// Swarms carry inference only: agent control is refused there, even when signed.
-async fn swarm_is_speech_only(state: &ProxyState, http: &reqwest::Client, base: &str) {
+async fn swarm_reaches_offered_tasks_only(state: &ProxyState, http: &reqwest::Client, base: &str) {
     let pairing = create_pairing(http, base).await;
     let p = peer::agent_harness::remote::decode_pairing(&pairing).unwrap();
     let env = envelope(Some((&p.device_id, &p.secret)), "GET", "/api/client/agent/sessions", "");

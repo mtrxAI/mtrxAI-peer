@@ -3,6 +3,7 @@
 //! work through the existing middleware).
 
 use super::config::{AgentHarnessConfig, ApprovalMode, SpeechConfig, VisionConfig};
+use super::policy::{self, Caller, InferencePolicy};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
 use super::vision;
@@ -49,6 +50,7 @@ pub fn router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/client/agent/info", get(get_info))
         .route("/api/client/agent/config", get(get_config).put(put_config))
+        .route("/api/client/agent/inference", get(get_inference))
         .route("/api/client/agent/browse", get(get_browse))
         .route("/api/client/agent/sessions", get(list_sessions).post(create_session))
         .route("/api/client/agent/sessions/:id", get(get_session).delete(delete_session))
@@ -192,6 +194,12 @@ async fn get_config(State(state): State<ProxyState>, headers: HeaderMap) -> ApiR
     Ok(Json(redacted_config(&cfg)))
 }
 
+/// Networks and engines behind the "Where it runs" settings.
+async fn get_inference(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
+    local_only(&headers)?;
+    Ok(Json(policy::overview(&state).await))
+}
+
 /// Editable settings (pairings/remotes are managed through their own endpoints).
 #[derive(Debug, Deserialize)]
 struct ConfigUpdate {
@@ -216,6 +224,7 @@ struct ConfigUpdate {
     system_prompt_extra: Option<String>,
     speech: Option<SpeechConfig>,
     vision: Option<VisionConfig>,
+    inference: Option<InferencePolicy>,
     mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     skills_dir: Option<String>,
     relay_addrs: Option<Vec<String>>,
@@ -342,6 +351,9 @@ async fn put_config(
         }
         cfg.vision = vi;
     }
+    if let Some(inf) = u.inference {
+        cfg.inference = inf;
+    }
     if let Some(servers) = u.mcp_servers {
         let mut names = std::collections::HashSet::new();
         for sc in &servers {
@@ -367,9 +379,13 @@ async fn put_config(
         }
         cfg.relay_addrs = r.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
     }
+    // Networks left behind, or that turned public, must be ticked again on purpose.
+    policy::prune_networks(&mut cfg.inference, &*state.client_config.read().await);
     h.save_config(cfg.clone())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // What this peer offers may have changed: announce it again.
+    state.bump_cluster_state();
     Ok(Json(redacted_config(&cfg)))
 }
 
@@ -739,7 +755,7 @@ async fn post_transcribe(
     headers: HeaderMap,
     Json(req): Json<TranscribeRequest>,
 ) -> ApiResult {
-    let r = speech::transcribe(&state, req, remote_device(&headers).is_some())
+    let r = speech::transcribe(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -750,7 +766,7 @@ async fn post_synthesize(
     headers: HeaderMap,
     Json(req): Json<SynthesizeRequest>,
 ) -> ApiResult {
-    let r = speech::synthesize(&state, req, remote_device(&headers).is_some())
+    let r = speech::synthesize(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -845,7 +861,7 @@ async fn post_vision_detect(
     headers: HeaderMap,
     Json(req): Json<DetectRequest>,
 ) -> ApiResult {
-    let r = vision::detect(&state, req, remote_device(&headers).is_some())
+    let r = vision::detect(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -856,7 +872,7 @@ async fn post_vision_ocr(
     headers: HeaderMap,
     Json(req): Json<OcrRequest>,
 ) -> ApiResult {
-    let r = vision::ocr(&state, req, remote_device(&headers).is_some())
+    let r = vision::ocr(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -867,7 +883,7 @@ async fn post_vision_analyze(
     headers: HeaderMap,
     Json(req): Json<AnalyzeRequest>,
 ) -> ApiResult {
-    let r = vision::analyze(&state, req, remote_device(&headers).is_some())
+    let r = vision::analyze(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))

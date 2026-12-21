@@ -373,7 +373,7 @@ async fn execute_model_start_task(
     >,
     shared_state: SharedState,
     proxy_state: Arc<crate::llm_proxy::ProxyState>,
-    _cluster_id: String,
+    cluster_id: String,
     _gpu_probe: GpuProbeMode,
     req_id: &str,
     model: &str,
@@ -439,9 +439,12 @@ async fn execute_model_start_task(
             collisions: Vec::new(),
         };
         let cfg = proxy_state.client_config.read().await;
-        let (advertised_models, _) =
+        let (mut advertised_models, _) =
             crate::llm_registry::filter_models_for_cluster_advertisement(&merged, &cfg);
         drop(cfg);
+        let net = crate::agent_harness::policy::NetworkRef::Cluster(cluster_id.to_string());
+        advertised_models
+            .extend(crate::agent_harness::policy::advertised_tasks(&proxy_state, &net).await);
 
         let mut state = shared_state.lock().await;
         state.local_models = snapshot.model_names.clone();
@@ -832,10 +835,9 @@ impl WebRTCManager {
         let mut state = self.shared_state.lock().await;
         state.clusters = statuses;
         for cluster in &mut state.clusters {
-            cluster.network_models = models_by_cluster
-                .get(&cluster.cluster_id)
-                .cloned()
-                .unwrap_or_default();
+            cluster.network_models = crate::agent_harness::policy::chat_models_of(
+                models_by_cluster.get(&cluster.cluster_id),
+            );
         }
     }
 
@@ -925,7 +927,13 @@ impl WebRTCManager {
             return Ok(());
         }
 
-        if self.proxy_state.llm_registry.inner.attached_count().await == 0 {
+        let tasks = crate::agent_harness::policy::advertised_tasks(
+            &self.proxy_state,
+            &crate::agent_harness::policy::NetworkRef::Cluster(self.cluster_id.clone()),
+        )
+        .await;
+
+        if tasks.is_empty() && self.proxy_state.llm_registry.inner.attached_count().await == 0 {
             let mut state = self.shared_state.lock().await;
             let last_hash = state.last_advertised_hash.clone();
             let gpu_host = state.last_gpu_host.clone();
@@ -978,9 +986,10 @@ impl WebRTCManager {
             .await?;
 
         let cfg = self.proxy_state.client_config.read().await;
-        let (advertised_models, _advertised_names) =
+        let (mut advertised_models, _advertised_names) =
             crate::llm_registry::filter_models_for_cluster_advertisement(&snapshot, &cfg);
         drop(cfg);
+        advertised_models.extend(tasks);
 
         let hash = catalog_hash(&advertised_models, &snapshot.gpu_host);
         if !force && last_hash.as_deref() == Some(hash.as_str()) {
@@ -2386,6 +2395,9 @@ fn record_token_usage_local(
     completion_tokens: u32,
     total_tokens: u32,
 ) {
+    if crate::agent_harness::policy::is_task_model(&model) {
+        return;
+    }
     let role = role.to_string();
     tokio::spawn(async move {
         if let Err(e) = tx_store
@@ -2699,6 +2711,7 @@ fn setup_data_channel_handlers(
                                         usage.completion_tokens,
                                         usage.total_tokens,
                                     );
+                                    let is_task = crate::agent_harness::policy::is_task_model(&model);
                                     let report = ProtocolMessage::ReportTokenUsage {
                                         req_id: req_id.clone(),
                                         role: "consumer".to_string(),
@@ -2713,7 +2726,7 @@ fn setup_data_channel_handlers(
                                         bytes_received: meta.bytes_received,
                                         duration_ms: meta.started_at.elapsed().as_millis() as u64,
                                     };
-                                    if let Ok(text) = serde_json::to_string(&report) {
+                                    if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                         let _ = ws_write_msg
                                             .lock()
                                             .await
@@ -2900,6 +2913,7 @@ fn setup_data_channel_handlers(
                                     usage.completion_tokens,
                                     usage.total_tokens,
                                 );
+                                let is_task = crate::agent_harness::policy::is_task_model(&model);
                                 let report = ProtocolMessage::ReportTokenUsage {
                                     req_id: req_id.clone(),
                                     role: "consumer".to_string(),
@@ -2914,7 +2928,7 @@ fn setup_data_channel_handlers(
                                     bytes_received: meta.bytes_received,
                                     duration_ms: meta.started_at.elapsed().as_millis() as u64,
                                 };
-                                if let Ok(text) = serde_json::to_string(&report) {
+                                if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                     let _ =
                                         ws_write_msg.lock().await.send(Message::Text(text)).await;
                                 }
@@ -3056,7 +3070,11 @@ fn dispatch_proxy_request(
             req_id, model, path
         );
 
-        match proxy_state.forward_chat_stream(&path, &body, &model).await {
+        let net = crate::agent_harness::policy::NetworkRef::Cluster(cluster_id.clone());
+        match proxy_state
+            .forward_network_stream(&path, &body, &model, Some(&net))
+            .await
+        {
             Ok(mut stream) => {
                 use futures_util::StreamExt;
 

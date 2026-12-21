@@ -989,9 +989,20 @@ impl P2pManager {
         self.rebuild_swarm_catalog().await;
     }
 
+    /// Tasks (OCR, detection, speech) offered on this swarm.
+    async fn offered_tasks(&self) -> Vec<serde_json::Value> {
+        crate::agent_harness::policy::advertised_tasks(
+            &self.proxy_state,
+            &crate::agent_harness::policy::NetworkRef::Swarm(self.swarm_id.clone()),
+        )
+        .await
+    }
+
     async fn build_catalog_sync(&self) -> StreamMessage {
+        let tasks = self.offered_tasks().await;
         let state = self.shared_state.lock().await;
-        let models = compact_models_for_gossip(&state.local_models_full);
+        let mut models = compact_models_for_gossip(&state.local_models_full);
+        models.extend(compact_models_for_gossip(&tasks));
         let peer_info = compact_peer_info_for_gossip(&state.peer_info);
         let gpu_host = compact_gpu_for_gossip(&state.last_gpu_host);
         drop(state);
@@ -1070,8 +1081,10 @@ impl P2pManager {
         if let Err(e) = self.refresh_local_catalog().await {
             eprintln!("P2P catalog refresh warning (swarm {}): {e}", self.swarm_id);
         }
+        let tasks = self.offered_tasks().await;
         let state = self.shared_state.lock().await;
-        let models = compact_models_for_gossip(&state.local_models_full);
+        let mut models = compact_models_for_gossip(&state.local_models_full);
+        models.extend(compact_models_for_gossip(&tasks));
         let peer_info = compact_peer_info_for_gossip(&state.peer_info);
         let gpu_host = compact_gpu_for_gossip(&state.last_gpu_host);
         drop(state);

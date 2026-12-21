@@ -61,6 +61,10 @@ pub fn publish_token_usage_report(
     bytes_received: u64,
     duration_ms: u64,
 ) {
+    // OCR, detection and speech tasks are not metered in tokens: no Activity row, no settlement.
+    if crate::agent_harness::remote::is_control_path(&path) {
+        return;
+    }
     let role = role.to_string();
     tokio::spawn(async move {
         if let Err(e) = tx_store

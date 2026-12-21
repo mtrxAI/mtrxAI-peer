@@ -1,5 +1,5 @@
 import { Component, computed, effect, inject, input, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { MatCardModule } from '@angular/material/card';
 import { MatButtonModule } from '@angular/material/button';
@@ -19,6 +19,7 @@ import { ChatModel } from '../../core/types';
 import { isInsideWindow } from '../../core/format';
 import { PageHeader } from '../../shared/page-header';
 import { Pill } from '../../shared/pill';
+import { WhereItRuns } from './where-it-runs';
 
 interface PeerSettings {
   auto_approve_run_model_request: boolean;
@@ -97,10 +98,11 @@ const emptyImport = (): ImportForm => ({
 /** Agent config keys edited by the form; anything else the peer returns is kept and shown as JSON. */
 const AGENT_FORM_KEYS = new Set(['enabled', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
   'cpu_limit', 'pids_limit', 'allowed_mount_roots', 'default_approval', 'max_steps', 'command_timeout_secs', 'default_model', 'system_prompt_extra',
-  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'paired_devices', 'remotes']);
+  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'paired_devices', 'remotes']);
 
 const TABS = [
   { id: 'general', label: 'General', icon: 'tune', desktop: false },
+  { id: 'where', label: 'Where it runs', icon: 'lock', desktop: false },
   { id: 'network', label: 'Network', icon: 'schedule', desktop: false },
   { id: 'hardware', label: 'Hardware', icon: 'device_thermostat', desktop: true },
   { id: 'agents', label: 'Agents', icon: 'smart_toy', desktop: true },
@@ -110,8 +112,8 @@ const TABS = [
 
 @Component({
   selector: 'app-settings',
-  imports: [FormsModule, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
-    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill],
+  imports: [FormsModule, RouterLink, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
+    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill, WhereItRuns],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
 })

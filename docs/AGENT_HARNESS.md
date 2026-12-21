@@ -161,8 +161,11 @@ OpenAI-compatible endpoints: `POST /v1/audio/transcriptions` and `POST /v1/audio
 1. Local backend (`speech.stt` / `speech.tts`).
 2. Paired remotes over the device link (`use_paired_remotes`, default on): the phone uses
    the desktop's Whisper/TTS.
-3. Swarm peers listed in `speech.remote_peers` that set `share_with_swarm`. Over the swarm
-   only speech is reachable, anonymously, never the harness.
+3. If the user allows it for voice (off by default): `speech.remote_peers`, then members of the
+   private clusters and swarms they ticked that offer STT/TTS. Network members never reach the
+   harness.
+
+A cloud speech server needs its own permission. See [WHERE_IT_RUNS.md](WHERE_IT_RUNS.md).
 
 Mobile records with MediaRecorder, transcribes and sends the text as a message. Replies can
 be read aloud (server TTS, falling back to the browser's `speechSynthesis`). Limits: 8 MB
@@ -171,7 +174,7 @@ audio, 4000 TTS characters.
 ## Camera vision
 
 The mobile app's **Camera** tab sends frames over the same device link to the paired desktop
-for object detection, OCR and image questions (paired devices only, never swarms). See
+for object detection, OCR and image questions, or to private networks the user allowed. See
 [CAMERA_VISION.md](CAMERA_VISION.md).
 
 ## Files
@@ -186,5 +189,5 @@ for object detection, OCR and image questions (paired devices only, never swarms
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
-  skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, speech-only swarm access, and
+  skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, network members limited to offered tasks, and
   the device link between two processes, direct and through a relay.

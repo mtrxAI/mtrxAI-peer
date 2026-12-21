@@ -75,7 +75,10 @@ pub async fn handle_sidecar_message(
                 .and_then(|m| m.as_str())
                 .unwrap_or("unknown")
                 .to_string();
-            match proxy_state.forward_chat_stream(&path, &body, &model).await {
+            match proxy_state
+                .forward_network_stream(&path, &body, &model, None)
+                .await
+            {
                 Ok(mut stream) => {
                     use futures_util::StreamExt;
                     let mut response_buffer = String::new();

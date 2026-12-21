@@ -13,9 +13,7 @@ pub fn test_peer_registry() -> peer::shared::PeerRegistry {
 }
 
 pub fn test_peer_stats() -> peer::peer_stats::PeerStatsTrackerHandle {
-    peer::peer_stats::PeerStatsTrackerHandle::new(std::sync::Mutex::new(
-        peer::peer_stats::PeerStatsTracker::new(),
-    ))
+    peer::peer_stats::PeerStatsTrackerHandle::new(std::sync::Mutex::new(peer::peer_stats::PeerStatsTracker::new()))
 }
 
 pub fn test_moderation_channel() -> mpsc::Sender<peer::shared::PeerModerationAction> {
@@ -49,6 +47,7 @@ pub fn test_app_state(proxy_cmd_tx: mpsc::Sender<peer::shared::ProxyRequestComma
         local_models: Vec::new(),
         local_models_full: Vec::new(),
         network_models: Vec::new(),
+        network_tasks: Vec::new(),
         proxy_request_tx: proxy_cmd_tx,
         model_start_tx,
         swarm_proxy_request_tx: swarm_proxy_tx,

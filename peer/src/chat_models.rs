@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agent_harness::policy::{is_hosted, NetworkRef};
 use crate::client_config::is_custom_server_kind;
 use crate::ollama_client::is_embed_only;
 
@@ -24,6 +25,14 @@ pub struct ChatModelEntry {
     /// The model accepts images (Ollama `vision` capability or a `vision` flag on the entry).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
+    /// Served by a cloud API, directly or through the peer that offers it.
+    pub cloud: bool,
+    /// Clusters/swarms offering the model (empty for models of this peer).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<NetworkRef>,
+    /// LLM server of a model of this peer.
+    #[serde(skip)]
+    pub server_id: Option<String>,
 }
 
 fn model_name(m: &Value) -> Option<&str> {
@@ -91,6 +100,30 @@ fn server_label_for(local: &Value, servers: &[(String, String, Option<String>)])
         }
     }
     kind.to_string()
+}
+
+fn networks_of(m: &Value) -> Vec<NetworkRef> {
+    let ids = |list: &str, key: &str, single: &str| -> Vec<String> {
+        let mut ids: Vec<String> = m
+            .get(list)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.get(key).and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .collect();
+        if ids.is_empty() {
+            ids.extend(m.get(single).and_then(|v| v.as_str()).map(str::to_string));
+        }
+        ids
+    };
+    let clusters = ids("_clusters", "cluster_id", "_cluster_id");
+    let swarms = ids("_swarms", "swarm_id", "_swarm_id");
+    clusters
+        .into_iter()
+        .map(NetworkRef::Cluster)
+        .chain(swarms.into_iter().map(NetworkRef::Swarm))
+        .collect()
 }
 
 fn network_source(m: &Value) -> (String, String) {
@@ -174,6 +207,9 @@ pub fn build_chat_models(
                 source_label,
                 loaded: loaded_flag(m),
                 vision: vision_flag(m),
+                cloud: false,
+                networks: Vec::new(),
+                server_id: m.get("_source_server").and_then(|v| v.as_str()).map(str::to_string),
             },
         );
     }
@@ -197,6 +233,9 @@ pub fn build_chat_models(
                 source_label,
                 loaded: loaded_flag(m),
                 vision: vision_flag(m),
+                cloud: is_hosted(m),
+                networks: networks_of(m),
+                server_id: None,
             },
         );
     }
@@ -289,6 +328,7 @@ mod tests {
         assert_eq!(list[0].location, "remote");
         assert_eq!(list[0].source_kind, "cluster");
         assert_eq!(list[0].source_label, "europe");
+        assert_eq!(list[0].networks, vec![NetworkRef::Cluster("abc".into())]);
     }
 
     #[test]
