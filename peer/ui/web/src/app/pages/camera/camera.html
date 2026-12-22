@@ -1,18 +1,18 @@
-<div class="page">
+<div class="page" [class.compact]="compact()">
   <app-page-header heading="Camera" icon="photo_camera" description="Point at something: detected objects get a box. Tap one to read its text or ask AI about it.">
     <app-pill [tone]="engineSummary().tone">{{ engineSummary().text }}</app-pill>
     @if (!mobile) { <a mat-icon-button routerLink="/settings" [queryParams]="{ tab: 'camera' }" matTooltip="Camera engine settings"><mat-icon svgIcon="settings" /></a> }
   </app-page-header>
 
-  <div class="stage">
-    <div class="frame" [style.aspect-ratio]="videoW() + ' / ' + videoH()" [style.width]="'min(100%, calc(66vh * ' + frameRatio().toFixed(4) + '))'">
-      <video #video playsinline muted autoplay></video>
+  <div class="stage" [class.immersive]="immersive()">
+    <div class="frame" [style.aspect-ratio]="videoW() + ' / ' + videoH()" [style.width]="frameWidth()">
+      <video #video playsinline muted autoplay (resize)="videoResized()"></video>
       @for (d of detections(); track d.key) {
         <button class="box" [style]="boxStyle(d)" (click)="openRegion(d)" [attr.aria-label]="'Analyze ' + d.label">
-          <span class="tag">{{ d.label }} {{ (d.score * 100).toFixed(0) }}%</span>
+          <span class="tag" [style]="tagStyle(d)">{{ d.label }} {{ (d.score * 100).toFixed(0) }}%</span>
         </button>
       }
-      @if (!running()) {
+      @if (!running() && !immersive()) {
         <div class="idle">
           <mat-icon svgIcon="photo_camera" />
           <button mat-flat-button (click)="start()" [disabled]="starting()">{{ starting() ? 'Opening camera…' : 'Start camera' }}</button>
@@ -21,7 +21,38 @@
       }
     </div>
 
-    @if (running()) {
+    @if (immersive()) {
+      <div class="hud top">
+        <button mat-icon-button class="glass" (click)="stop()" aria-label="Close camera"><mat-icon svgIcon="close" /></button>
+        <span class="glass readout" role="status">
+          @if (starting()) { Opening camera… }
+          @else if (!live()) { Detection paused }
+          @else if (error()) { Detection unavailable }
+          @else if (lastMs()) { {{ detections().length }} {{ detections().length === 1 ? 'object' : 'objects' }} · {{ lastMs() }} ms }
+          @else { Looking for objects… }
+        </span>
+        <button mat-icon-button class="glass" (click)="menuOpen.set(true)" aria-label="Camera options" [attr.aria-expanded]="menuOpen()"><mat-icon svgIcon="tune" /></button>
+      </div>
+      <div class="hud bottom">
+        @if (error()) { <div class="glass toast" role="alert"><mat-icon svgIcon="error" /> <span>{{ error() }}</span></div> }
+        <div class="mode-strip" role="group" aria-label="What to do with the picture">
+          @for (m of modes; track m.id) {
+            <button type="button" class="glass mode" [class.on]="mode === m.id" [attr.aria-pressed]="mode === m.id" (click)="setMode(m.id)"><mat-icon [svgIcon]="m.icon" /> {{ m.label }}</button>
+          }
+        </div>
+        <div class="actions">
+          <button type="button" class="action" [class.on]="live()" [attr.aria-pressed]="live()" (click)="toggleLive()">
+            <span class="glass round"><mat-icon svgIcon="frame_inspect" /></span>{{ live() ? 'Live on' : 'Live off' }}
+          </button>
+          <button type="button" class="action" (click)="openRegion(null)" [disabled]="!running()">
+            <span class="shutter"><mat-icon svgIcon="center_focus_strong" /></span>Analyze
+          </button>
+          <button type="button" class="action" (click)="flip()" [disabled]="starting()">
+            <span class="glass round"><mat-icon svgIcon="flip_camera_android" /></span>Flip
+          </button>
+        </div>
+      </div>
+    } @else if (running()) {
       <div class="controls">
         <button mat-stroked-button (click)="stop()"><mat-icon svgIcon="stop" /> Stop</button>
         <button mat-stroked-button (click)="flip()"><mat-icon svgIcon="flip_camera_android" /> Flip</button>
@@ -34,23 +65,54 @@
         @if (lastMs()) { <span class="small muted">{{ lastMs() }} ms · {{ fps().toFixed(1) }} fps{{ source() ? ' · ' + source() : '' }}</span> }
       </div>
     }
-    @if (error()) { <div class="err"><mat-icon svgIcon="error" /> {{ error() }}</div> }
+    @if (error() && !immersive()) { <div class="err"><mat-icon svgIcon="error" /> {{ error() }}</div> }
   </div>
 </div>
 
+@if (menuOpen()) {
+  <div class="scrim light" (click)="menuOpen.set(false)"></div>
+  <aside class="sheet menu" role="dialog" aria-label="Camera options">
+    <div class="row between">
+      <h3>Camera options</h3>
+      <button mat-icon-button (click)="menuOpen.set(false)" aria-label="Close"><mat-icon svgIcon="close" /></button>
+    </div>
+    <app-pill [tone]="engineSummary().tone">{{ engineSummary().text }}</app-pill>
+    <div class="opt"><span>Live detection</span><mat-slide-toggle [checked]="live()" (change)="toggleLive()" aria-label="Live detection" /></div>
+    <div class="opt"><span>Fill the screen<span class="small muted sub">Off shows the whole picture</span></span><mat-slide-toggle [checked]="fill()" (change)="toggleFill()" aria-label="Fill the screen" /></div>
+    <div class="opt">
+      <span>Min confidence<span class="small muted sub">{{ pct(threshold()) }}</span></span>
+      <mat-slider min="0.1" max="0.95" step="0.05" discrete [displayWith]="pct"><input matSliderThumb [value]="threshold()" (valueChange)="setThreshold($event)" aria-label="Min confidence" /></mat-slider>
+    </div>
+    <mat-form-field class="full"><mat-label>AI model</mat-label>
+      <mat-select [value]="model" (selectionChange)="setModel($event.value)">
+        <mat-option value="">Automatic</mat-option>
+        @for (m of visionModels(); track m.name) { <mat-option [value]="m.name">{{ modelLabel(m) }}</mat-option> }
+      </mat-select></mat-form-field>
+    @if (lastMs()) { <span class="small muted">{{ lastMs() }} ms · {{ fps().toFixed(1) }} fps{{ source() ? ' · ' + source() : '' }}</span> }
+  </aside>
+}
+
 @if (sheetOpen()) {
   <div class="scrim" (click)="closeSheet()"></div>
-  <aside class="sheet" role="dialog" aria-label="Analyze">
+  <aside class="sheet" [class.over]="immersive()" role="dialog" aria-label="Analyze">
     <div class="row between">
       <h3>{{ label() ? 'Analyze: ' + label() : 'Analyze frame' }}</h3>
       <button mat-icon-button (click)="closeSheet()" aria-label="Close"><mat-icon svgIcon="close" /></button>
     </div>
     <img [src]="crop()" alt="Selected region" class="crop" />
+    @if (compact()) {
+      <div class="mode-grid" role="group" aria-label="What to do with the picture">
+        @for (m of modes; track m.id) {
+          <button type="button" class="glass mode" [class.on]="mode === m.id" [attr.aria-pressed]="mode === m.id" (click)="setMode(m.id)"><mat-icon [svgIcon]="m.icon" /> {{ m.label }}</button>
+        }
+      </div>
+    } @else {
     <mat-button-toggle-group [value]="mode" (change)="setMode($event.value)" class="modes" hideSingleSelectionIndicator>
       @for (m of modes; track m.id) {
         <mat-button-toggle [value]="m.id" [matTooltip]="m.hint"><mat-icon [svgIcon]="m.icon" /> {{ m.label }}</mat-button-toggle>
       }
     </mat-button-toggle-group>
+    }
     @if (needsLlm()) {
       <mat-form-field class="full"><mat-label>Question (optional)</mat-label>
         <input matInput [(ngModel)]="prompt" placeholder="e.g. What is the expiry date?" (keydown.enter)="analyze()" /></mat-form-field>

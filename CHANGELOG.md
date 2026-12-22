@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Swarm peer selection sums load, measured latency and requests in flight instead of comparing latency first, so a busy nearby peer no longer wins over an idle one slightly farther away. Consecutive requests for a model stay on the same peer unless a clearly better one exists; peers that disconnected no longer rank by their old latency.
+- Camera on phones: the running camera fills the whole screen, with the actions (mode, live detection, analyze, flip) over the video and the other options (fill or fit, confidence, AI model) in a panel on top of it. Analyze sends only the part of the picture that is on screen.
 - Branding in the UI shows only **mtrxAI** (no Client / Chat title suffix).
 - Dashboard styles now come from the shared UI kit in `mtrxAI-common/ui` (generated `mtrxai-shared-*` blocks, synced with `sync_ui.py`), so peer and server share the same tokens, focus ring, table headers, scrollbars and icon buttons.
 - First-time setup matches the server sign-in screens: centered logo tile, step indicator (Account, Clusters, LLM server), form in a card, `text-sm` controls.
