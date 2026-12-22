@@ -37,7 +37,7 @@ sequenceDiagram
 |-------|------|
 | [`client/src/agent_compat.rs`](../client/src/agent_compat.rs) | Normalizes Cursor/VS Code agent payloads (tools, streaming, Responses API shapes) into chat-completions the backends understand |
 | [`client/src/llm_proxy.rs`](../client/src/llm_proxy.rs) | Local-first routing; if the model is absent locally, enqueues a `ProxyRequestCommand` over WebRTC |
-| [`client/src/webrtc_manager.rs`](../client/src/webrtc_manager.rs) | Picks best peer via lobby ranking (ASN → geo → load), opens P2P tunnel, streams request/response |
+| [`client/src/webrtc_manager.rs`](../client/src/webrtc_manager.rs) | Picks best peer via lobby ranking (load + estimated latency), opens P2P tunnel, streams request/response |
 | Rooms/clusters | Trust boundary — agents only see peers in shared rooms |
 
 If **Agent A** (on machine 1) needs a model only **Peer B** has loaded, inference already flows agent-to-peer over the mesh. The lobby never sees prompts or completions.

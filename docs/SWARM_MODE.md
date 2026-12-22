@@ -120,7 +120,7 @@ Replace WebRTC for Swarm only (Cluster keeps WebRTC until a later migration). Ba
 
 Extract server logic from `server/src/peers/ranking.rs` into shared crate or client module:
 
-- `haversine_km`, `peer_load_score`, ASN preference — reuse as-is
+- `peer_load_score`, `route_score` from `mtrxai-protocol`: lowest sum of load, measured RTT and requests in flight, with a bonus for the last provider
 - Input: local gossip cache of peer model entries + `PeerInfo` (geo/ASN from `peer_discovery.rs`)
 - Output: ordered peer list for a model name
 
