@@ -36,6 +36,8 @@ use tokio::sync::{mpsc, Mutex};
 
 const MAX_CHUNK_BYTES: usize = 3000;
 const MAX_PROXY_BODY_BYTES: usize = 512 * 1024;
+/// How long requests for a model keep preferring the peer that served it last.
+const PROVIDER_AFFINITY_TTL: Duration = Duration::from_secs(10 * 60);
 /// LLM inference can take minutes; libp2p default is 10s.
 const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -322,6 +324,8 @@ pub struct P2pManager {
     pending_outbound_proxies: Arc<Mutex<Vec<PendingOutboundProxy>>>,
     pending_incoming_proxy: Arc<Mutex<HashMap<String, PendingIncomingProxy>>>,
     peer_latency_ms: Arc<Mutex<HashMap<String, u64>>>,
+    /// Peer that last served each model: (peer id, when).
+    last_provider_by_model: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     pending_ping: Arc<Mutex<HashMap<request_response::OutboundRequestId, (String, Instant)>>>,
     rr_response_tx: RrResponseTx,
     rr_response_rx:
@@ -383,6 +387,7 @@ impl P2pManager {
             pending_outbound_proxies: Arc::new(Mutex::new(Vec::new())),
             pending_incoming_proxy: Arc::new(Mutex::new(HashMap::new())),
             peer_latency_ms: Arc::new(Mutex::new(HashMap::new())),
+            last_provider_by_model: Arc::new(Mutex::new(HashMap::new())),
             pending_ping: Arc::new(Mutex::new(HashMap::new())),
             rr_response_tx,
             rr_response_rx: Arc::new(Mutex::new(Some(rr_response_rx))),
@@ -475,6 +480,26 @@ impl P2pManager {
             room_id,
             catalog_pk.as_deref(),
         )
+    }
+
+    async fn routing_hints(&self, model: &str) -> crate::peer_ranking::RoutingHints {
+        let in_flight = self
+            .proxy_state
+            .peer_stats
+            .lock()
+            .map(|stats| stats.in_flight_by_peer())
+            .unwrap_or_default();
+        let last_provider = self
+            .last_provider_by_model
+            .lock()
+            .await
+            .get(model)
+            .filter(|(_, at)| at.elapsed() < PROVIDER_AFFINITY_TTL)
+            .map(|(peer, _)| peer.clone());
+        crate::peer_ranking::RoutingHints {
+            in_flight,
+            last_provider,
+        }
     }
 
     async fn peers_for_ranking(&self) -> Vec<CachedPeerRecord> {
@@ -1367,6 +1392,10 @@ impl P2pManager {
             SwarmEvent::ConnectionClosed { peer_id, .. } => {
                 if !self.bootnode_peer_ids.contains(&peer_id) && !swarm.is_connected(&peer_id) {
                     self.handled_swarm_peers.lock().await.remove(&peer_id);
+                    // An old RTT would keep ranking this peer among the reachable ones.
+                    if let Some(mtrxai) = self.libp2p_to_mtrxai.lock().await.get(&peer_id) {
+                        self.peer_latency_ms.lock().await.remove(mtrxai);
+                    }
                 }
                 self.untrack_libp2p_peer(peer_id).await;
                 sync_swarm_peer_connections(
@@ -2055,6 +2084,7 @@ impl P2pManager {
                 &blocked,
                 &latency,
                 require_tee,
+                &self.routing_hints(&cmd.model).await,
             );
             if ranked.is_empty() {
                 let _ = cmd
@@ -2063,7 +2093,12 @@ impl P2pManager {
                     .await;
                 return Ok(());
             }
-            ranked[0].clone()
+            let provider = ranked[0].clone();
+            self.last_provider_by_model
+                .lock()
+                .await
+                .insert(cmd.model.clone(), (provider.clone(), Instant::now()));
+            provider
         };
 
         let libp2p_peer = self.resolve_libp2p_peer(&target_mtrxai_peer).await;
