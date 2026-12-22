@@ -1,7 +1,9 @@
 # Camera vision (object detection, OCR, image questions)
 
 The **Camera** tab (desktop and mobile app) shows the camera video with live object detection.
-Tap a box, or **Analyze frame**, to run one of four actions on that region:
+On phones the running camera covers the whole screen: actions float over the video and the button at the
+top right opens a panel with the other options (fill or fit, minimum confidence, AI model).
+Tap a box, or **Analyze frame** (**Analyze** on phones), to run one of four actions on that region:
 
 | Action | What runs | Needs |
 | --- | --- | --- |
