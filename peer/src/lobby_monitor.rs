@@ -112,6 +112,7 @@ mod tests {
             local_models: Vec::new(),
             local_models_full: Vec::new(),
             network_models: Vec::new(),
+            network_tasks: Vec::new(),
             proxy_request_tx: proxy_tx,
             model_start_tx: model_tx,
             connection_tx: mpsc::channel(1).0,

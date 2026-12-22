@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use crate::agent_harness::policy::Scope;
 use axum::{
     body::Body,
     extract::{Query, State},
@@ -258,6 +259,30 @@ impl ProxyState {
             .map(|b| b.base_url().to_string())
     }
 
+    /// Serve a request from a member of `net` (`None` when the transport cannot tell): an LLM
+    /// call, or one of the inference tasks this peer offers there.
+    pub async fn forward_network_stream(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        model: &str,
+        net: Option<&crate::agent_harness::policy::NetworkRef>,
+    ) -> Result<
+        std::pin::Pin<
+            Box<dyn futures_util::Stream<Item = Result<axum::body::Bytes, reqwest::Error>> + Send>,
+        >,
+        String,
+    > {
+        if crate::agent_harness::remote::is_control_path(path) {
+            return Ok(crate::agent_harness::remote::control_stream(self, body, net).await);
+        }
+        // Older peers list tasks among the chat models; never answer them with a random LLM.
+        if crate::agent_harness::policy::is_task_model(model) {
+            return Err(format!("{model} is not a chat model"));
+        }
+        self.forward_chat_stream(path, body, model).await
+    }
+
     pub async fn forward_chat_stream(
         &self,
         path: &str,
@@ -269,11 +294,6 @@ impl ProxyState {
         >,
         String,
     > {
-        // Agent remote-control / speech envelopes from paired devices (all P2P transports).
-        if crate::agent_harness::remote::is_control_path(path) {
-            return Ok(crate::agent_harness::remote::control_stream(self, body).await);
-        }
-
         // Sealed request: the body is an envelope only the inference cell can open. Relay it
         // unread; the consumer translates the (still sealed) response itself.
         if crate::sealed_cell::is_sealed_body(body) {
@@ -435,6 +455,22 @@ impl ProxyState {
             ));
         }))
     }
+}
+
+/// Refuse to send text to a cloud server when the user keeps it off the cloud.
+fn check_backend_scope(
+    scope: &Scope,
+    backend: &crate::llm_backend::LlmBackend,
+    model: &str,
+) -> Result<(), (StatusCode, String)> {
+    if !scope.cloud && crate::agent_harness::policy::endpoint_is_cloud(backend.base_url()) {
+        return Err((StatusCode::FORBIDDEN, scope.cloud_blocked(model)));
+    }
+    Ok(())
+}
+
+async fn text_scope(state: &ProxyState) -> Scope {
+    crate::agent_harness::policy::scope(state, crate::agent_harness::policy::DataKind::Text, None).await
 }
 
 async fn require_backend_for_model(
@@ -727,6 +763,7 @@ async fn handle_agent_chat_request(
     state: &ProxyState,
     body: String,
     response_format: AgentResponseFormat,
+    scope: Scope,
 ) -> Result<Response, (StatusCode, String)> {
     let default_predict = {
         let cfg = state.client_config.read().await;
@@ -759,17 +796,16 @@ async fn handle_agent_chat_request(
 
     if let Some(model_val) = normalized_body.get("model").and_then(|m| m.as_str()) {
         actual_model = model_val.to_string();
-        is_remote = state
-            .llm_registry
-            .inner
-            .resolve_backend(model_val)
-            .await
-            .is_none();
+        match state.llm_registry.inner.resolve_backend(model_val).await {
+            Some(backend) => check_backend_scope(&scope, &backend, model_val)?,
+            None => is_remote = true,
+        }
     }
 
     if is_remote {
         return forward_agent_remote(
             state,
+            &scope,
             &actual_model,
             normalized_body,
             stream,
@@ -790,27 +826,41 @@ async fn handle_agent_chat_request(
     .await
 }
 
+/// Route an LLM request to a peer, on the networks `data` allows.
 async fn dispatch_remote_proxy(
     state: &SharedState,
     client_config: &Arc<tokio::sync::RwLock<ClientConfig>>,
+    data: &Scope,
     actual_model: &str,
     path: String,
     body: Value,
-) -> Result<tokio::sync::mpsc::Receiver<Result<String, String>>, String> {
+) -> Result<tokio::sync::mpsc::Receiver<Result<String, String>>, (StatusCode, String)> {
     let (scope, cluster_id, swarm_id, p2p_mode) = {
-        let lock = state.lock().await;
+        let entry = {
+            let lock = state.lock().await;
+            find_network_model(&lock.network_models, actual_model).cloned()
+        };
+        let models: Vec<Value> = match entry {
+            Some(m) => vec![data
+                .restrict_network_model(&m)
+                .map_err(|e| (StatusCode::FORBIDDEN, e))?],
+            None => Vec::new(),
+        };
         let p2p_mode = client_config.read().await.p2p_mode;
-        let scope = network_scope_for_model(&lock.network_models, actual_model, p2p_mode)
+        let scope = network_scope_for_model(&models, actual_model, p2p_mode)
             .ok_or_else(|| {
-                format!("No network advertises model {actual_model} for p2p_mode {p2p_mode:?}")
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("No network advertises model {actual_model} for p2p_mode {p2p_mode:?}"),
+                )
             })?;
         let cluster_id = if scope == NetworkScope::Cluster {
-            cluster_id_for_model(&lock.network_models, actual_model)
+            cluster_id_for_model(&models, actual_model)
         } else {
             None
         };
         let swarm_id = if scope == NetworkScope::Swarm {
-            swarm_id_for_model(&lock.network_models, actual_model)
+            swarm_id_for_model(&models, actual_model)
         } else {
             None
         };
@@ -848,12 +898,18 @@ async fn dispatch_remote_proxy(
     req_tx
         .send(cmd)
         .await
-        .map_err(|_| "Failed to route remote proxy request".to_string())?;
+        .map_err(|_| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Failed to route remote proxy request".to_string(),
+            )
+        })?;
     Ok(rx)
 }
 
 async fn forward_agent_remote(
     state: &ProxyState,
+    scope: &Scope,
     actual_model: &str,
     normalized_body: Value,
     stream: bool,
@@ -872,12 +928,12 @@ async fn forward_agent_remote(
     let mut rx = dispatch_remote_proxy(
         &state.shared_state,
         &state.client_config,
+        scope,
         actual_model,
         "/v1/chat/completions".to_string(),
         normalized_body,
     )
-    .await
-    .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    .await?;
 
     if stream {
         let agent_debug = state.agent_debug.clone();
@@ -1121,6 +1177,7 @@ async fn handle_proxy_request(
         crate::client_config::effective_default_num_ctx(&cfg)
     };
     let body = apply_ollama_body_defaults_with_default(body, default_predict, default_ctx);
+    let scope = text_scope(state).await;
     let mut is_remote = false;
     let mut actual_model = String::new();
     let mut is_stream = false;
@@ -1154,12 +1211,12 @@ async fn handle_proxy_request(
         let mut rx = dispatch_remote_proxy(
             &state.shared_state,
             &state.client_config,
+            &scope,
             &actual_model,
             path.to_string(),
             remote_body,
         )
-        .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        .await?;
 
         let stream = async_stream::stream! {
             println!("📡 Waiting for remote peer response chunks for model '{}'...", actual_model);
@@ -1213,6 +1270,7 @@ async fn handle_proxy_request(
         StatusCode::SERVICE_UNAVAILABLE,
         "No LLM servers attached".to_string(),
     ))?;
+    check_backend_scope(&scope, &backend, &actual_model)?;
     match backend.forward_post_raw(path, body).await {
         Ok(resp) => {
             let status = resp.status().as_u16();
@@ -1340,6 +1398,7 @@ pub async fn chat_completion(
     if backend.supports_ollama_native() {
         return handle_proxy_request(&state, "/api/chat", body).await;
     }
+    check_backend_scope(&text_scope(&state).await, &backend, model.as_deref().unwrap_or("this model"))?;
 
     forward_ollama_chat_via_openai(&state, backend, parsed, model.as_deref(), stream).await
 }
@@ -1577,6 +1636,9 @@ async fn forward_local_json(
     model: Option<&str>,
 ) -> Result<Response, (StatusCode, String)> {
     let backend = require_backend_for_model(state, model).await?;
+    if path.contains("/embed") {
+        check_backend_scope(&text_scope(state).await, &backend, model.unwrap_or("this model"))?;
+    }
     match backend.forward_post_raw(path, body).await {
         Ok(resp) => {
             let status = resp.status().as_u16();
@@ -2019,16 +2081,19 @@ async fn v1_models(State(state): State<ProxyState>) -> Result<Response, (StatusC
 
 async fn v1_chat_completions(
     State(state): State<ProxyState>,
+    headers: axum::http::HeaderMap,
     body: String,
 ) -> Result<Response, (StatusCode, String)> {
-    handle_agent_chat_request(&state, body, AgentResponseFormat::ChatCompletions).await
+    let scope = crate::agent_harness::policy::scope_for_headers(&state, &headers).await;
+    handle_agent_chat_request(&state, body, AgentResponseFormat::ChatCompletions, scope).await
 }
 
 async fn v1_responses(
     State(state): State<ProxyState>,
     body: String,
 ) -> Result<Response, (StatusCode, String)> {
-    handle_agent_chat_request(&state, body, AgentResponseFormat::ResponsesApi).await
+    let scope = text_scope(&state).await;
+    handle_agent_chat_request(&state, body, AgentResponseFormat::ResponsesApi, scope).await
 }
 
 #[cfg(test)]

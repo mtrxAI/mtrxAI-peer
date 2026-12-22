@@ -1,0 +1,96 @@
+@if (error()) { <div class="error-text">Could not load these settings: {{ error() }} <button mat-button (click)="load()">Retry</button></div> }
+@if (policy(); as p) {
+  <form class="stack narrow" (ngSubmit)="save()">
+    <mat-card appearance="outlined" class="panel">
+      <div class="panel-head"><h3>Camera</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-body stack">
+        <div class="setting">
+          <div><div>Use peers in my private networks</div><div class="small muted">Images go to members of the networks you tick below. Whoever runs that peer could see them.</div></div>
+          <mat-slide-toggle name="cp" [(ngModel)]="p.camera.private_peers" aria-label="Camera: use peers in my private networks" />
+        </div>
+        <div class="setting">
+          <div><div>Use cloud services</div><div class="small muted">Images may go to online AI providers, including models that a peer serves through one.</div></div>
+          <mat-slide-toggle name="cc" [(ngModel)]="p.camera.cloud" aria-label="Camera: use cloud services" />
+        </div>
+        @if (info()?.cloud_endpoints?.vision && !p.camera.cloud) { <div class="note"><mat-icon svgIcon="info" /> Your camera endpoint is an online service, so it is not used while this is off.</div> }
+      </div>
+    </mat-card>
+
+    <mat-card appearance="outlined" class="panel">
+      <div class="panel-head"><h3>Voice</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-body stack">
+        <div class="setting">
+          <div><div>Use peers in my private networks</div><div class="small muted">Recordings and spoken text go to members of the networks you tick below.</div></div>
+          <mat-slide-toggle name="vp" [(ngModel)]="p.voice.private_peers" aria-label="Voice: use peers in my private networks" />
+        </div>
+        <div class="setting">
+          <div><div>Use cloud services</div><div class="small muted">Recordings may go to an online speech service.</div></div>
+          <mat-slide-toggle name="vc" [(ngModel)]="p.voice.cloud" aria-label="Voice: use cloud services" />
+        </div>
+        @if ((info()?.cloud_endpoints?.stt || info()?.cloud_endpoints?.tts) && !p.voice.cloud) { <div class="note"><mat-icon svgIcon="info" /> A voice server you set is an online service, so it is not used while this is off.</div> }
+      </div>
+    </mat-card>
+
+    <mat-card appearance="outlined" class="panel">
+      <div class="panel-head"><h3>Networks for camera and voice</h3></div>
+      <div class="panel-body stack">
+        <p class="small muted hint-p">Tick only networks where you know the members. A swarm is as private as its token: anyone who has it can join.</p>
+        @for (n of info()?.networks ?? []; track n.kind + n.id) {
+          <mat-checkbox [checked]="has(p.trusted_networks, n)" [disabled]="!n.private" (change)="tick(p, 'trusted', n, $event.checked)">
+            {{ n.name }} <span class="small muted">{{ n.private ? n.kind : 'public ' + n.kind + ', never used' }}</span>
+          </mat-checkbox>
+        } @empty { <p class="small muted hint-p">This peer has not joined any cluster or swarm.</p> }
+        @if (noNetwork(p)) { <div class="note"><mat-icon svgIcon="info" /> No network is ticked, so camera and voice stay on your devices.</div> }
+        @if (offeredTasks().length) {
+          <div class="small muted">Offered in your networks now: @for (s of offeredTasks(); track s.key; let last = $last) {{{ s.label }} ({{ offeredBy(s.task) }}){{ last ? '.' : ', ' }}}</div>
+        }
+      </div>
+    </mat-card>
+
+    <mat-card appearance="outlined" class="panel">
+      <div class="panel-head"><h3>Chat and agents</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-body stack">
+        <div class="setting">
+          <div><div>Use private clusters and swarms</div><div class="small muted">Turn all three off to force models on this peer.</div></div>
+          <mat-slide-toggle name="tp" [(ngModel)]="p.text.private_peers" aria-label="Chat: use private clusters and swarms" />
+        </div>
+        <div class="setting">
+          <div><div>Use public clusters</div><div class="small muted">Prompts go to people you do not know.</div></div>
+          <mat-slide-toggle name="tu" [(ngModel)]="p.text.public_peers" aria-label="Chat: use public clusters" />
+        </div>
+        <div class="setting">
+          <div><div>Use cloud models</div><div class="small muted">OpenAI and other online servers you added, or that a peer serves.</div></div>
+          <mat-slide-toggle name="tc" [(ngModel)]="p.text.cloud" aria-label="Chat: use cloud models" />
+        </div>
+      </div>
+    </mat-card>
+
+    @if (!store.mobile) {
+      <mat-card appearance="outlined" class="panel">
+        <div class="panel-head"><h3>Offer my engines to others</h3></div>
+        <div class="panel-body stack">
+          <p class="small muted hint-p">Members of the networks you tick can send images or voice to this peer. You process other people's data, so do it only where you agreed on it.</p>
+          @for (s of shares; track s.key) {
+            <div class="setting">
+              <div><div>{{ s.label }}</div>@if (info() && !info()!.can_serve[s.task]) { <div class="small muted">{{ whyNot(s.key) }}</div> }</div>
+              <mat-slide-toggle [name]="s.key" [(ngModel)]="p.share[s.key]" [disabled]="!!info() && !info()!.can_serve[s.task] && !p.share[s.key]" [attr.aria-label]="'Offer ' + s.label" />
+            </div>
+          }
+          @for (n of info()?.networks ?? []; track n.kind + n.id) {
+            <mat-checkbox [checked]="has(p.share.networks, n)" [disabled]="!n.private" (change)="tick(p, 'share', n, $event.checked)">
+              {{ n.name }} <span class="small muted">{{ n.private ? n.kind : 'public ' + n.kind + ', never used' }}</span>
+            </mat-checkbox>
+          }
+          @if (noShareNetwork(p)) { <div class="note"><mat-icon svgIcon="info" /> No network is ticked, so nothing is offered.</div> }
+          @if (hadLegacyShare()) {
+            <div class="setting">
+              <div><div>Voice on all my swarms</div><div class="small muted">Set in an earlier version. Turn it off to use the choices above instead.</div></div>
+              <mat-slide-toggle name="legacy" [(ngModel)]="legacyShare" aria-label="Offer voice on all my swarms" />
+            </div>
+          }
+        </div>
+      </mat-card>
+    }
+    <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving()"><mat-icon svgIcon="save" /> Save</button></div>
+  </form>
+} @else if (!error()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }

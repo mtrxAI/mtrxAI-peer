@@ -128,7 +128,11 @@ pub async fn dispatch_swarm_proxy_request(
         ensure_ollama_predict_options_with_default(&mut body, default_predict);
         ensure_ollama_ctx_options_with_default(&mut body, default_ctx);
 
-        match proxy_state.forward_chat_stream(&path, &body, &model).await {
+        let net = crate::agent_harness::policy::NetworkRef::Swarm(swarm_id.clone());
+        match proxy_state
+            .forward_network_stream(&path, &body, &model, Some(&net))
+            .await
+        {
             Ok(mut stream) => {
                 let mut response_buffer = String::new();
                 while let Some(Ok(chunk_bytes)) = stream.next().await {
@@ -203,7 +207,7 @@ pub async fn dispatch_swarm_encrypted_proxy_request(
     aad_version: u8,
     consumer_peer_id: String,
     consumer_libp2p: PeerId,
-    _swarm_id: String,
+    swarm_id: String,
     proxy_state: Arc<ProxyState>,
     rr_tx: RrResponseTx,
     reverse_tx: ReverseProxyTx,
@@ -364,7 +368,11 @@ pub async fn dispatch_swarm_encrypted_proxy_request(
         proxy_state.stats_request_start(&req_id, &consumer_peer_id, &model, request_bytes);
 
         let cfg = proxy_state.client_config.read().await;
-        match proxy_state.forward_chat_stream(&path, &body, &model).await {
+        let net = crate::agent_harness::policy::NetworkRef::Swarm(swarm_id.clone());
+        match proxy_state
+            .forward_network_stream(&path, &body, &model, Some(&net))
+            .await
+        {
             Ok(mut stream) => {
                 let mut response_buffer = String::new();
                 let mut pending_send = String::new();

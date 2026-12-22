@@ -16,7 +16,7 @@
         <div class="idle">
           <mat-icon svgIcon="photo_camera" />
           <button mat-flat-button (click)="start()" [disabled]="starting()">{{ starting() ? 'Opening camera…' : 'Start camera' }}</button>
-          <span class="small muted">Frames are processed in memory and never stored. They only go to your own paired devices, never to swarm members.</span>
+          <span class="small muted">{{ privacyNote() }} <a routerLink="/settings" [queryParams]="{ tab: 'where' }" class="link">Change</a></span>
         </div>
       }
     </div>

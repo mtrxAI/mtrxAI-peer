@@ -24,12 +24,20 @@ Never in the page. Each request goes to the peer's own API, which resolves it li
    phone uses the desktop. `analyze` is forwarded whole when this peer lacks the OCR engine or a
    suitable chat model.
 
-A request that came from another peer is served locally only (no re-forwarding). Vision routes
-are allowed on the device link for paired devices only; they are **not** reachable over swarms.
-Frames are processed in memory, never written to disk or logs.
+3. If the user allows it for the camera (off by default): members of the **private** clusters and
+   swarms they ticked that offer detection or OCR. Never public clusters. For `analyze`, OCR and
+   the chat model may each run on a different place; `source` names them.
+
+A cloud service (`vision.endpoint` or a hosted chat model) is a separate permission, also off by
+default. See [WHERE_IT_RUNS.md](WHERE_IT_RUNS.md) for the settings and how they are enforced.
+
+A request from a network member is served by this peer's own engines only (no re-forwarding, no
+cloud) and only for `detect` and `ocr`; `analyze` is for paired devices. Frames are processed in
+memory, never written to disk or logs by mtrxAI.
 
 LLM steps call this peer's OpenAI-compatible proxy (`/v1/chat/completions`, `image_url` data
-URLs), so local backends, inference cells and mesh models all work. A model counts as vision-capable
+URLs), marked as camera data so the proxy applies the same limits; within them local backends,
+inference cells and mesh models all work. A model counts as vision-capable
 when the catalog says so (Ollama `capabilities: ["vision"]`, or `vision: true` on a custom model);
 `/api/client/chat/models` now returns that flag. `vision.chat_model` / `vision.text_model` pin the
 models; otherwise the first suitable one is used (local before remote).
@@ -105,7 +113,7 @@ must be roughly level; strongly rotated text is a known limit.
 
 The app sends one frame at a time (640 px JPEG for detection, at most one request in flight) and
 paces itself on the measured latency. Taps send the region at up to 1280 px. Limits: 2 MB base64
-per local request, 700 KB per request forwarded to a paired peer (the device link carries one JSON
+per local request, 700 KB per request forwarded to another peer (the device link carries one JSON
 message of at most 1 MiB).
 
 ## Configuration (`agent_harness.json` → `vision`)
@@ -147,8 +155,8 @@ Boxes and polygons are normalized to 0..1 of the image sent.
 
 - Evaluate moving the detection/OCR engines into **icell** (isolation, sealing like swarm LLM
   inference).
-- Swarm sharing (opt-in, sealed icells only) and capability advertisement (`vision.detect`,
-  `vision.ocr` in `mtrxai_protocol::vision`).
+- Sealing detection and OCR for the provider's cell, as for swarm LLM inference: today the owner of
+  the peer that runs them could read the images.
 - Rotated text (min-area boxes).
 - Built-in speech-to-text (Whisper via ONNX Runtime) reusing the same runtime and accelerator;
   today speech uses OpenAI-compatible servers (`docs/AGENT_HARNESS.md`).

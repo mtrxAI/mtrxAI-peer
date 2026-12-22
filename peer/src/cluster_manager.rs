@@ -440,10 +440,9 @@ impl ClusterManager {
         let models_by_cluster = self.cluster_network_models.lock().await.clone();
         let mut state = self.shared_state.lock().await;
         for cluster in &mut state.clusters {
-            cluster.network_models = models_by_cluster
-                .get(&cluster.cluster_id)
-                .cloned()
-                .unwrap_or_default();
+            cluster.network_models = crate::agent_harness::policy::chat_models_of(
+                models_by_cluster.get(&cluster.cluster_id),
+            );
         }
     }
 }

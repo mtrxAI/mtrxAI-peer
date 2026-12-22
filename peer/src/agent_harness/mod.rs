@@ -12,6 +12,7 @@ pub mod link;
 pub mod mcp;
 pub mod mounts;
 pub mod multi_model;
+pub mod policy;
 pub mod remote;
 pub mod runtime;
 pub mod sandbox;

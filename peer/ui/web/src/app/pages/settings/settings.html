@@ -224,6 +224,9 @@
       } @else if (!agentError()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
     }
 
+    <!-- ======================================================== WHERE IT RUNS -->
+    @case ('where') { <app-where-it-runs /> }
+
     <!-- ======================================================== VOICE -->
     @case ('voice') {
       @if (agentError()) { <div class="error-text">Could not load voice settings: {{ agentError() }}</div> }
@@ -258,10 +261,7 @@
                 <div><div>Use paired devices</div><div class="small muted">When no voice server is set here, use the one on your paired computer.</div></div>
                 <mat-slide-toggle name="upr" [(ngModel)]="a.speech.use_paired_remotes" aria-label="Use paired devices for voice" />
               </div>
-              <div class="setting">
-                <div><div>Share with my swarms</div><div class="small muted">Swarm members may use your voice servers, like they use your models.</div></div>
-                <mat-slide-toggle name="sws" [(ngModel)]="a.speech.share_with_swarm" aria-label="Share voice servers with swarms" />
-              </div>
+              <p class="small muted hint-p">Clusters, swarms and cloud services for voice, and offering your voice servers to others: <a routerLink="." [queryParams]="{ tab: 'where' }" class="link">Where it runs</a>.</p>
             </div>
           </mat-card>
           <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving() === 'voice'"><mat-icon svgIcon="save" /> Save voice settings</button></div>

@@ -23,6 +23,8 @@ interface Detection { label: string; score: number; box: [number, number, number
 interface VisionStatus {
   local_available?: boolean; use_paired_remotes?: boolean; endpoint?: string | null;
   paired_remotes?: { remote_id: string; name: string }[];
+  /** Places outside the user's devices that may receive frames. */
+  where?: { private_peers: boolean; cloud: boolean; networks: unknown[] };
   engine?: { detect?: { downloaded?: boolean }; ocr?: { downloaded?: boolean }; detect_models?: { id: string; name: string }[] };
 }
 interface AnalyzeResult { answer?: string; model?: string; ocr?: { text?: string }; elapsed_ms?: number; source?: string; }
@@ -89,7 +91,14 @@ export class CameraPage implements OnInit, OnDestroy {
     }
     const r = s.paired_remotes?.[0];
     if (r && s.use_paired_remotes) return { text: 'Runs on ' + r.name + ' (paired)', tone: 'info' as const };
+    const n = s.where?.networks.length ?? 0;
+    if (n) return { text: 'Runs on peers of ' + (n === 1 ? 'a private network' : n + ' private networks'), tone: 'info' as const };
     return { text: this.mobile ? 'Pair a desktop to run vision' : 'Vision engines not available here', tone: 'warn' as const };
+  });
+  readonly privacyNote = computed(() => {
+    const w = this.status()?.where;
+    const also = [w?.private_peers ? 'peers in the private networks you ticked' : '', w?.cloud ? 'cloud services' : ''].filter(Boolean).join(' and ');
+    return 'Frames are processed in memory and never stored by mtrxAI. ' + (also ? 'You allowed ' + also + ' to receive them.' : 'They only go to your own devices.');
   });
   readonly frameRatio = computed(() => this.videoW() / this.videoH());
   readonly needsLlm = () => this.mode !== 'ocr';
@@ -121,10 +130,10 @@ export class CameraPage implements OnInit, OnDestroy {
     try {
       const s = this.status();
       if (s && !s.local_available && s.use_paired_remotes && s.paired_remotes?.length) {
-        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(s.paired_remotes[0].remote_id) + '/call', { method: 'GET', path: '/api/client/chat/models', body: null });
+        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(s.paired_remotes[0].remote_id) + '/call', { method: 'GET', path: '/api/client/chat/models?data=camera', body: null });
         list = d?.models ?? [];
       } else {
-        list = (await api<{ models: ChatModel[] }>('GET', '/api/client/chat/models')).models ?? [];
+        list = (await api<{ models: ChatModel[] }>('GET', '/api/client/chat/models?data=camera')).models ?? [];
       }
     } catch { /* ignore */ }
     this.models.set(list);

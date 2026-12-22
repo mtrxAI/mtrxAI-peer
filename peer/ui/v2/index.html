@@ -2687,7 +2687,7 @@
                     :disabled="preparing" @click="prepare()">Download and load engines</button>
                   <span class="text-xs text-slate-400" x-text="settingsMsg"></span>
                 </div>
-                <p class="sm:col-span-2 text-xs text-slate-500">RF-DETR (detection, 80 COCO classes) and PP-OCRv5 (English OCR), both Apache-2.0, run with ONNX Runtime on this peer's CPU. Camera frames are processed in memory and never stored; they are only sent to your own paired devices, never to swarm members.</p>
+                <p class="sm:col-span-2 text-xs text-slate-500">RF-DETR (detection, 80 COCO classes) and PP-OCRv5 (English OCR), both Apache-2.0, run with ONNX Runtime on this peer's CPU. Camera frames are processed in memory and never stored; they only go to your own devices unless you allow private networks or cloud services in Settings, Where it runs (new dashboard).</p>
               </div>
             </template>
           </div>

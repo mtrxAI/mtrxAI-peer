@@ -233,6 +233,9 @@ pub struct AppState {
     pub local_models: Vec<String>,
     pub local_models_full: Vec<serde_json::Value>,
     pub network_models: Vec<serde_json::Value>,
+    /// Non-LLM engines (`agent_harness::policy::Task`) offered by other peers, same shape as
+    /// `network_models`.
+    pub network_tasks: Vec<serde_json::Value>,
     pub proxy_request_tx: mpsc::Sender<ProxyRequestCommand>,
     pub model_start_tx: mpsc::Sender<ModelStartAction>,
     pub connection_tx: mpsc::Sender<ConnectionAction>,
