@@ -30,6 +30,8 @@ committed `../v3` differs).
 
 ## Conventions
 
+- `index.html` has no `<base>`: hash links must stay on the page's own address. With a base, `#/chat` moves the
+  browser to another path (a reload then fails) or drops `?surface=mobile`. `deployUrl` points the bundles to `/ui/`.
 - Talk only to the peer's existing `/api/client/*` endpoints. Backend changes the UI would like are
   tracked in a GitHub issue rather than made here.
 - Charts: one y-axis per chart, fixed series colors (`--series-*` / `SERIES`), legend only with two or
