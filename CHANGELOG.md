@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Usage reports to the lobby carry a receipt signed with the peer's device key, for both consumer and provider (clusters only).
 - **Camera vision GPU acceleration** (`vision.accelerator`, default `auto`): DirectML on Windows, CUDA 12 on Linux/Windows with NVIDIA (CUDA/cuDNN libraries downloaded on Linux when missing), CoreML on Mac, ROCm/MIGraphX/OpenVINO with a custom ONNX Runtime; automatic CPU fallback with the reason shown in Settings, download progress.
 - More camera models: RF-DETR Small/Medium/Large (int8 and fp32), D-FINE S/M; PP-OCRv5 Latin (Italian, French, German…), Chinese/English/Japanese, Cyrillic, Korean and the server model.
 - **Custom vision models**: import ONNX detectors (DETR family or YOLO-style, format and class names detected from the file) and PaddleOCR recognizers by upload or link; delete imports or free the space of downloaded models (`/api/client/vision/{uploads,models}`).

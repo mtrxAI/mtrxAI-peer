@@ -2712,6 +2712,16 @@ fn setup_data_channel_handlers(
                                         usage.total_tokens,
                                     );
                                     let is_task = crate::agent_harness::policy::is_task_model(&model);
+                                    let receipt = crate::token_usage::sign_receipt(
+                                        &proxy_state_msg_clone.tx_store,
+                                        &req_id,
+                                        "consumer",
+                                        &peer_id,
+                                        &remote_peer_id,
+                                        &model,
+                                        &usage,
+                                    )
+                                    .await;
                                     let report = ProtocolMessage::ReportTokenUsage {
                                         req_id: req_id.clone(),
                                         role: "consumer".to_string(),
@@ -2725,6 +2735,7 @@ fn setup_data_channel_handlers(
                                         bytes_sent: meta.bytes_sent,
                                         bytes_received: meta.bytes_received,
                                         duration_ms: meta.started_at.elapsed().as_millis() as u64,
+                                        receipt,
                                     };
                                     if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                         let _ = ws_write_msg
@@ -2914,6 +2925,16 @@ fn setup_data_channel_handlers(
                                     usage.total_tokens,
                                 );
                                 let is_task = crate::agent_harness::policy::is_task_model(&model);
+                                let receipt = crate::token_usage::sign_receipt(
+                                    &proxy_state_msg_clone.tx_store,
+                                    &req_id,
+                                    "consumer",
+                                    &peer_id,
+                                    &remote_peer_id,
+                                    &model,
+                                    &usage,
+                                )
+                                .await;
                                 let report = ProtocolMessage::ReportTokenUsage {
                                     req_id: req_id.clone(),
                                     role: "consumer".to_string(),
@@ -2927,6 +2948,7 @@ fn setup_data_channel_handlers(
                                     bytes_sent: meta.bytes_sent,
                                     bytes_received: meta.bytes_received,
                                     duration_ms: meta.started_at.elapsed().as_millis() as u64,
+                                    receipt,
                                 };
                                 if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                     let _ =
