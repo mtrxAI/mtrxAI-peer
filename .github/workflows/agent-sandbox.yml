@@ -20,7 +20,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+        # Windows 11, because Windows Server (windows-latest) has no process containers.
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-11-arm]
     env:
       # A runner without the system feature must fail, not skip.
       MTRXAI_TEST_REQUIRE_SANDBOX: "1"
@@ -36,11 +37,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          curl -sSfLo mingit.zip https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-64-bit.zip
-          echo "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f  mingit.zip" | sha256sum -c
+          curl -sSfLo mingit.zip https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-arm64.zip
+          echo "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a  mingit.zip" | sha256sum -c
           mkdir -p "$RUNNER_TEMP/mingit"
           /c/Windows/System32/tar.exe -xf mingit.zip -C "$(cygpath -w "$RUNNER_TEMP/mingit")"
-          echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/mingit/ucrt64/bin/busybox.exe")" >> "$GITHUB_ENV"
+          echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/mingit/clangarm64/bin/busybox.exe")" >> "$GITHUB_ENV"
           cmd //c ver
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1

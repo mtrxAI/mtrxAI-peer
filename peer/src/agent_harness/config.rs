@@ -38,9 +38,14 @@ pub struct AgentHarnessConfig {
     #[serde(default = "default_docker_bin")]
     pub docker_bin: String,
     /// Where new sessions run by default: `container` (isolated) or `host` (directly on this
-    /// computer, no isolation).
+    /// computer). Without a container engine new sessions run on the computer, when it is protected.
     #[serde(default)]
     pub default_execution: ExecutionMode,
+    /// Confine sessions that run directly on this computer with what the system offers (see the
+    /// `agent-sandbox` crate): agents only reach their folders and the installed programs, never
+    /// the user's other files or this peer's approvals and settings. No effect on phones.
+    #[serde(default = "default_true")]
+    pub protect_computer: bool,
     /// Let paired devices (phones) start sessions that run directly on this computer.
     #[serde(default)]
     pub allow_host_for_remote: bool,
@@ -347,6 +352,18 @@ pub fn config_path() -> PathBuf {
 
 pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
+}
+
+/// Files of this peer that agents must never see, wherever they are. Most of them live in
+/// [`data_dir`], which is closed as a whole when it is a folder of its own.
+pub fn secret_files() -> Vec<PathBuf> {
+    let client = PathBuf::from(crate::client_config::client_config_path());
+    let beside_client = ["peer_config.json", "sealed_cell_pins.json"].map(|f| client.with_file_name(f));
+    let mut out = vec![config_path(), sessions_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
+    out.extend(beside_client);
+    out.push(client);
+    out.push(PathBuf::from(crate::tx_db::TX_DB_PATH));
+    out
 }
 
 /// Folder for agent files on this computer: scratch folders of host sessions started without a

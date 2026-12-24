@@ -128,6 +128,7 @@ jobs:
           - agent_compat
           - agent_harness_device
           - agent_harness_host
+          - agent_host_protection
           - agent_proxy_http
           - agent_self_config
           - attestation

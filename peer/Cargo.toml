@@ -60,6 +60,8 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde_yaml = "0.9"
+# Confines agents that run without a container.
+agent-sandbox = { path = "agent-sandbox" }
 
 [features]
 default = ["vision-onnx"]

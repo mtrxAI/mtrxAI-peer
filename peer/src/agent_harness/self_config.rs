@@ -36,7 +36,7 @@ const CHANGE_TOOLS: &[&str] = &[
 /// Settings `update_settings` accepts. MCP servers and profiles have their own tools.
 const SETTINGS_KEYS: &[&str] = &[
     "enabled", "self_configuration", "docker_bin", "docker_runtime", "container_engine",
-    "default_execution", "allow_host_for_remote", "host_shell", "default_image", "default_network",
+    "default_execution", "protect_computer", "allow_host_for_remote", "host_shell", "default_image", "default_network",
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
     "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs",
@@ -1081,6 +1081,9 @@ fn plan_settings(old: &AgentHarnessConfig, new: AgentHarnessConfig) -> Plan {
     }
     if new.default_execution == ExecutionMode::Host && old.default_execution != ExecutionMode::Host {
         rq.warn(WARN_HOST);
+    }
+    if !new.protect_computer && old.protect_computer {
+        rq.warn("Agents on this computer will be able to read and change all your files, and to approve their own requests.");
     }
     if new.allow_host_for_remote && !old.allow_host_for_remote {
         rq.warn("Paired devices will be able to run commands directly on this computer.");

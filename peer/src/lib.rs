@@ -223,6 +223,7 @@ async fn spawn_cluster_manager(
 }
 
 pub async fn run() -> anyhow::Result<()> {
+    agent_sandbox::run_helper_if_requested();
     println!("╔══════════════════════════════════════╗");
     println!("║       mtrxAI Client - Startup          ║");
     println!("╚══════════════════════════════════════╝\n");

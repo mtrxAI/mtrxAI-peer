@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 peer = { path = "../peer" }
+agent-sandbox = { path = "../peer/agent-sandbox" }
 mtrxai-attestation = { path = "../../mtrxAI-common/mtrxai-attestation" }
 mtrxai-sealed = { path = "../../mtrxAI-common/mtrxai-sealed" }
 mtrxai-icell-api = { path = "../../mtrxAI-common/mtrxai-icell-api" }

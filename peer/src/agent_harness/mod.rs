@@ -69,6 +69,53 @@ fn effective_execution(wanted: runtime::ExecutionMode) -> runtime::ExecutionMode
     }
 }
 
+/// See [`agent_sandbox::run_helper_if_requested`]: call it first thing in `main`.
+pub fn run_sandbox_helper_if_requested() {
+    agent_sandbox::run_helper_if_requested();
+}
+
+/// Whether sessions on this computer (not in a container) are confined under `cfg`: `None` where
+/// that does not apply (phones, or switched off by the user), else what does it or why it cannot.
+pub fn host_protection(cfg: &AgentHarnessConfig) -> Option<Result<agent_sandbox::Support, String>> {
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    (cfg.protect_computer && !phone).then(runtime::protection)
+}
+
+/// Fails when sessions on this computer should be confined and cannot be.
+fn require_host_protection(cfg: &AgentHarnessConfig) -> Result<(), String> {
+    match host_protection(cfg) {
+        Some(Err(e)) => Err(format!(
+            "agents cannot run directly on this computer: {e}. Use a container session, or turn off \"Protect this computer\" \
+in Agent settings to run them with access to everything"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What commands of a host session may use: the session's folders and installed programs, but not
+/// this peer's data (settings, pairings, sessions) nor its API, where approvals are given.
+fn confinement(workdir: &str, mounts: &[mounts::MountSpec], peer_port: u16) -> Result<agent_sandbox::Policy, String> {
+    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folders = |mode: mounts::MountMode| {
+        mounts.iter().filter(move |m| m.mode == mode).map(|m| std::path::PathBuf::from(&m.host))
+    };
+    let read: Vec<_> = folders(mounts::MountMode::Ro).collect();
+    let mut write: Vec<_> = folders(mounts::MountMode::Rw).collect();
+    let workdir = std::path::Path::new(workdir);
+    if !read.iter().chain(&write).any(|m| workdir.starts_with(m)) {
+        // The scratch folder of a session without folders.
+        std::fs::create_dir_all(workdir).map_err(|e| format!("working directory '{}' is not usable: {e}", workdir.display()))?;
+        write.push(canonical(workdir));
+    }
+    std::fs::create_dir_all(config::data_dir()).map_err(|e| format!("data folder: {e}"))?;
+    let data = canonical(&config::data_dir());
+    let mut protected = config::secret_files().iter().map(|p| canonical(p)).collect::<Vec<_>>();
+    if data.parent().is_some() {
+        protected.push(data.clone());
+    }
+    Ok(agent_sandbox::Policy { read, write, protected, private: data.join("agent_home"), blocked_ports: vec![peer_port] })
+}
+
 fn validate_image(image: &str) -> Result<(), String> {
     if image.starts_with('-') || image.chars().any(char::is_whitespace) {
         return Err("invalid image name".into());
@@ -178,6 +225,21 @@ impl AgentHarness {
         self.detect_container_engine().await.map(|d| d.cli)
     }
 
+    /// Where a session runs when the request does not say. Without a container engine that is this
+    /// computer, as long as it is protected: nothing has to be installed to use agents.
+    pub fn default_execution(cfg: &AgentHarnessConfig, remote: bool, has_engine: bool) -> runtime::ExecutionMode {
+        let wanted = effective_execution(cfg.default_execution);
+        let fallback = !has_engine
+            && matches!(host_protection(cfg), Some(Ok(_)))
+            && Self::host_allowed(cfg, remote)
+            && runtime::find_host_shell(cfg.host_shell.as_deref()).is_ok();
+        if fallback {
+            runtime::ExecutionMode::Host
+        } else {
+            wanted
+        }
+    }
+
     /// Whether a caller may start a host session.
     pub fn host_allowed(cfg: &AgentHarnessConfig, remote: bool) -> bool {
         !remote || cfg.allow_host_for_remote
@@ -236,6 +298,7 @@ impl AgentHarness {
 (enable it in Agent settings on the desktop)"
                         .into());
                 }
+                require_host_protection(&cfg)?;
                 sandbox::Backend::Host(runtime::find_host_shell(cfg.host_shell.as_deref())?)
             }
             runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
@@ -257,7 +320,14 @@ impl AgentHarness {
             sandbox::Backend::Host(_) => Self::host_workdir(meta),
             sandbox::Backend::Container(_) => meta.workdir.clone(),
         };
+        let confine = match backend {
+            sandbox::Backend::Host(_) if host_protection(&cfg).is_some() => {
+                Some(confinement(&workdir, &mounts, self.state.proxy_port)?)
+            }
+            _ => None,
+        };
         Ok(SandboxSpec {
+            confine,
             backend,
             runtime: cfg.docker_runtime.clone(),
             container_name: meta.container.clone(),
@@ -330,13 +400,17 @@ impl AgentHarness {
                 .map(|m| m.container.clone())
                 .unwrap_or_else(|| "/workspace".to_string()),
         };
-        let execution = effective_execution(req.execution.unwrap_or(cfg.default_execution));
+        let execution = match req.execution {
+            Some(e) => effective_execution(e),
+            None => Self::default_execution(&cfg, remote_device.is_some(), self.container_cli().await.is_ok()),
+        };
         if execution == runtime::ExecutionMode::Host {
             if !Self::host_allowed(&cfg, remote_device.is_some()) {
                 return Err("this peer does not let paired devices run agents directly on the computer; \
 use a container session or enable it in Agent settings on the desktop"
                     .into());
             }
+            require_host_protection(&cfg)?;
             runtime::find_host_shell(cfg.host_shell.as_deref())?;
         }
         let network = match execution {
@@ -538,12 +612,23 @@ Changes are real and immediate.\n\
                 "macos" => "macOS",
                 other => other,
             };
+            let how = if spec.confine.is_some() {
+                format!(
+                    "Your tools run directly on this computer ({os}), confined by the system: every change is real and immediate, but commands can only \
+use the folders below, the installed programs, and a home and temporary folder of their own ($HOME and $TMPDIR; do not use /tmp). \
+\"Permission denied\" anywhere else, on local sockets, on Docker or on this peer's own address is that protection: never try to get around it. \
+If the task needs another folder, ask for it."
+                )
+            } else {
+                format!(
+                    "Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
+every change is real and immediate, and the network is the computer's own. \
+Stay inside the folders below unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it."
+                )
+            };
             format!(
-                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
-Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
-every change is real and immediate, and the network is the computer's own.\n\
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. {how}\n\
 Working directory: {wd}\nFolders the user chose:\n{mounts}\
-Stay inside these folders unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it. \
 Never touch credentials, SSH keys or system settings, and do not install software system-wide without asking.\n\
 {approval}\n{common}",
                 wd = spec.workdir,

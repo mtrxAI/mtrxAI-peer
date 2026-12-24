@@ -66,6 +66,8 @@ async fn submit_lobby_setup(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // On Windows the app is also the helper that starts confined agent commands.
+    peer::agent_harness::run_sandbox_helper_if_requested();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(BootstrapState::new())

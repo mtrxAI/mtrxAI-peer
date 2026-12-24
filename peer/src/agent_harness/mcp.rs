@@ -198,7 +198,7 @@ impl McpClient {
                 let mut argv: Vec<&str> = vec![config.command.as_deref().unwrap_or_default()];
                 argv.extend(config.args.iter().map(String::as_str));
                 let env: Vec<(String, String)> = config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let mut cmd = super::sandbox::exec_command(spec, &argv, true, &env);
+                let mut cmd = super::sandbox::exec_command(spec, &argv, true, &env)?;
                 cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())

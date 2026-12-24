@@ -121,16 +121,30 @@ pub struct HostShell {
 }
 
 impl HostShell {
-    pub fn command(&self) -> Command {
-        let mut cmd = no_window(Command::new(&self.sh));
-        if let Some(p) = joined_path(&self.extra_path) {
-            cmd.env("PATH", p);
-        }
+    /// The shell with `args`, confined to `policy` when there is one.
+    pub fn command(&self, args: &[&str], policy: Option<&agent_sandbox::Policy>) -> std::io::Result<Command> {
+        let mut cmd = match policy {
+            Some(p) => no_window(agent_sandbox::command(p, &self.sh, args, &self.extra_path)?.into()),
+            None => {
+                let mut cmd = no_window(Command::new(&self.sh));
+                if let Some(p) = joined_path(&self.extra_path) {
+                    cmd.env("PATH", p);
+                }
+                cmd.args(args);
+                cmd
+            }
+        };
         // Git for Windows' login profile would otherwise `cd $HOME`.
         cmd.env("CHERE_INVOKING", "1");
         cmd.env("MTRXAI_AGENT", "1");
-        cmd
+        Ok(cmd)
     }
+}
+
+/// Whether sessions that run directly on this device can be confined, or why not. Phones have
+/// their own rules (see [`containers_supported`]).
+pub fn protection() -> Result<agent_sandbox::Support, String> {
+    agent_sandbox::support()
 }
 
 fn joined_path(extra: &[PathBuf]) -> Option<OsString> {

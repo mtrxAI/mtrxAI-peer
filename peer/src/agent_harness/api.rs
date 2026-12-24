@@ -133,7 +133,11 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         .as_deref()
         .and_then(|id| cfg.paired_devices.iter().find(|d| d.device_id == id))
         .map(pin_state);
-    let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
+    let protection = super::host_protection(&cfg);
+    let host_shell = match &protection {
+        Some(Err(e)) => Err(e.clone()),
+        _ => super::runtime::find_host_shell(cfg.host_shell.as_deref()),
+    };
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
     let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let peer_id = state.client_config.read().await.peer_id.clone();
@@ -151,7 +155,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             Err(e) => json!({"available": false, "error": e}),
         },
         "execution": {
-            "default": super::effective_execution(cfg.default_execution),
+            "default": super::AgentHarness::default_execution(&cfg, remote, engine.is_ok()),
             // False on phones: the UI hides every container option.
             "container_supported": workspace.is_none(),
             // The only folder agents may use there.
@@ -159,6 +163,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             "host_allowed": host_allowed,
             "host_available": host_allowed && host_shell.is_ok(),
             "host_error": host_shell.as_ref().err(),
+            // How sessions on the computer are confined; null when they are not (switched off, phones).
+            "host_protection": protection.and_then(Result::ok),
             "remote_host_allowed": cfg.allow_host_for_remote,
         },
         "default_image": cfg.default_image,
