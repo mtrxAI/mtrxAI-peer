@@ -133,6 +133,9 @@ pub struct PairedDevice {
     /// Device-link identity bound on first use; later calls must come from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_peer_id: Option<String>,
+    /// Set by the owner on this computer: lets the device approve changes that reach beyond a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_pin: Option<super::approval::ApprovalPin>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -6,6 +6,7 @@
 //! device (e.g. the Android app) — see [`remote`]. Voice input/output lives in [`speech`].
 
 pub mod api;
+pub mod approval;
 pub mod config;
 pub mod context;
 pub mod link;
@@ -82,6 +83,8 @@ pub struct AgentHarness {
     pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
     pub http: reqwest::Client,
     pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
+    /// Wrong approval PINs in a row, per paired device.
+    pin_failures: tokio::sync::Mutex<HashMap<String, u32>>,
     /// Last container CLI that answered (cleared when the settings change or it stops working).
     container_cli: RwLock<Option<runtime::ContainerCli>>,
 }
@@ -144,6 +147,7 @@ impl AgentHarness {
                 .build()
                 .unwrap_or_default(),
             nonces: tokio::sync::Mutex::new(HashMap::new()),
+            pin_failures: tokio::sync::Mutex::new(HashMap::new()),
             container_cli: RwLock::new(None),
         }
     }
@@ -425,32 +429,6 @@ use a container session or enable it in Agent settings on the desktop"
         tokio::spawn(self.run_loop(session))
     }
 
-    /// Answer a pending approval. `by_device`: given on a paired device. `always` switches the
-    /// session to automatic approvals, except for configuration changes, which are asked every time.
-    pub async fn resolve_approval(
-        &self,
-        id: &str,
-        call_id: &str,
-        approved: bool,
-        always: bool,
-        by_device: bool,
-    ) -> Result<(), String> {
-        let session = self.get(id).await.ok_or("session not found")?;
-        let mut approvals = session.approvals.lock().await;
-        let pending = approvals.get(call_id).ok_or("no pending approval with that id")?;
-        let is_change = pending.change.is_some();
-        if approved && by_device && pending.change.as_ref().is_some_and(|c| c.computer_only) {
-            return Err("this change can only be approved on the computer the agent runs on".into());
-        }
-        let pending = approvals.remove(call_id).ok_or("no pending approval with that id")?;
-        drop(approvals);
-        if always && approved && !is_change {
-            session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
-        }
-        let _ = pending.tx.send(Decision { approved, by_device });
-        Ok(())
-    }
-
     pub async fn cancel(&self, id: &str) -> Result<(), String> {
         let session = self.get(id).await.ok_or("session not found")?;
         if let Some(h) = session.task.lock().await.take() {
@@ -458,7 +436,7 @@ use a container session or enable it in Agent settings on the desktop"
         }
         for (call_id, pending) in session.approvals.lock().await.drain() {
             let _ = pending.tx.send(Decision::default());
-            session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
+            session.emit(EventKind::ApprovalResolved { call_id, approved: false, by_device: None }).await;
         }
         session::repair_tool_messages(&mut session.data.lock().await.messages);
         let open_plan = {
@@ -1053,7 +1031,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         change: Option<self_config::ChangeRequest>,
     ) -> Decision {
         let (tx, rx) = oneshot::channel();
-        let pending = PendingApproval { tx, change: change.clone() };
+        let challenge = remote::random_secret();
+        let pending = PendingApproval { tx, challenge: challenge.clone(), change: change.clone() };
         session.approvals.lock().await.insert(call_id.to_string(), pending);
         session
             .emit_in(
@@ -1062,6 +1041,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     call_id: call_id.to_string(),
                     name: name.to_string(),
                     arguments: args.clone(),
+                    challenge,
                     change,
                 },
             )
@@ -1069,7 +1049,14 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         session.set_status(SessionStatus::WaitingApproval).await;
         let decision = rx.await.unwrap_or_default();
         session
-            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved: decision.approved })
+            .emit_in(
+                task_id,
+                EventKind::ApprovalResolved {
+                    call_id: call_id.to_string(),
+                    approved: decision.approved,
+                    by_device: decision.by_device.clone(),
+                },
+            )
             .await;
         session.set_status(SessionStatus::Running).await;
         decision

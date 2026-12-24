@@ -15,6 +15,8 @@ export interface AgentInfo {
   default_approval?: string;
   default_network?: string;
   link_peer_id?: string;
+  /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
+  device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
   /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
   execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null };
@@ -29,16 +31,16 @@ export interface PlanNode {
   description?: string; result?: string; error?: string; tool_calls?: number; started_at?: number; finished_at?: number; children?: PlanNode[];
 }
 /** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
-export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; computer_only?: boolean; }
+export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
   key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; task_id?: string | null;
-  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null;
+  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
   next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
 }
-export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; }
+export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; approvals?: 'on' | 'off' | 'locked'; }
 
 export const blankMount = (i: number): Mount => ({ host: '', container: i === 0 ? '/workspace' : '/workspace' + i, mode: 'rw' });
 
@@ -257,11 +259,12 @@ export class AgentsState {
       case 'tool_result': { const it = this.toolIndex.get(ev.call_id); if (it) { it.output = ev.output; it.ok = ev.ok; } break; }
       case 'approval_required': {
         const it = this.toolIndex.get(ev.call_id);
-        if (it) { it.pending = true; it.change = ev.change ?? null; it.open = !it.change; }
+        if (it) { it.pending = true; it.change = ev.change ?? null; it.challenge = ev.challenge; it.open = !it.change; }
+        if (live && ev.change?.owner_only && this.isRemote()) void this.refreshInfo();
         if (live && navigator.vibrate) navigator.vibrate(120);
         break;
       }
-      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; } break; }
+      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device; it.pin = ''; } break; }
       case 'session_updated': if (live) void this.reloadCurrent(); break;
       case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
@@ -304,8 +307,17 @@ export class AgentsState {
     if (this.isRemote()) this.startPolling(false);
   }
 
+  /** An approval that needs this device's PIN, because the agent runs on another peer. */
+  needsPin(it: Item): boolean { return !!it.change?.owner_only && this.isRemote(); }
+
+  /** What the target allows may have changed on it since the page was opened. */
+  async refreshInfo() {
+    try { this.info.set(await this.api<AgentInfo>('GET', '/api/client/agent/info')); } catch { /* keep the last answer */ }
+  }
+
   async approve(it: Item, ok: boolean, always = false) {
-    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always });
+    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always, challenge: it.challenge, pin: ok && it.pin ? it.pin : undefined });
+    it.pin = '';
     it.pending = false;
     it.approved = ok;
     this.items.update((l) => l.slice());
@@ -343,6 +355,7 @@ export class AgentsState {
     await this.loadDevices();
     return d.code;
   }
+  async setApprovalPin(id: string, pin: string | null) { await api('PUT', '/api/client/agent/devices/' + id + '/approval-pin', { pin }); await this.loadDevices(); }
   async revokeDevice(id: string) { await api('DELETE', '/api/client/agent/devices/' + id); await this.loadDevices(); }
   async addRemote(code: string): Promise<string> {
     const d = await api<{ remote: Remote; warning?: string }>('POST', '/api/client/agent/remotes', { code });

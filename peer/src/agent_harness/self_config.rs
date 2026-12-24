@@ -70,18 +70,19 @@ pub struct ChangeRequest {
     pub changes: Vec<Change>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
-    /// Cannot be approved from a paired device.
+    /// Reaches beyond what paired devices may do by themselves: approved on the computer, or on a
+    /// device with its approval PIN (see [`super::approval`]).
     #[serde(default)]
-    pub computer_only: bool,
+    pub owner_only: bool,
 }
 
 impl ChangeRequest {
     fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), changes: Vec::new(), warnings: Vec::new(), computer_only: false }
+        Self { title: title.into(), changes: Vec::new(), warnings: Vec::new(), owner_only: false }
     }
 
-    fn on_computer(mut self) -> Self {
-        self.computer_only = true;
+    fn for_owner(mut self) -> Self {
+        self.owner_only = true;
         self
     }
 
@@ -453,22 +454,24 @@ impl AgentHarness {
             };
         }
         let from_device = session.meta().await.origin_device.is_some();
-        let mut request = match self.plan_change(session, tool, args, from_device, false).await {
+        // Something paired devices may not do by themselves, such as a folder outside the allowed
+        // ones, can still be asked of the owner.
+        let mut request = match self.plan_change(session, tool, args, false, false).await {
             Ok(p) => p.request,
             Err(e) => return fail(e),
         };
         if request.changes.is_empty() {
             return ToolOutcome { ok: true, output: "Nothing to change: it is already set like that.".into() };
         }
-        // A folder only the computer's own user may pick.
-        if !from_device && !request.computer_only {
-            request.computer_only = self.plan_change(session, tool, args, true, false).await.is_err();
+        if !request.owner_only {
+            request.owner_only = self.plan_change(session, tool, args, true, false).await.is_err();
         }
         let decision = self.wait_for_approval(session, call_id, name, args, task_id, Some(request.clone())).await;
         if !decision.approved {
             return fail("The user declined this change. Go on without it and do not ask for it again unless they bring it up.".into());
         }
-        let remote = from_device || decision.by_device;
+        // An `owner_only` approval was given by the owner, wherever they are.
+        let remote = !request.owner_only && (from_device || decision.by_device.is_some());
         let plan = match self.plan_change(session, tool, args, remote, true).await {
             Ok(p) => p,
             Err(e) => return fail(e),
@@ -704,7 +707,7 @@ impl AgentHarness {
         let mut new = cfg.clone();
         let missing = |what: &str| format!("{what} '{id}' not found");
         let settings = |title: &str, name: &str, new: AgentHarnessConfig| {
-            let mut rq = ChangeRequest::new(title).on_computer();
+            let mut rq = ChangeRequest::new(title).for_owner();
             rq.row("Remove", Some(name.to_string()), None);
             Ok(Plan { request: rq, action: Action::Settings(Box::new(new)) })
         };
@@ -734,7 +737,7 @@ impl AgentHarness {
                 if !dir.join("SKILL.md").is_file() {
                     return Err(missing("skill"));
                 }
-                let mut rq = ChangeRequest::new("Delete a skill").on_computer();
+                let mut rq = ChangeRequest::new("Delete a skill").for_owner();
                 rq.row("Delete folder", Some(dir.to_string_lossy().to_string()), None);
                 Ok(Plan { request: rq, action: Action::RemoveSkill(dir) })
             }
@@ -1057,7 +1060,7 @@ fn patch_settings(cfg: &AgentHarnessConfig, args: &Value) -> Result<AgentHarness
 }
 
 fn plan_settings(old: &AgentHarnessConfig, new: AgentHarnessConfig) -> Plan {
-    let mut rq = ChangeRequest::new("Change the agent settings of this peer").on_computer();
+    let mut rq = ChangeRequest::new("Change the agent settings of this peer").for_owner();
     diff("", &settings_view(old), &settings_view(&new), &mut rq);
     let (a, b) = (serde_json::to_value(old).unwrap_or_default(), serde_json::to_value(&new).unwrap_or_default());
     for p in KEYED_ENDPOINTS {
@@ -1172,7 +1175,7 @@ fn plan_mcp_server(cfg: &AgentHarnessConfig, args: &Value) -> Result<Plan, Strin
     super::mcp::validate_config(&new)?;
 
     let title = if old.is_some() { format!("Change the MCP server '{name}'") } else { format!("Add the MCP server '{name}'") };
-    let mut rq = ChangeRequest::new(title).on_computer();
+    let mut rq = ChangeRequest::new(title).for_owner();
     let hidden = |s: &McpServerConfig| match (&s.command, s.args.len()) {
         (Some(c), 0) => Some(c.clone()),
         (Some(c), n) => Some(format!("{c} ({n} arguments)")),
@@ -1248,7 +1251,7 @@ fn plan_profile(cfg: &AgentHarnessConfig, args: &Value) -> Result<Plan, String> 
     let p = &new.multi_model_profiles[i];
     let old = at.map(|i| &cfg.multi_model_profiles[i]);
     let title = if old.is_some() { "Change a model profile" } else { "Add a model profile" };
-    let mut rq = ChangeRequest::new(title).on_computer();
+    let mut rq = ChangeRequest::new(title).for_owner();
     let routes = |p: &multi_model::MultiModelProfile| {
         p.routes
             .iter()
@@ -1282,7 +1285,7 @@ fn plan_skill(cfg: &AgentHarnessConfig, args: &Value) -> Result<Plan, String> {
     let dir = cfg.effective_skills_dir().join(name);
     let text = format!("---\nname: {name}\ndescription: {description}\n---\n\n{instructions}\n");
     let old = std::fs::read_to_string(dir.join("SKILL.md")).ok();
-    let mut rq = ChangeRequest::new(if old.is_some() { "Replace a skill" } else { "Add a skill" }).on_computer();
+    let mut rq = ChangeRequest::new(if old.is_some() { "Replace a skill" } else { "Add a skill" }).for_owner();
     if old.as_ref() != Some(&text) {
         rq.set("Skill", name);
         rq.changes.push(Change { label: "Content".into(), from: old, to: Some(text.clone()) });
@@ -1403,7 +1406,7 @@ mod tests {
         assert_eq!(new.speech.tts.voice.as_deref(), Some("anna"));
         let plan = plan_settings(&old, new);
         assert_eq!(labels(&plan), ["max_steps", "speech.language"]);
-        assert!(plan.request.computer_only);
+        assert!(plan.request.owner_only);
 
         // Without the wrapper, and clearing a text with null.
         old.system_prompt_extra = Some("x".into());

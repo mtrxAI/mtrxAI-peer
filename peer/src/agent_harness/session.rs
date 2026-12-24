@@ -109,6 +109,9 @@ pub enum EventKind {
         call_id: String,
         name: String,
         arguments: Value,
+        /// One-time code of this request; an answer from a paired device must repeat it.
+        #[serde(default)]
+        challenge: String,
         /// Configuration change asked for by the agent: what exactly would change.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<super::self_config::ChangeRequest>,
@@ -118,6 +121,9 @@ pub enum EventKind {
     ApprovalResolved {
         call_id: String,
         approved: bool,
+        /// Name of the paired device it was answered on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_device: Option<String>,
     },
     Status {
         status: SessionStatus,
@@ -208,15 +214,17 @@ pub struct SessionRuntime {
 }
 
 /// The user's answer to an approval request.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Decision {
     pub approved: bool,
-    /// Given on a paired device rather than on this peer.
-    pub by_device: bool,
+    /// Name of the paired device it was given on, if not on this peer.
+    pub by_device: Option<String>,
 }
 
 pub struct PendingApproval {
     pub tx: oneshot::Sender<Decision>,
+    /// See [`EventKind::ApprovalRequired`].
+    pub challenge: String,
     /// Set for configuration changes.
     pub change: Option<super::self_config::ChangeRequest>,
 }

@@ -124,8 +124,10 @@ for example a folder they cannot see. Its tools (`mcp__mtrxai__<tool>`) run insi
   own limits.
 - The approval shows what the peer worked out, not the model's words: the real folder behind a link, old
   and new values, warnings. It is worked out again after the approval; if it differs, nothing is done.
-- From a paired device only changes to sessions and schedules can be approved, and only folders under
-  `allowed_mount_roots`. Changes to the peer's settings must be approved on the peer.
+- A paired device can approve everything. What goes beyond its own rights (`owner_only`: the peer's
+  settings, MCP servers, skills, any folder while `allowed_mount_roots` is empty) also needs its approval
+  PIN, see [Approving from a paired device](#approving-from-a-paired-device). Once `allowed_mount_roots`
+  is set, folders outside it are refused to everybody.
 - A stored API key, variable or header is not carried over when its address or command changes.
 - A container cannot get new mounts, so it is replaced. Its own files are kept (`docker commit` to
   `<container>:saved`, deleted with the session) but programs running in it stop. If the new sandbox
@@ -202,6 +204,26 @@ the swarm. It uses identify, ping, the relay client and DCUtR hole punching.
 3. Every request is an HMAC-SHA256 signed envelope (timestamp ±300 s, nonce replay cache)
    and only an allowlist of `/api/client/agent/*` and speech routes can be called. Config,
    pairing and device management stay local-only.
+
+### Approving from a paired device
+
+An approval sent by a paired device counts only if the peer that runs the agent can verify all of this:
+
+1. **Who sends it**: the signed envelope above, from the link identity bound at pairing. The local API
+   accepts the device's name only together with a proof that the verified call came through the link.
+2. **What it answers**: `challenge`, a random one-time code in the `approval_required` event. It fits only
+   that request, so an answer cannot be replayed or settle another request with the same call id.
+3. **That it is the owner**, for `owner_only` changes: the device's **approval PIN**, set on the computer in
+   Agents, Devices (off by default, one per device, at least 6 characters). The device never stores it;
+   the computer keeps a salted PBKDF2 hash. After 5 wrong tries it is blocked until it is set again there.
+
+The session records who answered (`by_device` in `approval_resolved`). Neither agents nor paired devices can
+set a PIN through their tools or the link. Ordinary approvals, such as a command, need no PIN. A program running
+as your user on the computer itself can still use its local API; this protects against everything else.
+
+`POST …/sessions/:id/approvals/:call_id` takes `{approve, always, challenge, pin}`;
+`PUT /api/client/agent/devices/:id/approval-pin` takes `{pin}` (`null` turns it off, local only). Both
+devices need this version: an older app does not send `challenge`, so its approvals are refused.
 
 Reachability: direct addresses, `MTRXAI_AGENT_LINK_ANNOUNCE` (public address to advertise),
 and relays from `relay_addrs` or `MTRXAI_AGENT_LINK_RELAYS` (comma separated multiaddrs incl.

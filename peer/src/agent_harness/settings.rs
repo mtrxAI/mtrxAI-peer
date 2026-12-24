@@ -16,7 +16,10 @@ pub fn redacted_config(cfg: &AgentHarnessConfig) -> Value {
     let mut v = serde_json::to_value(cfg).unwrap_or(Value::Null);
     if let Some(devs) = v.get_mut("paired_devices").and_then(|d| d.as_array_mut()) {
         for d in devs {
-            d.as_object_mut().map(|o| o.remove("secret"));
+            if let Some(o) = d.as_object_mut() {
+                o.remove("secret");
+                o.remove("approval_pin");
+            }
         }
     }
     if let Some(rs) = v.get_mut("remotes").and_then(|d| d.as_array_mut()) {

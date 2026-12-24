@@ -1,5 +1,6 @@
 //! Agents asking for changes to their own configuration (the built-in `mtrxai` MCP server): what is
-//! asked, who may approve it, and that an approved change works in the same run. A scripted model
+//! asked, who may approve it (this computer, or a paired phone over signed calls), and that an
+//! approved change works in the same run. A scripted model
 //! drives sessions on this machine and, when Docker is available, in a container.
 
 #![cfg(unix)]
@@ -8,6 +9,7 @@ mod common;
 
 use common::test_app_state;
 use peer::agent_harness::harness;
+use peer::agent_harness::remote::{handle_control, ControlEnvelope, Transport};
 use peer::client_config::{ClientConfig, LlmServerEntry};
 use peer::llm_proxy::{proxy_router, ProxyState};
 use serde_json::{json, Value};
@@ -18,6 +20,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const IMAGE: &str = "alpine:3.20";
+const PHONE_SECRET: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 fn proxy_state(server_uri: &str, port: u16) -> ProxyState {
     let (proxy_cmd_tx, _) = mpsc::channel(1);
@@ -82,7 +85,27 @@ impl Respond for Script {
     }
 }
 
+fn approval_path(session: &str, ask: &Value) -> String {
+    format!("/sessions/{session}/approvals/{}", ask["call_id"].as_str().unwrap())
+}
+
+/// An unsigned call of the paired phone.
+fn envelope(path: &str, body: &Value) -> ControlEnvelope {
+    ControlEnvelope {
+        v: 1,
+        device_id: Some("phone-1".into()),
+        ts: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+        nonce: uuid::Uuid::new_v4().to_string(),
+        method: "POST".into(),
+        path: format!("/api/client/agent{path}"),
+        body: body.to_string(),
+        sig: None,
+        ceiling: None,
+    }
+}
+
 struct Client {
+    state: ProxyState,
     base: String,
     http: reqwest::Client,
     script: Script,
@@ -105,12 +128,25 @@ impl Client {
     }
 
     async fn post(&self, path: &str, body: Value, device: bool) -> (u16, Value) {
-        let mut r = self.http.post(format!("{}{path}", self.base)).json(&body);
         if device {
-            r = r.header("x-mtrxai-remote-device", "phone-1");
+            let mut call = envelope(path, &body);
+            call.sign(PHONE_SECRET);
+            return self.control(&call, "phone-link").await;
         }
-        let r = r.send().await.unwrap();
+        let r = self.http.post(format!("{}{path}", self.base)).json(&body).send().await.unwrap();
         (r.status().as_u16(), r.json().await.unwrap())
+    }
+
+    /// What this computer answers to a call that arrived over the device link from `peer`.
+    async fn control(&self, call: &ControlEnvelope, peer: &str) -> (u16, Value) {
+        let text = handle_control(&self.state, call, Transport::DeviceLink { peer: peer.into() }).await;
+        let v: Value = serde_json::from_str(&text).unwrap();
+        (v["status"].as_u64().unwrap() as u16, v["body"].clone())
+    }
+
+    async fn set_pin(&self, device: &str, pin: Value) -> u16 {
+        let url = format!("{}/devices/{device}/approval-pin", self.base);
+        self.http.put(url).json(&json!({"pin": pin})).send().await.unwrap().status().as_u16()
     }
 
     async fn create(&self, body: Value) -> String {
@@ -150,8 +186,9 @@ impl Client {
         panic!("no approval asked: {:#?}", self.events(id).await);
     }
 
-    async fn answer(&self, id: &str, ask: &Value, body: Value, device: bool) -> (u16, Value) {
-        self.post(&format!("/sessions/{id}/approvals/{}", ask["call_id"].as_str().unwrap()), body, device).await
+    async fn answer(&self, id: &str, ask: &Value, mut body: Value, device: bool) -> (u16, Value) {
+        body["challenge"] = ask["challenge"].clone();
+        self.post(&approval_path(id, ask), body, device).await
     }
 
     /// Wait until the run is over; returns the results of its `n` last tool calls.
@@ -193,6 +230,8 @@ async fn agents_change_their_configuration_with_approval() {
         "default_execution": "host", "default_model": "llama3", "default_image": IMAGE, "default_network": "none",
         "memory_limit": "512m", "cpu_limit": "1",
         "speech": {"stt": {"url": "http://127.0.0.1:1", "api_key": "topsecret"}},
+        "paired_devices": [{"device_id": "phone-1", "name": "My phone", "secret": PHONE_SECRET, "created_at": 1,
+                            "claimed": true, "link_peer_id": "phone-link"}],
     });
     std::fs::write(data.join("agent_harness.json"), config.to_string()).unwrap();
 
@@ -219,6 +258,7 @@ async fn agents_change_their_configuration_with_approval() {
     let routes = peer::agent_harness::api::router(state.clone()).merge(proxy_router(state.clone()));
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let c = Client {
+        state: state.clone(),
         base: format!("http://127.0.0.1:{port}/api/client/agent"),
         http: reqwest::Client::new(),
         script: script.clone(),
@@ -250,14 +290,14 @@ async fn agents_change_their_configuration_with_approval() {
     assert!(!c.results(&id, 1).await[0]["ok"].as_bool().unwrap());
     assert_eq!(c.session(&id).await["mounts"].as_array().unwrap().len(), 1);
 
-    // Approved: usable at once. "Allow all" does not extend to it, and this folder is not one a
-    // paired phone may hand out.
+    // Approved: usable at once. "Allow all" does not extend to it, and a paired phone
+    // may not hand out this folder by itself.
     c.say(&id, &[
         ("mcp__mtrxai__add_folder", json!({"path": docs})),
         ("read_file", json!({"path": docs.join("guide.txt")})),
     ]).await;
     let ask = c.asked(&id).await;
-    assert_eq!(ask["change"]["computer_only"], true, "{ask:#}");
+    assert_eq!(ask["change"]["owner_only"], true, "{ask:#}");
     assert_eq!(c.answer(&id, &ask, yes.clone(), true).await.0, 400);
     assert_eq!(c.answer(&id, &ask, json!({"approve": true, "always": true}), false).await.0, 200);
     let r = c.results(&id, 2).await;
@@ -281,8 +321,8 @@ async fn agents_change_their_configuration_with_approval() {
     assert!(out(&r[2]).contains("llama3"), "{r:#?}");
     assert!(!r[3]["ok"].as_bool().unwrap(), "{r:#?}");
 
-    // Unattended sessions run commands freely but still ask for changes. Peer-wide settings are
-    // approved on the computer only.
+    // Unattended sessions run commands freely but still ask for changes. A phone without an
+    // approval PIN cannot approve peer-wide settings.
     let auto = c.create(json!({"mounts": [app], "approval_mode": "auto"})).await;
     c.say(&auto, &[
         ("bash", json!({"command": "echo free"})),
@@ -292,7 +332,7 @@ async fn agents_change_their_configuration_with_approval() {
         ("mcp__mtrxai__update_session", json!({"title": "Renamed", "approval_mode": "read_only"})),
     ]).await;
     let ask = c.asked(&auto).await;
-    assert_eq!(ask["change"]["computer_only"], true, "{ask:#}");
+    assert_eq!(ask["change"]["owner_only"], true, "{ask:#}");
     assert_eq!(ask["change"]["warnings"].as_array().unwrap().len(), 1, "{ask:#}");
     assert_eq!(c.answer(&auto, &ask, yes.clone(), true).await.0, 400);
     assert_eq!(h.config.read().await.max_steps, 40);
@@ -340,8 +380,127 @@ async fn agents_change_their_configuration_with_approval() {
     } else {
         eprintln!("skipping the container part: docker not available");
     }
+    phone_approvals(&c, &app, &docs).await;
     phone_session(&c, &yes, &data).await;
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A paired phone approves everything an agent asks for on this computer, and nobody else can.
+async fn phone_approvals(c: &Client, app: &std::path::Path, docs: &std::path::Path) {
+    let h = harness(&c.state);
+    let settings = |n: u32| ("mcp__mtrxai__update_settings", json!({"settings": {"max_steps": n}}));
+    let id = c.create(json!({"mounts": [app], "approval_mode": "ask_writes"})).await;
+
+    // An ordinary command. Refused: unsigned, wrongly signed, changed after signing, sent by another
+    // device, by an unpaired one, too old, without the link, and without this request's code.
+    c.say(&id, &[("bash", json!({"command": "echo one"}))]).await;
+    let ask = c.asked(&id).await;
+    let path = approval_path(&id, &ask);
+    let yes = json!({"approve": true, "challenge": ask["challenge"]});
+    let unsigned = envelope(&path, &yes);
+    let mut good = unsigned.clone();
+    good.sign(PHONE_SECRET);
+    let mut forged = unsigned.clone();
+    forged.sign(&PHONE_SECRET.replace('0', "1"));
+    let mut changed = unsigned.clone();
+    changed.body = json!({"approve": false, "challenge": ask["challenge"]}).to_string();
+    changed.sign(PHONE_SECRET);
+    changed.body = yes.to_string();
+    let mut unknown = unsigned.clone();
+    unknown.device_id = Some("phone-2".into());
+    unknown.sign(PHONE_SECRET);
+    let mut old = unsigned.clone();
+    old.ts -= 3600;
+    old.sign(PHONE_SECRET);
+    for (what, call, peer) in [
+        ("unsigned", &unsigned, "phone-link"),
+        ("forged", &forged, "phone-link"),
+        ("changed", &changed, "phone-link"),
+        ("other device", &good, "other-link"),
+        ("unpaired", &unknown, "phone-link"),
+        ("old", &old, "phone-link"),
+    ] {
+        assert_eq!(c.control(call, peer).await.0, 401, "{what}");
+    }
+    for proof in ["", "guess"] {
+        let r = c.http.post(format!("{}{path}", c.base)).json(&yes);
+        let r = r.header("x-mtrxai-remote-device", "phone-1").header("x-mtrxai-link-proof", proof).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+    }
+    assert_eq!(c.post(&path, json!({"approve": true}), true).await.0, 400);
+    assert_eq!(c.post(&path, json!({"approve": true, "challenge": "0"}), true).await.0, 400);
+    assert_eq!(c.session(&id).await["status"], "waiting_approval");
+    assert_eq!(c.control(&good, "phone-link").await.0, 200);
+    assert!(out(&c.results(&id, 1).await[0]).contains("one"));
+    let resolved = c.events(&id).await.into_iter().rev().find(|e| e["type"] == "approval_resolved").unwrap();
+    assert_eq!(resolved["by_device"], "My phone", "{resolved:#}");
+
+    // The same call again is a replay, and its code does not fit the next request, even though a
+    // model may use the same call id again.
+    c.calls.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    c.say(&id, &[("bash", json!({"command": "echo two"}))]).await;
+    let again = c.asked(&id).await;
+    assert_eq!(again["call_id"], ask["call_id"]);
+    assert_eq!(c.control(&good, "phone-link").await.0, 401);
+    assert_eq!(c.post(&path, yes, true).await.0, 400);
+    assert_eq!(c.session(&id).await["status"], "waiting_approval");
+    assert_eq!(c.answer(&id, &again, json!({"approve": false}), true).await.0, 200);
+    c.results(&id, 1).await;
+
+    // Peer-wide settings: only with the PIN the owner set on this computer.
+    c.say(&id, &[settings(70)]).await;
+    let ask = c.asked(&id).await;
+    let (_, info) = c.answer(&id, &ask, json!({"approve": true, "pin": "482913"}), true).await;
+    assert!(info["error"].as_str().unwrap().contains("set an approval PIN"), "{info}");
+    assert_eq!(c.set_pin("phone-1", json!("123")).await, 400);
+    assert_eq!(c.set_pin("nobody", json!("482913")).await, 400);
+    let mut own = envelope("/devices/phone-1/approval-pin", &json!({"pin": "482913"}));
+    own.method = "PUT".into();
+    own.sign(PHONE_SECRET);
+    assert_eq!(c.control(&own, "phone-link").await.0, 403);
+    assert_eq!(c.set_pin("phone-1", json!("482913")).await, 200);
+    let devices = c.http.get(format!("{}/devices", c.base)).send().await.unwrap().text().await.unwrap();
+    assert!(devices.contains("\"approvals\":\"on\"") && !devices.contains("hash"), "{devices}");
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true}), true).await.0, 400);
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true, "pin": "482914"}), true).await.0, 400);
+    assert_ne!(h.config.read().await.max_steps, 70);
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true, "pin": "482913"}), true).await.0, 200);
+    c.results(&id, 1).await;
+    assert_eq!(h.config.read().await.max_steps, 70);
+
+    // Also a folder, in a session the phone started, while none are offered to paired devices.
+    let mut cfg = h.config.read().await.clone();
+    cfg.allow_host_for_remote = true;
+    h.save_config(cfg).await.unwrap();
+    let (status, v) = c.post("/sessions", json!({}), true).await;
+    assert_eq!(status, 200, "{v}");
+    let own = v["session"]["id"].as_str().unwrap().to_string();
+    c.say(&own, &[("mcp__mtrxai__add_folder", json!({"path": docs}))]).await;
+    let ask = c.asked(&own).await;
+    assert_eq!(ask["change"]["owner_only"], true, "{ask:#}");
+    assert_eq!(c.answer(&own, &ask, json!({"approve": true}), true).await.0, 400);
+    assert_eq!(c.answer(&own, &ask, json!({"approve": true, "pin": "482913"}), true).await.0, 200);
+    let r = c.results(&own, 1).await;
+    assert!(r[0]["ok"] == true, "{r:#?}");
+
+    // Wrong tries block the PIN, also when sent together, until it is set again on the computer.
+    c.say(&id, &[settings(80)]).await;
+    let ask = c.asked(&id).await;
+    let wrong = |_| c.answer(&id, &ask, json!({"approve": true, "pin": "000001"}), true);
+    let tries = futures_util::future::join_all((0..8).map(wrong)).await;
+    assert!(tries.iter().all(|t| t.0 == 400), "{tries:?}");
+    assert_eq!(tries.iter().filter(|t| t.1["error"].as_str().unwrap().contains("wrong approval PIN")).count(), 4);
+    assert!(serde_json::to_string(&h.config.read().await.paired_devices).unwrap().contains("\"locked\":true"));
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true, "pin": "482913"}), true).await.0, 400);
+    assert_eq!(c.set_pin("phone-1", json!("719204")).await, 200);
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true, "pin": "482913"}), true).await.0, 400);
+    // Unpaired in the meantime: nothing works any more.
+    let r = c.http.delete(format!("{}/devices/phone-1", c.base)).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(c.answer(&id, &ask, json!({"approve": true, "pin": "719204"}), true).await.0, 401);
+    assert_eq!(c.answer(&id, &ask, json!({"approve": false}), false).await.0, 200);
+    c.results(&id, 1).await;
+    assert_eq!(h.config.read().await.max_steps, 70);
 }
 
 /// On a phone folders are names inside the app's own folder, created once the user agreed.

@@ -112,10 +112,17 @@
                     @for (w of ch.warnings ?? []; track $index) { <div class="small caution"><mat-icon svgIcon="warning" class="ic" /> {{ w }}</div> }
                   </div>
                   <div class="approve">
-                    @if (ch.computer_only && state.isRemote()) { <span class="small">Approve this on {{ state.targetName() }}, where the agent runs.</span> }
+                    @if (state.needsPin(row.it)) {
+                      @if (state.info()?.device_approvals === 'on') {
+                        <mat-form-field class="dense pin"><mat-label>Approval PIN</mat-label><input matInput type="password" autocomplete="off" [(ngModel)]="row.it.pin" (keydown.enter)="row.it.pin && approve(row.it, true)" /></mat-form-field>
+                      } @else {
+                        <span class="small">{{ state.info()?.device_approvals === 'locked' ? 'Too many wrong PINs. Set a new one' : 'To approve this here, set an approval PIN for this device' }} on {{ state.targetName() }}, in Agents → Devices.</span>
+                        <button mat-button (click)="state.refreshInfo()">Check again</button>
+                      }
+                    }
                     <span class="spacer"></span>
                     <button mat-stroked-button (click)="approve(row.it, false)">Deny</button>
-                    @if (!ch.computer_only || !state.isRemote()) { <button mat-flat-button (click)="approve(row.it, true)">Approve</button> }
+                    @if (!state.needsPin(row.it) || state.info()?.device_approvals === 'on') { <button mat-flat-button [disabled]="state.needsPin(row.it) && !row.it.pin" (click)="approve(row.it, true)">Approve</button> }
                   </div>
                 } @else if (row.it.pending) {
                   <div class="approve">
@@ -125,7 +132,8 @@
                     <button mat-flat-button (click)="approve(row.it, true)">Approve</button>
                   </div>
                 }
-                @if (row.it.approved === false) { <div class="small error-text denied">Denied</div> }
+                @if (row.it.approved === false) { <div class="small error-text denied">Denied{{ row.it.by_device ? ' on ' + row.it.by_device : '' }}</div> }
+                @else if (row.it.approved && row.it.by_device) { <div class="small muted denied">Approved on {{ row.it.by_device }}</div> }
               </div>
             }
           }
@@ -250,6 +258,17 @@
                   <div class="row"><mat-icon svgIcon="mobile" class="subtle" /><span class="grow">{{ d.name }}</span>
                     <span class="small muted">{{ d.claimed ? 'last seen ' + when(d.last_seen_at) : 'waiting for first use' }}</span>
                     <button mat-button (click)="revoke(d.device_id)">Revoke</button></div>
+                  <div class="row approvals">
+                    @if (pinFor() === d.device_id) {
+                      <mat-form-field class="grow dense"><mat-label>Approval PIN (6 characters or more)</mat-label><input matInput type="password" autocomplete="new-password" [(ngModel)]="newPin" (keydown.enter)="savePin(d.device_id)" /></mat-form-field>
+                      <button mat-button (click)="editPin(null)">Cancel</button>
+                      <button mat-flat-button [disabled]="newPin.length < 6" (click)="savePin(d.device_id)">Save</button>
+                    } @else {
+                      <span class="small grow" [class.muted]="d.approvals !== 'locked'" [class.caution]="d.approvals === 'locked'">{{ approvalsLabel(d.approvals) }}</span>
+                      @if (d.approvals === 'on') { <button mat-button (click)="removePin(d.device_id)">Turn off</button> }
+                      <button mat-button (click)="editPin(d.device_id)">{{ d.approvals === 'on' ? 'Change PIN' : 'Set approval PIN' }}</button>
+                    }
+                  </div>
                 } @empty { <p class="small muted">No devices yet.</p> }
               </div>
             </mat-card>

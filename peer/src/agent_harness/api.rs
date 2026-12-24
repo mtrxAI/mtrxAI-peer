@@ -3,6 +3,7 @@
 //! work through the existing middleware).
 
 use super::policy::{self, Caller};
+use super::approval::{pin_state, Answer};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::settings::{self, redacted_config, ConfigUpdate};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
@@ -13,7 +14,7 @@ use crate::llm_proxy::ProxyState;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -65,13 +66,14 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/schedules", get(list_schedules).post(create_schedule))
         .route(
             "/api/client/agent/schedules/:id",
-            axum::routing::put(update_schedule).delete(delete_schedule),
+            put(update_schedule).delete(delete_schedule),
         )
         .route("/api/client/agent/schedules/:id/run", post(run_schedule))
         .route("/api/client/agent/skills", get(get_skills))
         .route("/api/client/agent/pairing", post(post_pairing))
         .route("/api/client/agent/devices", get(get_devices))
         .route("/api/client/agent/devices/:id", delete(delete_device))
+        .route("/api/client/agent/devices/:id/approval-pin", put(put_approval_pin))
         .route("/api/client/agent/remotes", get(get_remotes).post(post_remote))
         .route("/api/client/agent/remotes/:id", delete(delete_remote))
         .route("/api/client/agent/remotes/:id/call", post(post_remote_call))
@@ -91,7 +93,7 @@ pub fn router(state: ProxyState) -> Router {
         // Camera frames are sent as base64 JSON (up to ~2 MB).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         // Model uploads stream the raw body to disk (own size cap), so no body limit layer.
-        .route("/api/client/vision/uploads", axum::routing::put(put_vision_upload))
+        .route("/api/client/vision/uploads", put(put_vision_upload))
         .with_state(state)
 }
 
@@ -125,7 +127,12 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let h = harness(&state);
     let cfg = h.config.read().await.clone();
     let engine = h.detect_container_engine().await;
-    let remote = remote_device(&headers).is_some();
+    let device = remote_device(&headers);
+    let remote = device.is_some();
+    let approvals = device
+        .as_deref()
+        .and_then(|id| cfg.paired_devices.iter().find(|d| d.device_id == id))
+        .map(pin_state);
     let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
     let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -135,7 +142,9 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     Ok(Json(json!({
         "enabled": cfg.enabled,
         "peer_id": peer_id,
-        "remote_caller": remote_device(&headers).is_some(),
+        "remote_caller": remote,
+        // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
+        "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
         "docker": match &engine {
             Ok(d) => json!({"available": true, "version": d.version, "engine": d.cli.flavor, "path": d.cli.program}),
@@ -344,23 +353,14 @@ async fn post_stop(State(state): State<ProxyState>, Path(id): Path<String>) -> A
     Ok(Json(json!({"ok": true})))
 }
 
-#[derive(Deserialize)]
-struct ApprovalBody {
-    approve: bool,
-    #[serde(default)]
-    always: bool,
-}
-
 async fn post_approval(
     State(state): State<ProxyState>,
     headers: HeaderMap,
     Path((id, call_id)): Path<(String, String)>,
-    Json(b): Json<ApprovalBody>,
+    Json(answer): Json<Answer>,
 ) -> ApiResult {
-    harness(&state)
-        .resolve_approval(&id, &call_id, b.approve, b.always, remote_device(&headers).is_some())
-        .await
-        .map_err(bad)?;
+    let device = remote::verified_device(&headers).map_err(|e| err(StatusCode::UNAUTHORIZED, e))?;
+    harness(&state).resolve_approval(&id, &call_id, answer, device.as_deref()).await.map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -439,8 +439,29 @@ async fn post_pairing(
 async fn get_devices(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
     local_only(&headers)?;
     let cfg = harness(&state).config.read().await.clone();
-    let v = redacted_config(&cfg);
+    let mut v = redacted_config(&cfg);
+    for (d, device) in cfg.paired_devices.iter().enumerate() {
+        v["paired_devices"][d]["approvals"] = json!(pin_state(device));
+    }
     Ok(Json(json!({"devices": v["paired_devices"]})))
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    /// `null` takes the permission away.
+    pin: Option<String>,
+}
+
+/// Let a paired device approve every change with a PIN, or stop it.
+async fn put_approval_pin(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<PinBody>,
+) -> ApiResult {
+    local_only(&headers)?;
+    harness(&state).set_approval_pin(&id, b.pin).await.map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn delete_device(
@@ -711,12 +732,14 @@ mod tests {
             last_seen_at: None,
             claimed: true,
             link_peer_id: None,
+            approval_pin: Some(super::super::approval::ApprovalPin::new("482913").unwrap()),
         });
         cfg.speech.stt.api_key = Some("k".into());
         cfg.vision.endpoint.api_key = Some("visionsecret".into());
         let v = redacted_config(&cfg).to_string();
         assert!(!v.contains("topsecret"));
         assert!(!v.contains("visionsecret"));
+        assert!(!v.contains("approval_pin"));
         assert!(v.contains("********"));
     }
 }
