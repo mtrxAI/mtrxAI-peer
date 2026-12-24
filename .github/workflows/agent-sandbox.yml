@@ -37,15 +37,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          # The one the peer downloads (peer/src/agent_harness/runtime.rs).
+          curl -sSfLo busybox.zip https://community.chocolatey.org/api/v2/package/busybox/6354.0.0
+          sha256sum busybox.zip
+          /c/Windows/System32/tar.exe -tvf busybox.zip
+          /c/Windows/System32/tar.exe -xf busybox.zip tools/busybox64.exe
+          echo "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0  tools/busybox64.exe" | sha256sum -c
           mkdir "$RUNNER_TEMP/shell"
-          curl -sSfLo "$RUNNER_TEMP/shell/sh.exe" https://frippery.org/files/busybox/busybox64a.exe
+          mv tools/busybox64.exe "$RUNNER_TEMP/shell/sh.exe"
           echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/shell/sh.exe")" >> "$GITHUB_ENV"
           cmd //c ver
-      - name: names
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          curl -sSfL https://frippery.org/files/busybox/SHA256SUM | tee sums | grep -E "ef426a49|36b26692|w64a|w64u" || true
-          V=$(grep 36b26692 sums | grep -oE "FRP-[0-9a-z-]+" | head -1); echo "V=$V"
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1
