@@ -37,31 +37,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          curl -sSfLo mingit.zip https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-arm64.zip
-          echo "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a  mingit.zip" | sha256sum -c
-          mkdir -p "$RUNNER_TEMP/mingit"
-          /c/Windows/System32/tar.exe -xf mingit.zip -C "$(cygpath -w "$RUNNER_TEMP/mingit")"
-          # Under this name busybox acts as a shell, as in the peer.
           mkdir "$RUNNER_TEMP/shell"
-          cp "$RUNNER_TEMP/mingit/clangarm64/bin/busybox.exe" "$RUNNER_TEMP/shell/sh.exe"
+          curl -sSfLo "$RUNNER_TEMP/shell/sh.exe" https://frippery.org/files/busybox/busybox64a.exe
           echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/shell/sh.exe")" >> "$GITHUB_ENV"
           cmd //c ver
-      - name: probe
-        if: runner.os == 'Windows'
+      - name: names
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          cargo build -q -p agent-sandbox --example probe
-          EXE=$(find target -name "probe*.exe" | head -1)
-          "$EXE" "$MTRXAI_TEST_SH"
-          for f in busybox64a.exe busybox64u.exe busybox64.exe busybox.exe; do
-            mkdir -p "$RUNNER_TEMP/$f"
-            curl -sSfLo "$RUNNER_TEMP/$f/sh.exe" "https://frippery.org/files/busybox/$f" || continue
-            echo "=== PROBE upstream $f"; sha256sum "$RUNNER_TEMP/$f/sh.exe"
-            "$EXE" "$(cygpath -w "$RUNNER_TEMP/$f/sh.exe")" || true
-          done
-          CDB=$(ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/"*/cdb.exe | grep -i arm64 | head -1)
-          echo "=== PROBE debugger"
-          printf '%s\n' 'sxn ibp' 'sxn epr' 'sxd av' 'sxe c0000008' 'g' '.echo STOP1' 'r' 'kn 30' 'lm' 'g' '.echo STOP2' 'r' 'kn 30' 'g' '.echo STOP3' 'kn 30' 'g' 'q' > "$RUNNER_TEMP/cdb.txt"
-          timeout 180 "$CDB" -o -G -y "srv*C:\\symbols*https://msdl.microsoft.com/download/symbols" -cf "$(cygpath -w "$RUNNER_TEMP/cdb.txt")" "$(cygpath -w "$PWD/$EXE")" "$MTRXAI_TEST_SH" only 2>&1 | grep -v "^ModLoad\|NatVis" | tail -260 || true
+          curl -sSfL https://frippery.org/files/busybox/SHA256SUM | tee sums | grep -E "ef426a49|36b26692|w64a|w64u" || true
+          V=$(grep 36b26692 sums | grep -oE "FRP-[0-9a-z-]+" | head -1); echo "V=$V"
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1
