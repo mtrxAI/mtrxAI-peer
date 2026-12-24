@@ -67,6 +67,7 @@ pub struct ConfigUpdate {
     pub mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     pub skills_dir: Option<String>,
     pub relay_addrs: Option<Vec<String>>,
+    pub keep_awake: Option<super::keep_awake::KeepAwakeConfig>,
     pub multi_model_profiles: Option<Vec<super::multi_model::MultiModelProfile>>,
 }
 
@@ -203,6 +204,10 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     if let Some(mut profiles) = u.multi_model_profiles {
         super::multi_model::validate_profiles(&mut profiles)?;
         cfg.multi_model_profiles = profiles;
+    }
+    if let Some(mut k) = u.keep_awake {
+        k.idle_minutes = k.idle_minutes.clamp(5, super::keep_awake::MAX_HOLD_MINUTES);
+        cfg.keep_awake = k;
     }
     if let Some(d) = u.skills_dir {
         cfg.skills_dir = Some(d.trim().to_string()).filter(|d| !d.is_empty());

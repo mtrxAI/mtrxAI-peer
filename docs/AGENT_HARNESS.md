@@ -230,6 +230,32 @@ and relays from `relay_addrs` or `MTRXAI_AGENT_LINK_RELAYS` (comma separated mul
 `/p2p/<id>`). The server bootnode now runs a libp2p circuit relay
 (`MTRXAI_BOOTNODE_RELAY=0` disables it).
 
+### Keeping the computer awake
+
+A suspended computer cannot be reached over the device link, and its agents stop. `keep_awake` in the settings
+(Agents → Devices on the computer) decides when the peer asks the system not to suspend:
+
+| `mode` | The computer stays awake |
+|---|---|
+| `auto` (default) | while a session runs or waits for an approval, and for `idle_minutes` (120) after a paired device last called |
+| `always` | whenever the peer is running: work can start from the phone at any time |
+| `off` | never because of mtrxAI |
+
+In `auto` the phone can also ask for a fixed time, up to 24 hours, or let the computer sleep:
+`GET /api/client/agent/keep-awake` returns `{awake, reason, until, hold_until, mode, error}`, `POST` takes
+`{minutes}` (0 = let it sleep; an open app counts as in use again once it does more than refresh). A time asked
+for is lost when the peer restarts. Devices cannot change the mode.
+
+Only the automatic suspend is stopped: the screen still turns off and locks. What it cannot prevent:
+
+- Closing the lid or choosing Sleep.
+- Windows laptops with Modern Standby on battery: Windows drops the request 5 minutes after its own sleep timeout.
+- A peer in a container has no access to the computer's power management: change the computer's settings instead.
+
+How: a power request on Windows (`powercfg /requests`), `caffeinate -i` on macOS, and on Linux the inhibitor of
+GNOME, KDE or Xfce, or else systemd-logind (`systemd-inhibit --list`). The system releases all of them if the
+peer stops or crashes. Nothing here wakes a computer that is already asleep.
+
 ## Voice (speech-to-text / text-to-speech)
 
 OpenAI-compatible endpoints: `POST /v1/audio/transcriptions` and `POST /v1/audio/speech`
@@ -266,6 +292,8 @@ for object detection, OCR and image questions, or to private networks the user a
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
+- Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):
+  `cargo test -p peer-tests --test agent_keep_awake`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
   skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, network members limited to offered tasks, and

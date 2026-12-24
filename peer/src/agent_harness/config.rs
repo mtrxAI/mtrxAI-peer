@@ -82,6 +82,9 @@ pub struct AgentHarnessConfig {
     /// Devices (e.g. phones) allowed to drive this peer's agents over P2P.
     #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
+    /// Keeps this computer from suspending while agents or paired devices need it.
+    #[serde(default)]
+    pub keep_awake: super::keep_awake::KeepAwakeConfig,
     /// Remote peers (e.g. the user's desktop) this peer can drive.
     #[serde(default)]
     pub remotes: Vec<RemotePeer>,
