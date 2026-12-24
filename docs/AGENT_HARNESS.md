@@ -87,8 +87,8 @@ Limits to know:
   build scripts, editor tasks.
 - Another service on the computer that forwards requests, such as a local HTTP proxy, could reach the
   peer for the agent on Linux and macOS.
-- On Windows Git's `sh.exe` cannot start confined. The peer downloads the busybox shell published by Git
-  for Windows on first use (35 MB, checksum verified) into `<data_dir>/agent_shell`.
+- On Windows Git's `sh.exe` cannot start confined. The peer downloads busybox-w32 on first use (about
+  1 MB from Chocolatey's package archive, checksum verified) into `<data_dir>/agent_shell`.
 
 Microsoft's library reports usage to Microsoft in its release builds. The peer is built without that
 part (`.cargo/config.toml`), and a Windows release build fails if it would be included.

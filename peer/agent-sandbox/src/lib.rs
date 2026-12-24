@@ -151,6 +151,15 @@ fn without(root: &Path, protected: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Arguments that make busybox-w32 (`sh`) run as if called with `args`. As the first program in a
+/// Windows container it does not see its parent, takes itself for an orphan, and exits without
+/// waiting for a program it replaces itself with. So another shell stays outside.
+pub fn busybox_args(sh: &Path, args: &[&str]) -> Vec<String> {
+    let sh = sh.to_string_lossy().replace('\\', "/");
+    let outer = ["-c", r#""$0" "$@"; exit $?"#, &sh];
+    outer.iter().chain(args).map(|a| a.to_string()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

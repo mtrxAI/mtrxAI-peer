@@ -124,6 +124,10 @@ impl HostShell {
     /// The shell with `args`, confined to `policy` when there is one.
     pub fn command(&self, args: &[&str], policy: Option<&agent_sandbox::Policy>) -> std::io::Result<Command> {
         let mut cmd = match policy {
+            #[cfg(windows)]
+            Some(p) if *self == confined_shell() => {
+                no_window(agent_sandbox::command(p, &self.sh, &agent_sandbox::busybox_args(&self.sh, args), &self.extra_path)?.into())
+            }
             Some(p) => no_window(agent_sandbox::command(p, &self.sh, args, &self.extra_path)?.into()),
             None => {
                 let mut cmd = no_window(Command::new(&self.sh));
@@ -609,32 +613,24 @@ pub fn find_host_shell(override_path: Option<&str>) -> Result<HostShell, String>
 }
 
 /// Shell for confined commands on Windows, where Git's own `sh.exe` (like every MSYS2 program)
-/// cannot start: the native busybox that Git for Windows publishes, downloaded on first use.
-const CONFINED_SHELL_VERSION: &str = "busybox-2.56.0.4";
+/// cannot start: busybox-w32, downloaded on first use. Not the busybox of Git for Windows: it closes
+/// the handles of its children twice, and Windows ends confined programs that do that.
+const CONFINED_SHELL_VERSION: &str = "busybox-w32-6354";
 
 fn confined_shell() -> HostShell {
     let dir = super::config::data_dir().join("agent_shell").join(CONFINED_SHELL_VERSION);
     HostShell { sh: dir.join("sh.exe"), extra_path: vec![dir] }
 }
 
-fn confined_shell_download(arch: &str) -> Option<super::vision::catalog::Download> {
+/// Also right for Windows on ARM, which runs it by emulation.
+fn confined_shell_download() -> super::vision::catalog::Download {
     use super::vision::catalog::{ArchiveKind, Download, Member};
-    match arch {
-        "x86_64" => Some(Download {
-            url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-64-bit.zip",
-            sha256: "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f",
-            bytes: 35_000_000,
-            kind: ArchiveKind::Zip,
-            members: &[Member { path: "ucrt64/bin/busybox.exe", dest: "sh.exe" }],
-        }),
-        "aarch64" => Some(Download {
-            url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-arm64.zip",
-            sha256: "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a",
-            bytes: 35_000_000,
-            kind: ArchiveKind::Zip,
-            members: &[Member { path: "clangarm64/bin/busybox.exe", dest: "sh.exe" }],
-        }),
-        _ => None,
+    Download {
+        url: "https://community.chocolatey.org/api/v2/package/busybox/6354.0.0",
+        sha256: "726190fc9a919ca17c113c89234056c60249cc114073043d05e4e349bb463293",
+        bytes: 1_000_000,
+        kind: ArchiveKind::Zip,
+        members: &[Member { path: "tools/busybox64.exe", dest: "sh.exe" }],
     }
 }
 
@@ -645,7 +641,7 @@ fn uses_confined_shell(override_path: Option<&str>, confined: bool) -> bool {
 
 /// Fails when no shell can be had for host sessions. Downloads nothing.
 pub fn check_host_shell(override_path: Option<&str>, confined: bool) -> Result<(), String> {
-    if uses_confined_shell(override_path, confined) && confined_shell_download(std::env::consts::ARCH).is_some() {
+    if uses_confined_shell(override_path, confined) {
         return Ok(());
     }
     find_host_shell(override_path).map(|_| ())
@@ -657,14 +653,11 @@ pub async fn ready_host_shell(override_path: Option<&str>, confined: bool) -> Re
     if !uses_confined_shell(override_path, confined) {
         return find_host_shell(override_path);
     }
-    let Some(download) = confined_shell_download(std::env::consts::ARCH) else {
-        return find_host_shell(override_path);
-    };
     let shell = confined_shell();
     let _guard = ONE_AT_A_TIME.lock().await;
     if !shell.sh.is_file() {
         let dir = &shell.extra_path[0];
-        super::vision::fetch::fetch_archive(&download, dir, "the agents' shell")
+        super::vision::fetch::fetch_archive(&confined_shell_download(), dir, "the agents' shell")
             .await
             .map_err(|e| format!("the shell for agents could not be downloaded (needed once): {e}"))?;
     }

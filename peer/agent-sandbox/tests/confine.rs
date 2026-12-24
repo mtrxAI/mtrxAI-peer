@@ -2,7 +2,7 @@
 //!
 //! On Windows `MTRXAI_TEST_SH` names a busybox shell (Git's own sh cannot start in there).
 
-use agent_sandbox::{command, support, Policy};
+use agent_sandbox::{busybox_args, command, support, Policy};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -56,7 +56,8 @@ fn shell() -> (PathBuf, Vec<PathBuf>) {
 
 fn run(f: &Fixture, script: &str) -> Output {
     let (sh, path) = shell();
-    let mut cmd = command(&f.policy, &sh, &["-c", script], &path).unwrap();
+    let args = if cfg!(windows) { busybox_args(&sh, &["-c", script]) } else { vec!["-c".into(), script.into()] };
+    let mut cmd = command(&f.policy, &sh, &args, &path).unwrap();
     cmd.current_dir(f.base.join("project"));
     let out = cmd.output().unwrap();
     println!("$ {script}\n{}{}[{:?}]", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr), out.status.code());
@@ -179,6 +180,8 @@ mod windows {
         }
         let f = fixture();
         assert_eq!(stdout(&run(&f, "cmd.exe /c echo hi")), "hi");
+        assert_eq!(run(&f, "exec cmd.exe /c exit 3").status.code(), Some(3));
+        assert_eq!(stdout(&run(&f, r#"exec timeout 20 sh -c 'echo "a  b"; x=$(cmd.exe /c echo c); echo "$x"' "#)).replace('\r', ""), "a  b\nc");
         assert_eq!(stdout(&run(&f, "powershell.exe -NoProfile -Command \"'a b' + 'c'\"")), "a bc");
         assert!(run(&f, "ls -la && grep -rn x . ; find . -type f; true").status.success());
     }
