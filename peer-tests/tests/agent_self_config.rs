@@ -370,15 +370,15 @@ async fn phone_session(c: &Client, yes: &Value, data: &std::path::Path) {
 async fn container_session(c: &Client, yes: &Value, app: &std::path::Path, docs: &std::path::Path) {
     let id = c.create(json!({"execution": "container", "approval_mode": "auto", "mounts": [app]})).await;
     c.say(&id, &[
-        ("bash", json!({"command": "echo kept > /opt/state"})),
+        ("bash", json!({"command": "echo kept > /tmp/agent-home/state"})),
         ("mcp__mtrxai__add_folder", json!({"path": docs})),
-        ("bash", json!({"command": "cat /opt/state /mnt/docs/guide.txt; touch /mnt/docs/x || echo refused"})),
+        ("bash", json!({"command": "cat /tmp/agent-home/state /mnt/docs/guide.txt; touch /mnt/docs/x || echo refused"})),
         ("mcp__mtrxai__add_folder", json!({"path": docs, "mode": "rw"})),
-        ("bash", json!({"command": "cat /opt/state && touch /mnt/docs/x && echo written"})),
+        ("bash", json!({"command": "cat /tmp/agent-home/state && touch /mnt/docs/x && echo written"})),
         ("mcp__mtrxai__remove_folder", json!({"path": "/mnt/docs"})),
-        ("bash", json!({"command": "cat /opt/state; ls /mnt/docs"})),
+        ("bash", json!({"command": "cat /tmp/agent-home/state; ls /mnt/docs"})),
         ("mcp__mtrxai__update_session", json!({"image": "mtrxai.invalid/none:1"})),
-        ("bash", json!({"command": "cat /opt/state"})),
+        ("bash", json!({"command": "cat /tmp/agent-home/state"})),
     ]).await;
     for _ in 0..4 {
         let ask = c.asked(&id).await;
