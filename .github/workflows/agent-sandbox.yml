@@ -41,7 +41,20 @@ jobs:
           echo "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a  mingit.zip" | sha256sum -c
           mkdir -p "$RUNNER_TEMP/mingit"
           /c/Windows/System32/tar.exe -xf mingit.zip -C "$(cygpath -w "$RUNNER_TEMP/mingit")"
-          echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/mingit/clangarm64/bin/busybox.exe")" >> "$GITHUB_ENV"
+          # Under this name busybox acts as a shell, as in the peer.
+          mkdir "$RUNNER_TEMP/shell"
+          cp "$RUNNER_TEMP/mingit/clangarm64/bin/busybox.exe" "$RUNNER_TEMP/shell/sh.exe"
+          echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/shell/sh.exe")" >> "$GITHUB_ENV"
           cmd //c ver
+      - name: probe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sSfLo mingit64.zip https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-64-bit.zip
+          echo "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f  mingit64.zip" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/mingit64" "$RUNNER_TEMP/shell64"
+          /c/Windows/System32/tar.exe -xf mingit64.zip -C "$(cygpath -w "$RUNNER_TEMP/mingit64")"
+          cp "$RUNNER_TEMP/mingit64/ucrt64/bin/busybox.exe" "$RUNNER_TEMP/shell64/sh.exe"
+          cargo run -q -p agent-sandbox --example probe -- "$MTRXAI_TEST_SH" "$(cygpath -w "$RUNNER_TEMP/shell64/sh.exe")"
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1

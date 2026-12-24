@@ -46,7 +46,7 @@ fn fixture() -> Fixture {
 
 fn shell() -> (PathBuf, Vec<PathBuf>) {
     if cfg!(windows) {
-        let sh = PathBuf::from(std::env::var_os("MTRXAI_TEST_SH").expect("MTRXAI_TEST_SH: path of busybox.exe"));
+        let sh = PathBuf::from(std::env::var_os("MTRXAI_TEST_SH").expect("MTRXAI_TEST_SH: path of busybox, named sh.exe"));
         let dir = sh.parent().unwrap().to_path_buf();
         (sh, vec![dir])
     } else {
@@ -56,11 +56,7 @@ fn shell() -> (PathBuf, Vec<PathBuf>) {
 
 fn run(f: &Fixture, script: &str) -> Output {
     let (sh, path) = shell();
-    let mut args = vec!["-c", script];
-    if cfg!(windows) {
-        args.insert(0, "sh");
-    }
-    let mut cmd = command(&f.policy, &sh, &args, &path).unwrap();
+    let mut cmd = command(&f.policy, &sh, &["-c", script], &path).unwrap();
     cmd.current_dir(f.base.join("project"));
     let out = cmd.output().unwrap();
     println!("$ {script}\n{}{}[{:?}]", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr), out.status.code());
