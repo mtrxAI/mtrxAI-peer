@@ -54,6 +54,13 @@ textarea.code { width: 100%; box-sizing: border-box; resize: none; }
 .tool-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .out { color: var(--app-muted); }
 .approve { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 10px; border-top: 1px solid var(--app-border); background: rgba(251,191,36,.06); }
+.change { display: flex; flex-direction: column; gap: 6px; padding: 10px; border-top: 1px solid var(--app-border); }
+.change dl { display: grid; grid-template-columns: minmax(90px, max-content) 1fr; gap: 4px 12px; margin: 0; max-height: 320px; overflow: auto; font: var(--mat-sys-body-small); }
+.change dt { color: var(--app-muted); }
+.change dd { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: 'Roboto Mono', monospace; }
+.change .from { display: block; color: var(--app-subtle); text-decoration: line-through; }
+.change .to { display: block; }
+.caution { color: var(--app-warn); }
 .denied { padding: 0 10px 8px; }
 .working { display: flex; align-items: center; gap: 8px; }
 .dotp { width: 8px; height: 8px; border-radius: 50%; background: var(--app-info); animation: pulse 1.2s infinite; }

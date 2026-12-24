@@ -215,7 +215,7 @@ fn sensitive_host_paths() -> Vec<PathBuf> {
         .collect()
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -231,8 +231,8 @@ pub struct MountPolicy<'a> {
     pub workspace: Option<&'a Path>,
 }
 
-/// Resolve `host` inside the workspace, creating the folder when missing.
-fn workspace_folder(root: &Path, host: &str) -> Result<PathBuf, String> {
+/// Path `host` stands for inside the workspace.
+fn workspace_path(root: &Path, host: &str) -> Result<PathBuf, String> {
     let p = Path::new(host.trim());
     let rel = if p.is_absolute() {
         p.strip_prefix(root)
@@ -252,9 +252,28 @@ fn workspace_folder(root: &Path, host: &str) -> Result<PathBuf, String> {
     if !valid {
         return Err(format!("'{host}' is not a valid folder name"));
     }
-    let dir = root.join(rel);
+    Ok(root.join(rel))
+}
+
+/// Resolve `host` inside the workspace, creating the folder when missing.
+fn workspace_folder(root: &Path, host: &str) -> Result<PathBuf, String> {
+    let dir = workspace_path(root, host)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("folder '{}' cannot be created: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// Where `host` would be created, or `None` when the folder exists already.
+pub(super) fn missing_workspace_folder(root: &Path, host: &str) -> Result<Option<PathBuf>, String> {
+    let dir = workspace_path(root, host)?;
+    if dir.exists() {
+        return Ok(None);
+    }
+    // The closest existing parent must not lead elsewhere through a symlink.
+    let parent = dir.ancestors().skip(1).find_map(|p| std::fs::canonicalize(p).ok());
+    if !parent.is_some_and(|p| p.starts_with(root)) {
+        return Err(format!("agents on this device can only use folders inside {}", root.display()));
+    }
+    Ok(Some(dir))
 }
 
 pub fn validate_mounts(
@@ -362,6 +381,22 @@ mod tests {
         assert!(validate_container_path("/workspace/../etc").is_err());
         assert!(validate_container_path("workspace").is_err());
         assert!(validate_container_path("/").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_device_folders_are_found_without_creating_them() {
+        let base = std::env::temp_dir().join(format!("mtrxai-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("have")).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+        assert_eq!(missing_workspace_folder(&root, "have").unwrap(), None);
+        assert_eq!(missing_workspace_folder(&root, "new/deep").unwrap(), Some(root.join("new/deep")));
+        assert!(!root.join("new").exists());
+        assert!(missing_workspace_folder(&root, "../x").is_err());
+        assert!(missing_workspace_folder(&root, "/etc/x").is_err());
+        std::os::unix::fs::symlink("/tmp", root.join("out")).unwrap();
+        assert!(missing_workspace_folder(&root, "out/x").is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

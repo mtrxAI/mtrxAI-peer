@@ -96,7 +96,28 @@
                     @if (row.it.output !== null && row.it.output !== undefined) { <pre class="code out">{{ row.it.output }}</pre> }
                   </div>
                 }
-                @if (row.it.pending) {
+                @if (row.it.pending && row.it.change; as ch) {
+                  <div class="change">
+                    <div class="title">{{ ch.title }}</div>
+                    @if (row.it.args?.['reason']; as why) { <div class="small muted">Agent's reason: {{ why }}</div> }
+                    <dl>
+                      @for (c of ch.changes; track $index) {
+                        <dt>{{ c.label }}</dt>
+                        <dd>
+                          @if (c.from) { <span class="from">{{ state.folderLabel(c.from) }}</span> }
+                          @if (c.to) { <span class="to">{{ state.folderLabel(c.to) }}</span> } @else { <span class="muted">removed</span> }
+                        </dd>
+                      }
+                    </dl>
+                    @for (w of ch.warnings ?? []; track $index) { <div class="small caution"><mat-icon svgIcon="warning" class="ic" /> {{ w }}</div> }
+                  </div>
+                  <div class="approve">
+                    @if (ch.computer_only && state.isRemote()) { <span class="small">Approve this on {{ state.targetName() }}, where the agent runs.</span> }
+                    <span class="spacer"></span>
+                    <button mat-stroked-button (click)="approve(row.it, false)">Deny</button>
+                    @if (!ch.computer_only || !state.isRemote()) { <button mat-flat-button (click)="approve(row.it, true)">Approve</button> }
+                  </div>
+                } @else if (row.it.pending) {
                   <div class="approve">
                     <span class="small">The agent wants to run this.</span><span class="spacer"></span>
                     <button mat-stroked-button (click)="approve(row.it, false)">Deny</button>

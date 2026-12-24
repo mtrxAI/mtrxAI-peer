@@ -57,6 +57,22 @@ pub fn parse_skill_head(path: &str, head: &str) -> SkillInfo {
     }
 }
 
+/// Skills in the peer-wide skills folder, read on the host.
+pub fn peer_skills(dir: &std::path::Path) -> Vec<SkillInfo> {
+    let mut skills: Vec<SkillInfo> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let text = std::fs::read_to_string(e.path().join("SKILL.md")).ok()?;
+            let head: String = text.lines().take(20).collect::<Vec<_>>().join("\n");
+            Some(parse_skill_head(&format!("{SKILLS_MOUNT}/{}/SKILL.md", e.file_name().to_string_lossy()), &head))
+        })
+        .collect();
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills
+}
+
 fn unquote(v: &str) -> String {
     v.trim().trim_matches('"').trim_matches('\'').trim().to_string()
 }

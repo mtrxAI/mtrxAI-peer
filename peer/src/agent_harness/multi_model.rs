@@ -150,7 +150,7 @@ pub fn validate_profiles(profiles: &mut [MultiModelProfile]) -> Result<(), Strin
     Ok(())
 }
 
-fn slug(s: &str) -> String {
+pub(super) fn slug(s: &str) -> String {
     let mut out = String::new();
     for c in s.trim().chars() {
         if c.is_ascii_alphanumeric() {
@@ -647,7 +647,6 @@ If it is better done as a single task, reply {{\"subtasks\":[]}}.",
         self: &Arc<Self>,
         session: &Arc<Session>,
         rt: &Arc<session::SessionRuntime>,
-        spec: &super::sandbox::SandboxSpec,
         stored_profile: &MultiModelProfile,
     ) -> Result<(), String> {
         let profile = self.live_profile(stored_profile).await;
@@ -799,8 +798,6 @@ If it is better done as a single task, reply {{\"subtasks\":[]}}.",
             let outcome = self
                 .agent_steps(
                     session,
-                    rt,
-                    spec,
                     &node.model,
                     Some(&block),
                     &mut transcript,

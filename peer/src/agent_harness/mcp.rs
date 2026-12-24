@@ -18,6 +18,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// Name of the MCP server built into the peer (see [`super::self_config`]).
+pub const BUILTIN_SERVER: &str = "mtrxai";
 const INIT_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -81,6 +83,9 @@ pub fn qualified_name(server: &str, tool: &str) -> String {
 pub fn validate_config(c: &McpServerConfig) -> Result<(), String> {
     if c.name.trim().is_empty() || c.name.contains("__") {
         return Err("MCP server name must be non-empty and must not contain '__'".into());
+    }
+    if c.name == BUILTIN_SERVER {
+        return Err(format!("the MCP server name '{BUILTIN_SERVER}' is reserved"));
     }
     match c.transport {
         McpTransport::Stdio => {

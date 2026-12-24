@@ -104,6 +104,40 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   session or posts into an existing one. Managed in the UI or by the agent with
   `schedule_task`. Stored in `agent_schedules.json`.
 
+## Agents changing their own configuration
+
+Agents have a built-in MCP server, `mtrxai`, to read their configuration and ask for what they miss,
+for example a folder they cannot see. Its tools (`mcp__mtrxai__<tool>`) run inside the peer:
+
+| Tool | What it does |
+| --- | --- |
+| `get_configuration` | Read this session, the settings, models, MCP servers, model profiles, skills, schedules, sessions or devices. No approval; secrets are never shown. |
+| `add_folder`, `remove_folder` | Folders of this session (read-only unless `rw` is asked for). |
+| `update_session` | Title, model, model profile, approvals, container or host, image, network, MCP servers. |
+| `update_settings` | Every other agent setting of the peer, including voice, camera and where data is processed. |
+| `save_mcp_server`, `save_model_profile`, `save_skill` | Add or change one. |
+| `update_schedule`, `start_session` | Change, pause or run a scheduled task; start another session. |
+| `remove` | Delete an MCP server, profile, skill, schedule, session or pairing. |
+
+- **Every change is approved by the user, one by one**, also in `auto` sessions, in scheduled runs (which
+  wait) and after "Allow all in this session". Otherwise an agent, or a page it read, could lift its
+  own limits.
+- The approval shows what the peer worked out, not the model's words: the real folder behind a link, old
+  and new values, warnings. It is worked out again after the approval; if it differs, nothing is done.
+- From a paired device only changes to sessions and schedules can be approved, and only folders under
+  `allowed_mount_roots`. Changes to the peer's settings must be approved on the peer.
+- A stored API key, variable or header is not carried over when its address or command changes.
+- A container cannot get new mounts, so it is replaced. Its own files are kept (`docker commit` to
+  `<container>:saved`, deleted with the session) but programs running in it stop. If the new sandbox
+  cannot start, the change is undone.
+- Pairing a device is not offered, because its code is a secret.
+- As everywhere in host mode, this is not a barrier against shell commands: a program running directly on
+  the computer can also edit the peer's files.
+
+The user interface gets the change as `change` in the `approval_required` event, and `session_updated` when
+the session changed. `self_configuration: false` (Settings, Agents) removes the tools; the server name
+`mtrxai` is reserved.
+
 ## Multi-model mode
 
 A session can run with a **multi-model profile** instead of a single model (Agents → New
@@ -208,6 +242,8 @@ for object detection, OCR and image questions, or to private networks the user a
 
 - Unit: `cargo test -p peer --lib agent_harness`
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
+- Agents changing their configuration, on the host and in Docker when available:
+  `cargo test -p peer-tests --test agent_self_config`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
   skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, network members limited to offered tasks, and

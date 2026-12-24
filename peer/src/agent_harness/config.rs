@@ -26,6 +26,10 @@ pub struct AgentHarnessConfig {
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Give agents the built-in `mtrxai` MCP server: they can read their configuration and ask for
+    /// changes (add a folder, switch model, ...), each one approved by the user.
+    #[serde(default = "default_true")]
+    pub self_configuration: bool,
     /// Container engine to use: `auto` (Docker, then Podman, then nerdctl), or a specific one.
     #[serde(default)]
     pub container_engine: Engine,

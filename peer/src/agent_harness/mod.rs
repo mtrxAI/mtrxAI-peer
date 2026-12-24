@@ -17,7 +17,9 @@ pub mod remote;
 pub mod runtime;
 pub mod sandbox;
 pub mod schedule;
+pub mod self_config;
 pub mod session;
+pub mod settings;
 pub mod speech;
 pub mod tools;
 pub mod vision;
@@ -29,7 +31,7 @@ use once_cell::sync::OnceCell;
 use sandbox::{container_name_for, SandboxSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use session::{EventKind, Session, SessionData, SessionMeta, SessionStatus};
+use session::{Decision, EventKind, PendingApproval, Session, SessionData, SessionMeta, SessionStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +66,13 @@ fn effective_execution(wanted: runtime::ExecutionMode) -> runtime::ExecutionMode
     } else {
         runtime::ExecutionMode::Host
     }
+}
+
+fn validate_image(image: &str) -> Result<(), String> {
+    if image.starts_with('-') || image.chars().any(char::is_whitespace) {
+        return Err("invalid image name".into());
+    }
+    Ok(())
 }
 
 pub struct AgentHarness {
@@ -250,6 +259,7 @@ impl AgentHarness {
             container_name: meta.container.clone(),
             session_id: meta.id.clone(),
             image: meta.image.clone(),
+            saved_image: meta.saved_image.clone(),
             network: meta.network.clone(),
             mounts,
             workdir,
@@ -345,9 +355,7 @@ use a container session or enable it in Agent settings on the desktop"
             .clone()
             .filter(|i| !i.trim().is_empty())
             .unwrap_or_else(|| cfg.default_image.clone());
-        if image.starts_with('-') || image.chars().any(char::is_whitespace) {
-            return Err("invalid image name".into());
-        }
+        validate_image(&image)?;
         let id = uuid::Uuid::new_v4().to_string();
         let title = req
             .title
@@ -362,6 +370,7 @@ use a container session or enable it in Agent settings on the desktop"
             title,
             model,
             image,
+            saved_image: None,
             network,
             mounts,
             workdir,
@@ -405,24 +414,41 @@ use a container session or enable it in Agent settings on the desktop"
         if !running {
             let me = self.clone();
             let s = session.clone();
-            *task = Some(tokio::spawn(async move { me.run_loop(s).await }));
+            *task = Some(me.spawn_run(s));
         }
         Ok(())
     }
 
-    pub async fn resolve_approval(&self, id: &str, call_id: &str, approved: bool, always: bool) -> Result<(), String> {
+    /// Not an async block in `send_message`: a run can start sessions itself, and the compiler
+    /// cannot see through that cycle.
+    fn spawn_run(self: Arc<Self>, session: Arc<Session>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.run_loop(session))
+    }
+
+    /// Answer a pending approval. `by_device`: given on a paired device. `always` switches the
+    /// session to automatic approvals, except for configuration changes, which are asked every time.
+    pub async fn resolve_approval(
+        &self,
+        id: &str,
+        call_id: &str,
+        approved: bool,
+        always: bool,
+        by_device: bool,
+    ) -> Result<(), String> {
         let session = self.get(id).await.ok_or("session not found")?;
-        if always && approved {
+        let mut approvals = session.approvals.lock().await;
+        let pending = approvals.get(call_id).ok_or("no pending approval with that id")?;
+        let is_change = pending.change.is_some();
+        if approved && by_device && pending.change.as_ref().is_some_and(|c| c.computer_only) {
+            return Err("this change can only be approved on the computer the agent runs on".into());
+        }
+        let pending = approvals.remove(call_id).ok_or("no pending approval with that id")?;
+        drop(approvals);
+        if always && approved && !is_change {
             session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
         }
-        let tx = session.approvals.lock().await.remove(call_id);
-        match tx {
-            Some(tx) => {
-                let _ = tx.send(approved);
-                Ok(())
-            }
-            None => Err("no pending approval with that id".into()),
-        }
+        let _ = pending.tx.send(Decision { approved, by_device });
+        Ok(())
     }
 
     pub async fn cancel(&self, id: &str) -> Result<(), String> {
@@ -430,8 +456,8 @@ use a container session or enable it in Agent settings on the desktop"
         if let Some(h) = session.task.lock().await.take() {
             h.abort();
         }
-        for (call_id, tx) in session.approvals.lock().await.drain() {
-            let _ = tx.send(false);
+        for (call_id, pending) in session.approvals.lock().await.drain() {
+            let _ = pending.tx.send(Decision::default());
             session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
         }
         session::repair_tool_messages(&mut session.data.lock().await.messages);
@@ -466,6 +492,9 @@ use a container session or enable it in Agent settings on the desktop"
         if meta.execution == runtime::ExecutionMode::Container {
             if let Ok(cli) = self.container_cli().await {
                 let _ = sandbox::remove(&cli, &meta.container).await;
+                if let Some(image) = &meta.saved_image {
+                    sandbox::remove_image(&cli, image).await;
+                }
             }
         } else {
             // Scratch folder of a host session started without a folder (if any).
@@ -485,7 +514,7 @@ use a container session or enable it in Agent settings on the desktop"
         sandbox::stop(&self.container_cli().await?, &meta.container).await
     }
 
-    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool) -> String {
         let host = spec.is_host();
         let mut mounts = String::new();
         if meta.mounts.is_empty() {
@@ -554,6 +583,9 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             )
         };
         p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        if self_config {
+            p.push_str(self_config::PROMPT);
+        }
         if !rt.skills.is_empty() {
             p.push_str("\n\nSkills available (call load_skill before using one):\n");
             for sk in &rt.skills {
@@ -616,8 +648,18 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         rt
     }
 
-    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime) -> Vec<Value> {
+    /// The session's sandbox and connections as configured now.
+    async fn environment(&self, session: &Arc<Session>) -> Result<(SandboxSpec, Arc<session::SessionRuntime>), String> {
+        let spec = self.sandbox_spec(&session.meta().await).await?;
+        let rt = self.ensure_runtime(session, &spec).await;
+        Ok((spec, rt))
+    }
+
+    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
         let mut defs = tools::tool_definitions(mode);
+        if self_config {
+            defs.extend(self_config::definitions(runtime::containers_supported()));
+        }
         if !rt.skills.is_empty() {
             let names: Vec<String> = rt.skills.iter().map(|s| s.name.clone()).collect();
             defs.push(tools::load_skill_definition(&names));
@@ -817,7 +859,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         let rt = self.ensure_runtime(&session, &spec).await;
 
         if let Some(profile) = meta.multi_model.as_ref() {
-            if let Err(e) = self.run_multi(&session, &rt, &spec, profile).await {
+            if let Err(e) = self.run_multi(&session, &rt, profile).await {
                 session.emit(EventKind::Error { message: e }).await;
                 session.set_status(SessionStatus::Error).await;
                 return;
@@ -828,7 +870,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
 
         let mut transcript = Transcript::Main;
         match self
-            .agent_steps(&session, &rt, &spec, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
+            .agent_steps(&session, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
             .await
         {
             StepOutcome::Finished(_) => {}
@@ -853,10 +895,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
     /// with `task_id`).
     #[allow(clippy::too_many_arguments)]
     async fn agent_steps(
-        &self,
+        self: &Arc<Self>,
         session: &Arc<Session>,
-        rt: &Arc<session::SessionRuntime>,
-        spec: &SandboxSpec,
         model: &str,
         extra_system: Option<&str>,
         transcript: &mut Transcript,
@@ -864,7 +904,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         max_steps: u32,
         timeout_secs: u64,
     ) -> StepOutcome {
-        let extra = self.config.read().await.system_prompt_extra.clone();
+        // The agent can change both (folders, MCP servers) while it works.
+        let (mut spec, mut rt) = match self.environment(session).await {
+            Ok(e) => e,
+            Err(e) => return StepOutcome::Failed(e),
+        };
         let mut steps = 0u32;
         let mut last_text = String::new();
         loop {
@@ -872,9 +916,13 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 return StepOutcome::StepLimit(last_text);
             }
             steps += 1;
-            let (mode, messages) = {
+            let (extra, self_config) = {
+                let c = self.config.read().await;
+                (c.system_prompt_extra.clone(), c.self_configuration)
+            };
+            let (mode, messages, session_model) = {
                 let mut d = session.data.lock().await;
-                let mut system = Self::system_prompt(&d.meta, spec, extra.as_deref(), rt);
+                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");
                     system.push_str(x);
@@ -891,9 +939,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                         msgs.extend(v.iter().cloned());
                     }
                 }
-                (d.meta.approval_mode.clone(), msgs)
+                (d.meta.approval_mode.clone(), msgs, d.meta.model.clone())
             };
-            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, rt))).await {
+            // A subtask keeps the model it was routed to.
+            let model = if matches!(transcript, Transcript::Main) { session_model.as_str() } else { model };
+            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, &rt, self_config))).await {
                 Ok(m) => m,
                 Err(e) => return StepOutcome::Failed(e),
             };
@@ -938,17 +988,24 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                let trusted_mcp = Self::mcp_trusted(rt, &name);
-                let outcome = if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                let outcome = if self_config::is_tool(&name) {
+                    let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
+                    (spec, rt) = match self.environment(session).await {
+                        Ok(e) => e,
+                        Err(e) => return StepOutcome::Failed(e),
+                    };
+                    o
+                } else if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
                     let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
-                        self.wait_for_approval(session, &call_id, &name, &args, task_id).await
+                        self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
                     } else {
                         true
                     };
                     if approved {
-                        self.dispatch_tool(session, rt, spec, &name, &args, timeout_secs).await
+                        self.dispatch_tool(session, &rt, &spec, &name, &args, timeout_secs).await
                     } else {
                         tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }
                     }
@@ -993,9 +1050,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         name: &str,
         args: &Value,
         task_id: Option<&str>,
-    ) -> bool {
+        change: Option<self_config::ChangeRequest>,
+    ) -> Decision {
         let (tx, rx) = oneshot::channel();
-        session.approvals.lock().await.insert(call_id.to_string(), tx);
+        let pending = PendingApproval { tx, change: change.clone() };
+        session.approvals.lock().await.insert(call_id.to_string(), pending);
         session
             .emit_in(
                 task_id,
@@ -1003,16 +1062,17 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     call_id: call_id.to_string(),
                     name: name.to_string(),
                     arguments: args.clone(),
+                    change,
                 },
             )
             .await;
         session.set_status(SessionStatus::WaitingApproval).await;
-        let approved = rx.await.unwrap_or(false);
+        let decision = rx.await.unwrap_or_default();
         session
-            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
+            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved: decision.approved })
             .await;
         session.set_status(SessionStatus::Running).await;
-        approved
+        decision
     }
 }
 

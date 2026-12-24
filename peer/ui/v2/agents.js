@@ -327,7 +327,7 @@ function agentsPanel() {
         }
         case 'approval_required': {
           const it = this.toolIndex[ev.call_id];
-          if (it) { it.pending = true; it.open = true; }
+          if (it) { it.pending = true; it.open = true; it.change = ev.change || null; }
           this.pendingApprovals++;
           if (live && navigator.vibrate) navigator.vibrate(120);
           break;
@@ -338,6 +338,9 @@ function agentsPanel() {
           this.pendingApprovals = Math.max(0, this.pendingApprovals - 1);
           break;
         }
+        case 'session_updated':
+          if (live) this.reloadCurrent();
+          break;
         case 'error':
           this.items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null });
           break;
@@ -563,6 +566,25 @@ function agentsPanel() {
       } finally {
         this.sending = false;
       }
+    },
+    /** What an agent's configuration change would do, one line per change. */
+    changeText(it) {
+      const c = it && it.change;
+      if (!c) return '';
+      return [c.title]
+        .concat(it.args && it.args.reason ? ["Agent's reason: " + it.args.reason] : [])
+        .concat(c.changes.map(x => x.label + ': ' + (x.from ? x.from + ' → ' : '') + (x.to || 'removed')))
+        .concat((c.warnings || []).map(w => '⚠ ' + w))
+        .concat(this.canApprove(it) ? [] : ['Approve this on the computer the agent runs on.'])
+        .join('\n');
+    },
+    canApprove(it) { return !(it && it.change && it.change.computer_only && this.isRemote()); },
+    async reloadCurrent() {
+      const id = this.current && this.current.id;
+      try {
+        const d = await this.api('GET', '/api/client/agent/sessions/' + id);
+        if (this.current && this.current.id === id) this.current = d.session;
+      } catch (_) {}
     },
     async approve(it, ok, always) {
       try {
@@ -853,7 +875,7 @@ function agentsPanel() {
       }
       const s = this.settings;
       const body = {
-        enabled: s.enabled, docker_bin: s.docker_bin, docker_runtime: s.docker_runtime || '',
+        enabled: s.enabled, self_configuration: s.self_configuration !== false, docker_bin: s.docker_bin, docker_runtime: s.docker_runtime || '',
         container_engine: s.container_engine || 'auto', default_execution: s.default_execution || 'container',
         allow_host_for_remote: !!s.allow_host_for_remote, host_shell: s.host_shell || '',
         default_image: s.default_image, default_network: s.default_network,

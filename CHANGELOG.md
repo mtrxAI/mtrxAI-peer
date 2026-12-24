@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Agents can read their own configuration and ask to change it through a built-in MCP server (`mtrxai`): add a folder, switch model, connect an MCP server, save a skill, change settings and more. You approve every change, also in sessions that run without asking. It can be turned off in Settings. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#agents-changing-their-own-configuration).
 - **Camera vision GPU acceleration** (`vision.accelerator`, default `auto`): DirectML on Windows, CUDA 12 on Linux/Windows with NVIDIA (CUDA/cuDNN libraries downloaded on Linux when missing), CoreML on Mac, ROCm/MIGraphX/OpenVINO with a custom ONNX Runtime; automatic CPU fallback with the reason shown in Settings, download progress.
 - More camera models: RF-DETR Small/Medium/Large (int8 and fp32), D-FINE S/M; PP-OCRv5 Latin (Italian, French, German…), Chinese/English/Japanese, Cyrillic, Korean and the server model.
 - **Custom vision models**: import ONNX detectors (DETR family or YOLO-style, format and class names detected from the file) and PaddleOCR recognizers by upload or link; delete imports or free the space of downloaded models (`/api/client/vision/{uploads,models}`).

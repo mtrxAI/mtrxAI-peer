@@ -158,6 +158,10 @@
                   <mat-form-field><mat-label>Max steps per task</mat-label><input matInput type="number" min="1" max="500" name="ms" [(ngModel)]="a.max_steps" /></mat-form-field>
                   <mat-form-field><mat-label>Command timeout</mat-label><input matInput type="number" min="5" max="3600" name="ct" [(ngModel)]="a.command_timeout_secs" /><span matTextSuffix>s</span></mat-form-field>
                 </div>
+                <div class="setting">
+                  <div><div>Agents can ask to change their configuration</div><div class="small muted">Such as adding a folder or switching model. You approve every change, also in sessions that run without asking.</div></div>
+                  <mat-slide-toggle name="sc" [ngModel]="a.self_configuration !== false" (ngModelChange)="a.self_configuration = $event" aria-label="Agents can ask to change their configuration" />
+                </div>
                 <mat-form-field><mat-label>Extra instructions for every session</mat-label>
                   <textarea matInput rows="3" name="sp" [(ngModel)]="a.system_prompt_extra"></textarea></mat-form-field>
                 <mat-form-field><mat-label>Skills folder</mat-label><input matInput name="sk" class="mono" [(ngModel)]="a.skills_dir" placeholder="Default: data folder/skills" />
