@@ -123,6 +123,8 @@ fn cannot_reach_the_peer_or_the_users_files() {
     }
     let f = fixture();
     let (data, documents) = (sh_path(&f.base.join("data")), sh_path(&f.base.join("documents")));
+    // Commands do run, so the failures below are refusals.
+    assert_eq!(stdout(&run(&f, "echo ok")), "ok");
     for script in [
         format!("cat '{data}/agent_harness.json'"),
         format!("echo '{{}}' > '{data}/agent_harness.json'"),
@@ -167,6 +169,44 @@ fn secrets_of_the_peer_are_not_in_the_environment() {
     std::env::set_var("SOME_API_KEY", "peer-key");
     let out = stdout(&run(&f, r#"echo "[$MTRXAI_PROXY_TOKEN$SOME_API_KEY][$MTRXAI_SANDBOX]""#));
     assert_eq!(out, "[][1]");
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn usual_programs_start() {
+        if !ready() {
+            return;
+        }
+        let f = fixture();
+        assert_eq!(stdout(&run(&f, "cmd.exe /c echo hi")), "hi");
+        assert_eq!(stdout(&run(&f, "powershell.exe -NoProfile -Command \"'a b' + 'c'\"")), "a bc");
+        assert!(run(&f, "ls -la && grep -rn x . ; find . -type f; true").status.success());
+    }
+
+    #[test]
+    fn this_computers_services_are_closed() {
+        if !ready() {
+            return;
+        }
+        let f = fixture();
+        let peer = TcpListener::bind("0.0.0.0:0").unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let port = peer.local_addr().unwrap().port();
+        let own = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr()));
+        let mut addresses = vec!["127.0.0.1".to_string(), "localhost".into(), "[::ffff:127.0.0.1]".into()];
+        addresses.extend(own.map(|a| a.ip().to_string()));
+        for a in &addresses {
+            let out = run(&f, &format!("curl.exe -sS --noproxy '*' --max-time 4 http://{a}:{port}/"));
+            assert!(!out.status.success(), "{a}");
+            assert!(peer.accept().is_err(), "{a}");
+        }
+        // The internet is reachable.
+        assert!(run(&f, "curl.exe -sS --max-time 30 -o page https://github.com && test -s page").status.success());
+    }
 }
 
 #[cfg(unix)]

@@ -6,7 +6,7 @@
 
 use super::{inside, tools, Policy, Support};
 use mxc_sdk::v1::{
-    self, ContainerRequest, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions,
+    self, ClipboardPolicy, ContainerRequest, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions,
     SpawnStdio, UiPolicy, WaitResult,
 };
 use serde::{Deserialize, Serialize};
@@ -115,8 +115,10 @@ fn run_job(job: Job, argv: &[String]) -> Result<i32, String> {
             ingress: Some(NetworkIngressPolicy { default: Some(NetworkAction::Deny), host_loopback: Some(NetworkAction::Deny) }),
             runtime_config: None,
         }),
-        // No windows, clipboard or synthetic input. Console programs work without them.
-        ui: Some(UiPolicy::default()),
+        // Neither the clipboard nor synthetic input, which could click in the peer's own window.
+        // Windows as such stay allowed: without them user32.dll does not load, and even console
+        // programs such as busybox and PowerShell need it to start.
+        ui: Some(UiPolicy { disable: false, clipboard: ClipboardPolicy::None, allow_input_injection: false }),
         working_directory: std::env::current_dir().ok().map(|d| text(&d)),
         environment: Some(std::env::vars().collect()),
         ..ContainerRequest::new(line)
