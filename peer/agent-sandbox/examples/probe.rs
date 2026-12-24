@@ -14,7 +14,7 @@ fn main() {
     let mv = r#"-c "echo b > f; mv f g; echo rc=$?; x=$(cat g); echo $x""#;
     let only = args.get(2).is_some();
     let base_env = |extra: &[(&str, &str)]| -> Vec<(String, String)> {
-        let mut e: Vec<(String, String)> = std::env::vars().filter(|(k, _)| ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "OS", "PROCESSOR_ARCHITECTURE"].contains(&k.to_uppercase().as_str())).collect();
+        let mut e: Vec<(String, String)> = std::env::vars().filter(|(k, _)| ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "LOCALAPPDATA", "USERPROFILE", "OS", "PROCESSOR_ARCHITECTURE"].contains(&k.to_uppercase().as_str())).collect();
         e.push(("PATH".into(), format!("{dir};C:\\Windows\\System32")));
         e.push(("TEMP".into(), base.clone()));
         e.push(("TMP".into(), base.clone()));
