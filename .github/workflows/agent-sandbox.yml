@@ -1,0 +1,46 @@
+name: Agent sandbox
+
+# The sandbox for agents that run without a container uses a different system feature on each
+# platform, so it is tested on real ones. Only this small crate is built.
+on:
+  push:
+    paths:
+      - peer/agent-sandbox/**
+      - .cargo/config.toml
+      - .github/workflows/agent-sandbox.yml
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  confine:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+    env:
+      # A runner without the system feature must fail, not skip.
+      MTRXAI_TEST_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Take the crate out of the workspace (its other members need mtrxAI-common)
+        shell: bash
+        run: |
+          printf '[workspace]\nmembers = ["peer/agent-sandbox"]\nresolver = "2"\n' > Cargo.toml
+          sed -n 1,3p Cargo.toml
+      - name: Shell for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          curl -sSfLo mingit.zip https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-64-bit.zip
+          echo "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f  mingit.zip" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/mingit" && unzip -q mingit.zip -d "$RUNNER_TEMP/mingit"
+          echo "MTRXAI_TEST_SH=$(cygpath -w "$RUNNER_TEMP/mingit/ucrt64/bin/busybox.exe")" >> "$GITHUB_ENV"
+          cmd //c ver
+      - name: cargo test
+        run: cargo test -p agent-sandbox -- --nocapture --test-threads 1
