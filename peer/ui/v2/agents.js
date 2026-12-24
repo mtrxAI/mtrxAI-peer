@@ -66,7 +66,6 @@ function agentsPanel() {
       } else if (this.mobile && this.remotes.length) {
         this.target = this.remotes[0].remote_id;
       }
-      if (this.mobile && !this.remotes.length) this.view = 'pair';
     },
 
     onActive(active) {
@@ -169,8 +168,13 @@ function agentsPanel() {
     // Where a new session runs: the peer's default, unless that is not possible for this caller.
     defaultExecution() {
       const ex = (this.info && this.info.execution) || {};
+      if (this.onDevice()) return 'host';
       if (ex.default === 'host' && ex.host_available) return 'host';
       return 'container';
+    },
+    // The target has no containers (a phone): hide every container option.
+    onDevice() {
+      return !!(this.info && this.info.execution && this.info.execution.container_supported === false);
     },
     hostAvailable() {
       return !!(this.info && this.info.execution && this.info.execution.host_available);

@@ -239,6 +239,22 @@ const QUICK: Duration = Duration::from_secs(60);
 
 /// Execute one tool call.
 pub async fn execute(spec: &SandboxSpec, name: &str, args: &Value, command_timeout_secs: u64) -> ToolOutcome {
+    let mut args = args.clone();
+    if matches!(name, "read_file" | "list_dir" | "find_files" | "grep" | "write_file" | "edit_file") {
+        let write = matches!(name, "write_file" | "edit_file");
+        let path = match str_arg(&args, "path") {
+            Some(p) => Some(p.to_string()),
+            None if matches!(name, "list_dir" | "find_files" | "grep") => Some(".".to_string()),
+            None => None, // reported by the tool itself
+        };
+        if let Some(p) = path {
+            match spec.resolve_tool_path(&p, write) {
+                Ok(p) => args["path"] = Value::String(p),
+                Err(e) => return ToolOutcome::err(e),
+            }
+        }
+    }
+    let args = &args;
     let result = match name {
         "read_file" => read_file(spec, args).await,
         "list_dir" => list_dir(spec, args).await,
@@ -499,6 +515,11 @@ async fn web_fetch(spec: &SandboxSpec, args: &Value) -> Result<ToolOutcome, Stri
         return Ok(ToolOutcome::err("only http(s) URLs are supported"));
     }
     let max = int_arg(args, "max_chars").unwrap_or(20_000).clamp(500, MAX_TOOL_OUTPUT_CHARS as u64) as usize;
+    if spec.workspace.is_some() {
+        // Phones may have no HTTP client on the command line.
+        let body = fetch_in_process(url).await?;
+        return Ok(ToolOutcome::ok(truncate_chars(&page_text(&body), max)));
+    }
     let script = r#"u="$1"
 if command -v curl >/dev/null 2>&1; then exec curl -sSL --max-time 30 --max-filesize 3000000 -A mtrxai-agent -- "$u"
 elif command -v wget >/dev/null 2>&1; then exec wget -q -T 30 -O - -- "$u"
@@ -509,10 +530,35 @@ else echo "no HTTP client (curl/wget/python3/node) in the sandbox image" >&2; ex
     if !out.success() {
         return Ok(ToolOutcome::err(exec_failure(&out)));
     }
-    let body = &out.stdout;
+    Ok(ToolOutcome::ok(truncate_chars(&page_text(&out.stdout), max)))
+}
+
+fn page_text(body: &str) -> String {
     let looks_html = body.trim_start().starts_with('<') || body.contains("<html") || body.contains("<body");
-    let text = if looks_html { html_to_text(body) } else { body.clone() };
-    Ok(ToolOutcome::ok(truncate_chars(&text, max)))
+    if looks_html {
+        html_to_text(body)
+    } else {
+        body.to_string()
+    }
+}
+
+async fn fetch_in_process(url: &str) -> Result<String, String> {
+    const MAX_BYTES: usize = 3_000_000;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("mtrxai-agent")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut res = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+        body.extend_from_slice(&chunk);
+        if body.len() >= MAX_BYTES {
+            body.truncate(MAX_BYTES);
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).to_string())
 }
 
 #[cfg(test)]

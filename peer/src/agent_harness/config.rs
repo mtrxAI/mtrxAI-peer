@@ -342,7 +342,8 @@ pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
 }
 
-/// Scratch folders of host sessions started without a folder.
+/// Folder for agent files on this computer: scratch folders of host sessions started without a
+/// folder and, where containers do not exist (phones), every folder agents may use.
 pub fn workspaces_dir() -> PathBuf {
     data_dir().join("agent_workspaces")
 }

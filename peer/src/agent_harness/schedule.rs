@@ -221,9 +221,14 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         .filter(|m| !m.trim().is_empty())
         .or(cfg.default_model.clone())
         .ok_or("model is required")?;
+    let workspace = super::device_workspace()?;
     let mounts = super::mounts::validate_mounts(
         &req.mounts.clone().unwrap_or_default(),
-        &super::mounts::MountPolicy { allowed_roots: &cfg.allowed_mount_roots, remote: remote_device.is_some() },
+        &super::mounts::MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
+            },
     )?;
     let now = now_secs();
     let mut task = ScheduledTask {
@@ -291,9 +296,14 @@ pub async fn update(h: &AgentHarness, id: &str, req: ScheduleRequest, remote_dev
         task.execution = Some(v);
     }
     if let Some(m) = req.mounts {
+        let workspace = super::device_workspace()?;
         task.mounts = super::mounts::validate_mounts(
             &m,
-            &super::mounts::MountPolicy { allowed_roots: &cfg.allowed_mount_roots, remote: remote_device.is_some() },
+            &super::mounts::MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
+            },
         )?;
     }
     if let Some(v) = req.approval_mode {

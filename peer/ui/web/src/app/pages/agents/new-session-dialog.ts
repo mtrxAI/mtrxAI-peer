@@ -62,7 +62,7 @@ import { errMsg } from '../../core/api';
       <app-mounts-editor [mounts]="mounts" />
 
       <div class="two">
-        @if (hasExecution()) {
+        @if (hasExecution() && !state.onDevice()) {
           <mat-form-field><mat-label>Run in</mat-label>
             <mat-select [(ngModel)]="execution">
               <mat-option value="container">Isolated container{{ engineLabel() ? ' (' + engineLabel() + ')' : '' }}</mat-option>
@@ -77,21 +77,27 @@ import { errMsg } from '../../core/api';
             <mat-option value="read_only">Read-only</mat-option>
           </mat-select>
         </mat-form-field>
-        <mat-form-field><mat-label>Network</mat-label>
-          <mat-select [(ngModel)]="network" [disabled]="execution === 'host'">
-            <mat-option value="bridge">Internet access</mat-option>
-            <mat-option value="none">No network</mat-option>
-          </mat-select>
-        </mat-form-field>
+        @if (!state.onDevice()) {
+          <mat-form-field><mat-label>Network</mat-label>
+            <mat-select [(ngModel)]="network" [disabled]="execution === 'host'">
+              <mat-option value="bridge">Internet access</mat-option>
+              <mat-option value="none">No network</mat-option>
+            </mat-select>
+          </mat-form-field>
+        }
       </div>
-      @if (execution === 'host') {
+      @if (state.onDevice()) {
+        <div class="warnbox">Commands run on this phone with the app's own permissions and no sandbox. File tools stay inside the folders above, but a shell command could reach the app's other data, so keep approvals on unless you trust the task.</div>
+      } @else if (execution === 'host') {
         <div class="warnbox">The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.</div>
       }
       </ng-template>
       <mat-expansion-panel class="adv">
         <mat-expansion-panel-header><mat-panel-title>Advanced</mat-panel-title></mat-expansion-panel-header>
         <mat-form-field class="full"><mat-label>Title</mat-label><input matInput [(ngModel)]="title" /></mat-form-field>
-        <mat-form-field class="full"><mat-label>Sandbox image</mat-label><input matInput class="mono" [(ngModel)]="image" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
+        @if (!state.onDevice()) {
+          <mat-form-field class="full"><mat-label>Sandbox image</mat-label><input matInput class="mono" [(ngModel)]="image" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
+        }
       </mat-expansion-panel>
       @if (error()) { <p class="error-text">{{ error() }}</p> }
     </mat-dialog-content>
@@ -123,7 +129,7 @@ export class NewSessionDialog {
   approval = this.info?.default_approval || 'ask_writes';
   network = this.info?.default_network || 'bridge';
   execution = this.info?.execution?.default === 'host' && this.info?.execution?.host_available ? 'host' : 'container';
-  mounts: Mount[] = [{ ...blankMount(0), host: this.info?.allowed_mount_roots?.[0] ?? '' }];
+  mounts: Mount[] = [this.state.firstMount()];
   readonly busy = signal(false);
   readonly error = signal('');
 
@@ -136,6 +142,7 @@ export class NewSessionDialog {
       this.network = p.network || this.network;
       if (p.execution && this.hasExecution()) this.execution = p.execution;
       this.image = p.image || '';
+      if (this.state.onDevice()) this.execution = 'host';
       this.mounts = p.mounts.length ? structuredClone(p.mounts) : [blankMount(0)];
     }
     void this.state.loadModels().then(() => { if (!this.model) this.model = this.state.models()[0] ?? ''; });
@@ -144,10 +151,10 @@ export class NewSessionDialog {
   summary() {
     const p = this.project!;
     const prof = this.state.profiles().find((x) => x.id === p.multi_model);
-    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     const approvals: Record<string, string> = { ask_writes: 'asks before writes', auto: 'runs unattended', read_only: 'read-only' };
     return [prof ? 'model per task: ' + prof.name : (p.model || 'default model'), folders || 'no folders', approvals[p.approval_mode] || p.approval_mode,
-      p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
+      p.network === 'none' && !this.state.onDevice() ? 'no network' : ''].filter(Boolean).join(' · ');
   }
 
   hasExecution() { return !!this.state.info()?.execution; }
