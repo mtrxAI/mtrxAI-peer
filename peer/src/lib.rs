@@ -2,6 +2,7 @@ pub mod agent_compat;
 pub mod agent_harness;
 pub mod api;
 pub mod attestation;
+pub mod cell_attest;
 pub mod chat_models;
 pub mod client_config;
 pub mod cluster_dc_e2ee;

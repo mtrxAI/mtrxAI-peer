@@ -1463,6 +1463,9 @@ impl WebRTCManager {
         cmd: &mut ProxyRequestCommand,
         target_peer: &str,
     ) -> Result<(), String> {
+        if crate::cell_attest::is_attest_body(&cmd.body) {
+            return Ok(());
+        }
         let advert = self
             .provider_cell_adverts
             .lock()
@@ -1496,6 +1499,71 @@ impl WebRTCManager {
         connect_req_id: Option<String>,
         attestation_flags: u64,
     ) -> anyhow::Result<()> {
+        // A cell that claims hardware evidence must first prove, with a fresh nonce, that it
+        // was not tampered with. The challenge travels on this same (brokered) connection;
+        // the request follows once the answer verifies (see cell_attest).
+        let advert = self
+            .provider_cell_adverts
+            .lock()
+            .await
+            .get(&target_peer)
+            .cloned();
+        let seal_policy = crate::sealed_cell::policy();
+        match crate::cell_attest::gate(seal_policy, &target_peer, advert.as_ref(), &cmd.body) {
+            Err(e) => {
+                let _ = cmd.response_tx.send(Err(e)).await;
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Challenge) => {
+                let advert = advert.expect("challenge needs an advert");
+                let (challenge, rx, nonce) =
+                    crate::cell_attest::challenge_command(&target_peer, &advert, &cmd);
+                let sender = self
+                    .proxy_state
+                    .shared_state
+                    .lock()
+                    .await
+                    .proxy_request_tx
+                    .clone();
+                let provider = target_peer.clone();
+                tokio::spawn(async move {
+                    match crate::cell_attest::complete_challenge(
+                        seal_policy,
+                        &provider,
+                        &advert,
+                        nonce,
+                        rx,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            println!(
+                                "🛡️ Provider {provider} cell passed a fresh attestation challenge"
+                            );
+                            cmd.target_peer = Some(provider);
+                            if let Err(e) = sender.send(cmd).await {
+                                let _ = e
+                                    .0
+                                    .response_tx
+                                    .send(Err("network loop stopped".to_string()))
+                                    .await;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = cmd.response_tx.send(Err(e.to_string())).await;
+                        }
+                    }
+                });
+                return Box::pin(self.connect_and_proxy(
+                    challenge,
+                    target_peer,
+                    connect_req_id,
+                    attestation_flags,
+                ))
+                .await;
+            }
+            Ok(crate::cell_attest::Gate::Proceed) => {}
+        }
         if let Err(e) = self.seal_for_provider_cell(&mut cmd, &target_peer).await {
             let _ = cmd.response_tx.send(Err(e)).await;
             return Ok(());

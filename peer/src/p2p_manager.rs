@@ -2069,7 +2069,7 @@ impl P2pManager {
             }
         }
 
-        let target_mtrxai_peer = if let Some(peer) = cmd.target_peer {
+        let target_mtrxai_peer = if let Some(peer) = cmd.target_peer.clone() {
             if self.is_peer_blocked(&peer).await {
                 let _ = cmd
                     .response_tx
@@ -2136,6 +2136,41 @@ impl P2pManager {
                 self.dial_mtrxai_peer(swarm, &target_mtrxai_peer, &listen_addrs)
                     .await;
             }
+        }
+
+        // A cell that claims hardware evidence must prove, with a fresh nonce, that it was
+        // not tampered with before it gets prompts (see cell_attest).
+        let advert = self
+            .peer_cache
+            .lock()
+            .await
+            .get(&target_mtrxai_peer)
+            .and_then(|r| r.cell_e2ee.clone());
+        let seal_policy = crate::sealed_cell::policy();
+        match crate::cell_attest::gate(seal_policy, &target_mtrxai_peer, advert.as_ref(), &cmd.body)
+        {
+            Err(e) => {
+                let _ = cmd.response_tx.send(Err(e)).await;
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Challenge) => {
+                let sender = self
+                    .proxy_state
+                    .shared_state
+                    .lock()
+                    .await
+                    .swarm_proxy_request_tx
+                    .clone();
+                tokio::spawn(crate::cell_attest::challenge_then_send(
+                    sender,
+                    seal_policy,
+                    target_mtrxai_peer,
+                    advert.expect("challenge needs an advert"),
+                    cmd,
+                ));
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Proceed) => {}
         }
 
         let body_str = serde_json::to_string(&cmd.body)?;
@@ -2320,8 +2355,14 @@ impl P2pManager {
     /// Seal the request to the provider's inference cell when it advertises one (policy
     /// `MTRXAI_SEALED_INFERENCE`). The provider then only relays ciphertext; the response
     /// channel is wrapped so the client still receives plaintext lines.
-    async fn seal_for_provider_cell(&self, pending: &mut PendingOutboundProxy) -> Result<(), String> {
+    async fn seal_for_provider_cell(
+        &self,
+        pending: &mut PendingOutboundProxy,
+    ) -> Result<(), String> {
         pending.sealed_checked = true;
+        if crate::cell_attest::is_attest_body(&pending.body) {
+            return Ok(());
+        }
         let advert = self
             .peer_cache
             .lock()
@@ -2755,14 +2796,18 @@ impl P2pManager {
     }
 
     async fn blocked_peers(&self) -> HashSet<String> {
-        self.proxy_state
+        let mut blocked: HashSet<String> = self
+            .proxy_state
             .tx_store
             .list_blocked_peers()
             .await
             .unwrap_or_default()
             .into_iter()
             .map(|b| b.peer_id)
-            .collect()
+            .collect();
+        // Providers whose cell failed attestation are never picked.
+        blocked.extend(crate::cell_attest::quarantined_providers());
+        blocked
     }
 
     async fn resolve_libp2p_peer(&self, mtrxai_peer_id: &str) -> PeerId {
