@@ -2,8 +2,8 @@
 
 The peer ships a coding-agent harness: a chat loop with tools (read/write/edit files,
 bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **each session inside a
-dedicated container** (Docker, Podman or nerdctl) or, when you choose it, **directly on the
-computer** without a sandbox. It is a personal desktop/mobile integration and lives
+dedicated container** (Docker, Podman or nerdctl) or **directly on the computer**, confined
+to its folders by the operating system. It is a personal desktop/mobile integration and lives
 **outside clusters and swarms**: those stay inference-only. The agent's LLM calls go to the
 peer's own OpenAI-compatible proxy (`/v1/chat/completions`), so any model the peer can
 reach (local backend or mesh) can drive an agent.
@@ -49,10 +49,49 @@ container: tools run with the host's POSIX `sh` as the peer's user, in the sessi
 this needs Git for Windows (`usr\bin\sh.exe` is found automatically; `host_shell` overrides
 it). MCP stdio servers start on the host too.
 
-There is **no isolation**: commands can read and change anything the user can, the network is
-the computer's own and read-only mounts are not enforced (the model is told to respect them).
-Keep `ask_writes` approvals for untrusted tasks. Paired devices (phones) can only start host
-sessions when `allow_host_for_remote` is enabled on the desktop.
+Paired devices (phones) can only start host sessions when `allow_host_for_remote` is enabled on the
+desktop. Without a container engine, host mode is the default for new sessions, as long as the
+computer is protected as described below.
+
+### Protect this computer
+
+Host sessions run as the peer's user, so without a barrier any command could edit the peer's files or
+call its API and approve its own requests. `protect_computer` (Settings, Agents, "Protect this
+computer") is on by default and confines every command of a host session, MCP stdio servers included.
+It needs no installation, administrator rights or extra users. Code: `peer/agent-sandbox/`.
+
+| System | What confines the command | Needs |
+| --- | --- | --- |
+| Linux | Landlock and seccomp | Kernel 6.7. From 5.13 files are protected and there is no network. |
+| macOS | Seatbelt (`sandbox-exec`) | Nothing |
+| Windows | Microsoft Execution Containers (`mxc-sdk`) | Windows 11 24H2 or later with current updates |
+
+A confined command can use:
+
+- the session's folders, with read-only ones enforced;
+- installed programs and toolchains, read-only;
+- a home and a temporary folder of its own (`<data_dir>/agent_home`), shared by all host sessions;
+- the network, except the peer's own port (on Windows: except every service of this computer).
+
+It cannot use the peer's data, the user's other files, credentials kept next to toolchains, secrets in
+the peer's environment, other processes, or local sockets such as Docker's and the SSH agent's. So
+`git push` over SSH does not work from a confined session.
+
+Where the system cannot confine commands, host sessions **do not start** and the message says why. The
+choices are a container, or switching the protection off, which gives agents everything the user can
+reach. An agent can only ask for that change; the user has to approve it.
+
+Limits to know:
+
+- Files the agent leaves in a session folder run without protection if you run them later: Git hooks,
+  build scripts, editor tasks.
+- Another service on the computer that forwards requests, such as a local HTTP proxy, could reach the
+  peer for the agent on Linux and macOS.
+- On Windows Git's `sh.exe` cannot start confined. The peer downloads the busybox shell published by Git
+  for Windows on first use (35 MB, checksum verified) into `<data_dir>/agent_shell`.
+
+Microsoft's library reports usage to Microsoft in its release builds. The peer is built without that
+part (`.cargo/config.toml`), and a Windows release build fails if it would be included.
 
 ## Phones (no containers)
 
@@ -133,8 +172,8 @@ for example a folder they cannot see. Its tools (`mcp__mtrxai__<tool>`) run insi
   `<container>:saved`, deleted with the session) but programs running in it stop. If the new sandbox
   cannot start, the change is undone.
 - Pairing a device is not offered, because its code is a secret.
-- As everywhere in host mode, this is not a barrier against shell commands: a program running directly on
-  the computer can also edit the peer's files.
+- In host mode this holds as long as [Protect this computer](#protect-this-computer) is on. Without it a
+  program can edit the peer's files directly.
 
 The user interface gets the change as `change` in the `approval_required` event, and `session_updated` when
 the session changed. `self_configuration: false` (Settings, Agents) removes the tools; the server name
@@ -264,6 +303,8 @@ for object detection, OCR and image questions, or to private networks the user a
 
 - Unit: `cargo test -p peer --lib agent_harness`
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
+- Protection in host mode: `cargo test -p agent-sandbox` on each system (CI: `agent-sandbox.yml`), and
+  `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
 - End to end with real Docker (skipped when Docker is unavailable):

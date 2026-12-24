@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.
 - Swarm peer selection sums load, measured latency and requests in flight instead of comparing latency first, so a busy nearby peer no longer wins over an idle one slightly farther away. Consecutive requests for a model stay on the same peer unless a clearly better one exists; peers that disconnected no longer rank by their old latency.
 - Camera on phones: the running camera fills the whole screen, with the actions (mode, live detection, analyze, flip) over the video and the other options (fill or fit, confidence, AI model) in a panel on top of it. Analyze sends only the part of the picture that is on screen.
 - Branding in the UI shows only **mtrxAI** (no Client / Chat title suffix).
@@ -33,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dashboard status path refreshes service credits at most once per minute and skips swarm-only mode.
 
 ### Security
+- **Protect this computer**: agents that run without a container are confined by the operating system (Landlock on Linux, Seatbelt on macOS, Microsoft Execution Containers on Windows 11 24H2 and later). They reach only their folders and the installed programs, so they can no longer read the peer's settings or approve their own requests. On by default, nothing to set up; where the system cannot do it, these sessions do not start. See `docs/AGENT_HARNESS.md`.
 - Approvals from paired devices must name the exact request they answer; update the app on the phone together with the computer.
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
