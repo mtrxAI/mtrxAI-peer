@@ -55,10 +55,14 @@ fn shell() -> (PathBuf, Vec<PathBuf>) {
 }
 
 fn run(f: &Fixture, script: &str) -> Output {
+    run_in(f, &f.base.join("project"), script)
+}
+
+fn run_in(f: &Fixture, dir: &Path, script: &str) -> Output {
     let (sh, path) = shell();
     let args = if cfg!(windows) { busybox_args(&sh, &["-c", script]) } else { vec!["-c".into(), script.into()] };
     let mut cmd = command(&f.policy, &sh, &args, &path).unwrap();
-    cmd.current_dir(f.base.join("project"));
+    cmd.current_dir(dir);
     let out = cmd.output().unwrap();
     println!("$ {script}\n{}{}[{:?}]", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr), out.status.code());
     out
@@ -151,9 +155,10 @@ fn a_scratch_folder_inside_the_peers_data_works() {
     std::fs::create_dir_all(&scratch).unwrap();
     f.policy.write = vec![scratch.clone()];
     let s = sh_path(&scratch);
-    assert_eq!(stdout(&run(&f, &format!("cd '{s}' && echo x > f && cat f"))), "x");
-    assert!(!run(&f, &format!("cat '{s}/../../agent_harness.json'")).status.success());
-    assert!(!run(&f, &format!("ls '{s}/..'")).status.success());
+    let out = run_in(&f, &scratch, "echo x > f && cat f && pwd && cd . && ls");
+    assert!(stdout(&out).starts_with('x') && out.stderr.is_empty());
+    assert!(!run_in(&f, &scratch, &format!("cat '{s}/../../agent_harness.json'")).status.success());
+    assert!(!run_in(&f, &scratch, &format!("ls '{s}/..'")).status.success());
 }
 
 #[test]
