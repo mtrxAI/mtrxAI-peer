@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         # Windows 11, because Windows Server (windows-latest) has no process containers.
-        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-11-arm]
+        os: [ubuntu-latest, ubuntu-22.04, macos-15, windows-11-arm]
     env:
       # A runner without the system feature must fail, not skip.
       MTRXAI_TEST_REQUIRE_SANDBOX: "1"
