@@ -66,7 +66,7 @@ import { errMsg } from '../../core/api';
           <mat-form-field><mat-label>Run in</mat-label>
             <mat-select [(ngModel)]="execution">
               <mat-option value="container">Isolated container{{ engineLabel() ? ' (' + engineLabel() + ')' : '' }}</mat-option>
-              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on this computer (no sandbox)</mat-option>
+              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on this computer ({{ state.hostProtected() ? 'protected' : 'no sandbox' }})</mat-option>
             </mat-select>
           </mat-form-field>
         }
@@ -88,6 +88,8 @@ import { errMsg } from '../../core/api';
       </div>
       @if (state.onDevice()) {
         <div class="warnbox">Commands run on this phone with the app's own permissions and no sandbox. File tools stay inside the folders above, but a shell command could reach the app's other data, so keep approvals on unless you trust the task.</div>
+      } @else if (execution === 'host' && state.hostProtected()) {
+        <div class="infobox">The agent can only use the folders above and the installed programs. Your other files, passwords and the approvals of this app stay out of its reach.{{ state.info()?.execution?.host_protection?.network ? '' : ' It has no network access: this system is too old to limit it safely.' }}</div>
       } @else if (execution === 'host') {
         <div class="warnbox">The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.</div>
       }
@@ -108,6 +110,7 @@ import { errMsg } from '../../core/api';
   `,
   styles: `
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+    .infobox { padding: 10px 12px; border-radius: 8px; color: var(--mat-sys-on-surface-variant); background: var(--mat-sys-surface-container-high); font: var(--mat-sys-body-small); }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
     .proj { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--app-border); background: var(--app-card); }
     .proj mat-icon { color: var(--mat-sys-primary); flex: none; }

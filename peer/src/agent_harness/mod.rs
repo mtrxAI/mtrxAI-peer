@@ -232,7 +232,7 @@ impl AgentHarness {
         let fallback = !has_engine
             && matches!(host_protection(cfg), Some(Ok(_)))
             && Self::host_allowed(cfg, remote)
-            && runtime::find_host_shell(cfg.host_shell.as_deref()).is_ok();
+            && runtime::check_host_shell(cfg.host_shell.as_deref(), true).is_ok();
         if fallback {
             runtime::ExecutionMode::Host
         } else {
@@ -292,14 +292,14 @@ impl AgentHarness {
     pub async fn sandbox_spec(&self, meta: &SessionMeta) -> Result<SandboxSpec, String> {
         let backend = match meta.execution {
             runtime::ExecutionMode::Host => {
-                let cfg = self.config.read().await;
+                let cfg = self.config.read().await.clone();
                 if !Self::host_allowed(&cfg, meta.origin_device.is_some()) {
                     return Err("running agents directly on this computer is not allowed for paired devices \
 (enable it in Agent settings on the desktop)"
                         .into());
                 }
                 require_host_protection(&cfg)?;
-                sandbox::Backend::Host(runtime::find_host_shell(cfg.host_shell.as_deref())?)
+                sandbox::Backend::Host(runtime::ready_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some()).await?)
             }
             runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
         };
@@ -320,9 +320,12 @@ impl AgentHarness {
             sandbox::Backend::Host(_) => Self::host_workdir(meta),
             sandbox::Backend::Container(_) => meta.workdir.clone(),
         };
-        let confine = match backend {
-            sandbox::Backend::Host(_) if host_protection(&cfg).is_some() => {
-                Some(confinement(&workdir, &mounts, self.state.proxy_port)?)
+        let confine = match &backend {
+            sandbox::Backend::Host(shell) if host_protection(&cfg).is_some() => {
+                let mut policy = confinement(&workdir, &mounts, self.state.proxy_port)?;
+                // The downloaded shell sits inside the peer's own data.
+                policy.read.extend(shell.extra_path.iter().filter(|p| p.starts_with(config::data_dir())).cloned());
+                Some(policy)
             }
             _ => None,
         };
@@ -411,7 +414,7 @@ use a container session or enable it in Agent settings on the desktop"
                     .into());
             }
             require_host_protection(&cfg)?;
-            runtime::find_host_shell(cfg.host_shell.as_deref())?;
+            runtime::check_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some())?;
         }
         let network = match execution {
             // Host sessions share the computer's network; there is nothing to cut.
@@ -608,6 +611,7 @@ Changes are real and immediate.\n\
             )
         } else if host {
             let os = match std::env::consts::OS {
+                "windows" if spec.confine.is_some() => "Windows (tools run in busybox sh, not bash; Windows paths like C:/Users/... and Windows programs work)",
                 "windows" => "Windows (tools run in a POSIX sh from Git for Windows; Windows paths like C:/Users/... work)",
                 "macos" => "macOS",
                 other => other,

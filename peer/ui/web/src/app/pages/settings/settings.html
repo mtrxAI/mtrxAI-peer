@@ -172,6 +172,19 @@
             <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Sandbox</h3></div>
               <div class="panel-body stack">
+                @if (!onPhone()) {
+                <div class="setting">
+                  <div><div>Protect this computer</div>
+                    @if (a.protect_computer === false) {
+                      <div class="small error-text">Off: agents that run without a container can read and change all your files, and approve their own requests.</div>
+                    } @else if (protectionError(); as e) {
+                      <div class="small error-text">Agents cannot run without a container here: {{ e }}.</div>
+                    } @else {
+                      <div class="small muted">Agents that run without a container only reach their folders and the installed programs. Nothing to install or set up.</div>
+                    }</div>
+                  <mat-slide-toggle name="pc" [ngModel]="a.protect_computer !== false" (ngModelChange)="a.protect_computer = $event" aria-label="Protect this computer" />
+                </div>
+                }
                 <div class="row two">
                   <mat-form-field><mat-label>Container CLI</mat-label><input matInput name="db" class="mono" [(ngModel)]="a.docker_bin" placeholder="docker" /></mat-form-field>
                   <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" /></mat-form-field>

@@ -136,7 +136,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let protection = super::host_protection(&cfg);
     let host_shell = match &protection {
         Some(Err(e)) => Err(e.clone()),
-        _ => super::runtime::find_host_shell(cfg.host_shell.as_deref()),
+        _ => super::runtime::check_host_shell(cfg.host_shell.as_deref(), protection.is_some()),
     };
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
     let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -164,7 +164,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             "host_available": host_allowed && host_shell.is_ok(),
             "host_error": host_shell.as_ref().err(),
             // How sessions on the computer are confined; null when they are not (switched off, phones).
-            "host_protection": protection.and_then(Result::ok),
+            "host_protection": protection.as_ref().and_then(|p| p.as_ref().ok()),
+            "host_protection_error": protection.as_ref().and_then(|p| p.as_ref().err()),
             "remote_host_allowed": cfg.allow_host_for_remote,
         },
         "default_image": cfg.default_image,

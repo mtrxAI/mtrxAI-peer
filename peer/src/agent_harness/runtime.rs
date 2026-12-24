@@ -608,6 +608,69 @@ pub fn find_host_shell(override_path: Option<&str>) -> Result<HostShell, String>
     }
 }
 
+/// Shell for confined commands on Windows, where Git's own `sh.exe` (like every MSYS2 program)
+/// cannot start: the native busybox that Git for Windows publishes, downloaded on first use.
+const CONFINED_SHELL_VERSION: &str = "busybox-2.56.0.4";
+
+fn confined_shell() -> HostShell {
+    let dir = super::config::data_dir().join("agent_shell").join(CONFINED_SHELL_VERSION);
+    HostShell { sh: dir.join("sh.exe"), extra_path: vec![dir] }
+}
+
+fn confined_shell_download(arch: &str) -> Option<super::vision::catalog::Download> {
+    use super::vision::catalog::{ArchiveKind, Download, Member};
+    match arch {
+        "x86_64" => Some(Download {
+            url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-64-bit.zip",
+            sha256: "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f",
+            bytes: 35_000_000,
+            kind: ArchiveKind::Zip,
+            members: &[Member { path: "ucrt64/bin/busybox.exe", dest: "sh.exe" }],
+        }),
+        "aarch64" => Some(Download {
+            url: "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.4/MinGit-2.56.0.4-busybox-arm64.zip",
+            sha256: "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a",
+            bytes: 35_000_000,
+            kind: ArchiveKind::Zip,
+            members: &[Member { path: "clangarm64/bin/busybox.exe", dest: "sh.exe" }],
+        }),
+        _ => None,
+    }
+}
+
+/// Whether commands need [`confined_shell`]: a shell chosen by the user wins.
+fn uses_confined_shell(override_path: Option<&str>, confined: bool) -> bool {
+    cfg!(windows) && confined && override_path.map_or(true, |p| p.trim().is_empty())
+}
+
+/// Fails when no shell can be had for host sessions. Downloads nothing.
+pub fn check_host_shell(override_path: Option<&str>, confined: bool) -> Result<(), String> {
+    if uses_confined_shell(override_path, confined) && confined_shell_download(std::env::consts::ARCH).is_some() {
+        return Ok(());
+    }
+    find_host_shell(override_path).map(|_| ())
+}
+
+/// The shell for a host session, downloaded first when it has to be.
+pub async fn ready_host_shell(override_path: Option<&str>, confined: bool) -> Result<HostShell, String> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if !uses_confined_shell(override_path, confined) {
+        return find_host_shell(override_path);
+    }
+    let Some(download) = confined_shell_download(std::env::consts::ARCH) else {
+        return find_host_shell(override_path);
+    };
+    let shell = confined_shell();
+    let _guard = ONE_AT_A_TIME.lock().await;
+    if !shell.sh.is_file() {
+        let dir = &shell.extra_path[0];
+        super::vision::fetch::fetch_archive(&download, dir, "the agents' shell")
+            .await
+            .map_err(|e| format!("the shell for agents could not be downloaded (needed once): {e}"))?;
+    }
+    Ok(shell)
+}
+
 /// Strip Windows' verbatim prefix (`\\?\C:\…` → `C:\…`) that `canonicalize` adds; Docker,
 /// Git's shell and most tools do not understand it.
 pub fn plain_path(p: &str) -> String {

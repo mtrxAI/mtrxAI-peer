@@ -388,14 +388,16 @@ async fn edit_file(spec: &SandboxSpec, args: &Value) -> Result<ToolOutcome, Stri
 async fn bash(spec: &SandboxSpec, args: &Value, default_timeout: u64) -> Result<ToolOutcome, String> {
     let command = str_arg(args, "command").ok_or("command is required")?;
     let timeout = int_arg(args, "timeout_secs").unwrap_or(default_timeout).clamp(1, 3600);
+    // On Windows `bash` would be the one of WSL or Git, which cannot start confined.
+    let plain_sh = if cfg!(windows) && spec.confine.is_some() { "sh" } else { "" };
     // Confined commands get their environment ready made; a login shell would undo it.
     let script = r#"t="$2"
-if command -v bash >/dev/null 2>&1; then if [ -n "$MTRXAI_SANDBOX" ]; then sh_bin="bash -c"; else sh_bin="bash -lc"; fi; else sh_bin="sh -c"; fi
+if [ "$3" != sh ] && command -v bash >/dev/null 2>&1; then if [ -n "$MTRXAI_SANDBOX" ]; then sh_bin="bash -c"; else sh_bin="bash -lc"; fi; else sh_bin="sh -c"; fi
 if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 "$t" $sh_bin "$1"; else exec $sh_bin "$1"; fi"#;
     let out = exec_script(
         spec,
         script,
-        &[command, &timeout.to_string()],
+        &[command, &timeout.to_string(), plain_sh],
         None,
         Duration::from_secs(timeout + 5),
     )

@@ -8,7 +8,7 @@
         <div class="s-meta">
           <app-pill [tone]="statusTone(state.status())">{{ statusLabel(state.status()) }}</app-pill>
           <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span>
-          @if (cur.execution === 'host' && !state.onDevice()) { <app-pill tone="warn" icon="warning">on host</app-pill> }
+          @if (cur.execution === 'host' && !state.onDevice() && !state.hostProtected()) { <app-pill tone="warn" icon="warning">on host</app-pill> }
           <span class="mono subtle ellipsis">{{ mountText(cur) }}</span>
         </div>
       </div>
@@ -175,7 +175,7 @@
     @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
     @if (state.info(); as info) {
       @if (!info.enabled) { <div class="notice warn"><mat-icon svgIcon="block" /> The agent harness is disabled on {{ state.targetName() }}. @if (!state.isRemote()) { <a routerLink="/settings" [queryParams]="{ tab: 'agents' }">Enable it in Settings</a> } </div> }
-      @else if (!info.docker.available && !state.onDevice()) {
+      @else if (!info.docker.available && !state.onDevice() && !(info.execution?.host_available && state.hostProtected())) {
         <div class="notice warn"><mat-icon svgIcon="warning" />
           <span>No container engine is reachable on {{ state.targetName() }}: {{ info.docker.error }}.
             @if (info.execution?.host_available) { You can still run sessions directly on this computer. } @else { Agent sessions need Docker or Podman to run their sandbox. }</span></div>
@@ -201,7 +201,7 @@
                   <app-pill [tone]="p.approval_mode === 'auto' ? 'warn' : 'neutral'" [icon]="p.approval_mode === 'read_only' ? 'visibility' : p.approval_mode === 'auto' ? 'bolt' : 'front_hand'">{{ approvalLabel(p.approval_mode) }}</app-pill>
                   <app-pill tone="neutral" icon="neurology">{{ modelLabel(p) }}</app-pill>
                   @if (p.network === 'none' && !state.onDevice()) { <app-pill tone="neutral" icon="wifi_off">No network</app-pill> }
-                  @if (p.execution === 'host' && !state.onDevice()) { <app-pill tone="warn" icon="warning">On host</app-pill> }
+                  @if (p.execution === 'host' && !state.onDevice() && !state.hostProtected()) { <app-pill tone="warn" icon="warning">On host</app-pill> }
                 </div>
                 <div class="row stats">
                   <span class="small">{{ st.sessions }} session(s)</span>
@@ -315,7 +315,7 @@
     @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
     @if (state.info(); as info) {
       @if (!info.enabled) { <div class="notice warn"><mat-icon svgIcon="block" /> The agent harness is disabled on {{ state.targetName() }}. @if (!state.isRemote()) { <a routerLink="/settings" [queryParams]="{ tab: 'agents' }">Enable it in Settings</a> } </div> }
-      @else if (!info.docker.available && !state.onDevice()) {
+      @else if (!info.docker.available && !state.onDevice() && !(info.execution?.host_available && state.hostProtected())) {
         <div class="notice warn"><mat-icon svgIcon="warning" />
           <span>No container engine is reachable on {{ state.targetName() }}: {{ info.docker.error }}.
             @if (info.execution?.host_available) { You can still run sessions directly on this computer. } @else { Agent sessions need Docker or Podman to run their sandbox. }</span></div>
@@ -330,7 +330,7 @@
           @for (m of p.mounts; track $index) { <div class="mono small">{{ state.folderLabel(m.host) }} <span class="muted">@if (!state.onDevice()) {→ {{ m.container || '/workspace' }} }· {{ m.mode === 'ro' ? 'read-only' : 'read-write' }}</span></div> }
           @empty { <div class="small muted">None</div> }</div>
         <div><span class="label">Permissions</span><div class="small">{{ approvalLabel(p.approval_mode) }} · {{ p.network === 'none' && !state.onDevice() ? 'no network' : 'internet access' }}</div></div>
-        @if (!state.onDevice()) { <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? 'on host (no sandbox)' : (p.image || state.info()?.default_image || 'default image') }}</div></div> }
+        @if (!state.onDevice()) { <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? (state.hostProtected() ? 'on the computer, protected' : 'on host (no sandbox)') : (p.image || state.info()?.default_image || 'default image') }}</div></div> }
         <div><span class="label">Models</span><div class="small">{{ modelLabel(p) }}</div>
           @if (profileOf(p); as pr) { <div class="small muted">{{ pr.routes.length }} task route(s){{ p.model ? ', fallback ' + p.model : '' }}</div> }</div>
       </div>

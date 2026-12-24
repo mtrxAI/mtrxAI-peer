@@ -19,7 +19,7 @@ export interface AgentInfo {
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
   /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
-  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null };
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
@@ -57,6 +57,8 @@ export class AgentsState {
   readonly infoError = signal('');
   /** The target has no containers (a phone): container options are hidden and folders live in the app's own folder. */
   readonly onDevice = computed(() => this.info()?.execution?.container_supported === false);
+  /** Sessions that run directly on the target computer are confined to their folders. */
+  readonly hostProtected = computed(() => !!this.info()?.execution?.host_protection);
   private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);

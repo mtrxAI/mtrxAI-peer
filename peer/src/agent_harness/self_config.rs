@@ -653,7 +653,7 @@ impl AgentHarness {
                 if !Self::host_allowed(cfg, remote) {
                     return Err("paired devices may not run agents directly on this computer".into());
                 }
-                runtime::find_host_shell(cfg.host_shell.as_deref())?;
+                runtime::check_host_shell(cfg.host_shell.as_deref(), super::host_protection(&cfg).is_some())?;
             }
             if network.is_some() || text(args, "image").is_some_and(|i| !i.is_empty()) {
                 return Err("image and network only apply to container sessions".into());
