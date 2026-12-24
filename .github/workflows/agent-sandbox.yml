@@ -50,10 +50,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          cargo run -q -p agent-sandbox --example probe -- "$MTRXAI_TEST_SH"
-          ls "/c/Program Files (x86)/Windows Kits/10/Debuggers" || true
-          CDB=$(ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/"*/cdb.exe | grep -i arm64 | head -1)
+          cargo build -q -p agent-sandbox --example probe
           EXE=$(find target -name "probe*.exe" | head -1)
-          timeout 120 "$CDB" -o -g -G -c "sxd *; sxe ch; sxe c0000008; g; kn 40; r; g; kn 40; g; kn 40; q" "$(cygpath -w "$PWD/$EXE")" "$MTRXAI_TEST_SH" only 2>&1 | grep -v "^ModLoad" | tail -150 || true
+          "$EXE" "$MTRXAI_TEST_SH"
+          for f in busybox64a.exe busybox64u.exe busybox64.exe busybox.exe; do
+            mkdir -p "$RUNNER_TEMP/$f"
+            curl -sSfLo "$RUNNER_TEMP/$f/sh.exe" "https://frippery.org/files/busybox/$f" || continue
+            echo "=== PROBE upstream $f"; sha256sum "$RUNNER_TEMP/$f/sh.exe"
+            "$EXE" "$(cygpath -w "$RUNNER_TEMP/$f/sh.exe")" || true
+          done
+          CDB=$(ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/"*/cdb.exe | grep -i arm64 | head -1)
+          echo "=== PROBE debugger"
+          printf '%s\n' 'sxn ibp' 'sxn epr' 'sxd av' 'sxe c0000008' 'g' '.echo STOP1' 'r' 'kn 30' 'lm' 'g' '.echo STOP2' 'r' 'kn 30' 'g' '.echo STOP3' 'kn 30' 'g' 'q' > "$RUNNER_TEMP/cdb.txt"
+          timeout 180 "$CDB" -o -G -y "srv*C:\\symbols*https://msdl.microsoft.com/download/symbols" -cf "$(cygpath -w "$RUNNER_TEMP/cdb.txt")" "$(cygpath -w "$PWD/$EXE")" "$MTRXAI_TEST_SH" only 2>&1 | grep -v "^ModLoad\|NatVis" | tail -260 || true
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1
