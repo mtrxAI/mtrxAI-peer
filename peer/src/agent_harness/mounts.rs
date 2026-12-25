@@ -215,7 +215,7 @@ fn sensitive_host_paths() -> Vec<PathBuf> {
         .collect()
 }
 
-fn home_dir() -> Option<PathBuf> {
+pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -226,24 +226,75 @@ pub struct MountPolicy<'a> {
     pub allowed_roots: &'a [String],
     /// Remote (P2P) callers must match an allowed root.
     pub remote: bool,
+    /// Devices without containers: the only folder agents may use. It replaces `allowed_roots`;
+    /// hosts may be plain names (`my-app`), and missing folders inside it are created.
+    pub workspace: Option<&'a Path>,
+}
+
+/// Path `host` stands for inside the workspace.
+fn workspace_path(root: &Path, host: &str) -> Result<PathBuf, String> {
+    let p = Path::new(host.trim());
+    let rel = if p.is_absolute() {
+        p.strip_prefix(root)
+            .map(Path::to_path_buf)
+            .or_else(|_| {
+                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                canon.strip_prefix(root).map(Path::to_path_buf)
+            })
+            .map_err(|_| format!("agents on this device can only use folders inside {}", root.display()))?
+    } else {
+        p.to_path_buf()
+    };
+    let valid = rel.components().all(|c| match c {
+        Component::Normal(n) => !n.to_string_lossy().starts_with('.'),
+        _ => false,
+    });
+    if !valid {
+        return Err(format!("'{host}' is not a valid folder name"));
+    }
+    Ok(root.join(rel))
+}
+
+/// Resolve `host` inside the workspace, creating the folder when missing.
+fn workspace_folder(root: &Path, host: &str) -> Result<PathBuf, String> {
+    let dir = workspace_path(root, host)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("folder '{}' cannot be created: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// Where `host` would be created, or `None` when the folder exists already.
+pub(super) fn missing_workspace_folder(root: &Path, host: &str) -> Result<Option<PathBuf>, String> {
+    let dir = workspace_path(root, host)?;
+    if dir.exists() {
+        return Ok(None);
+    }
+    // The closest existing parent must not lead elsewhere through a symlink.
+    let parent = dir.ancestors().skip(1).find_map(|p| std::fs::canonicalize(p).ok());
+    if !parent.is_some_and(|p| p.starts_with(root)) {
+        return Err(format!("agents on this device can only use folders inside {}", root.display()));
+    }
+    Ok(Some(dir))
 }
 
 pub fn validate_mounts(
     requests: &[MountRequest],
     policy: &MountPolicy<'_>,
 ) -> Result<Vec<MountSpec>, String> {
-    if policy.remote && policy.allowed_roots.is_empty() && !requests.is_empty() {
+    if policy.remote && policy.workspace.is_none() && policy.allowed_roots.is_empty() && !requests.is_empty() {
         return Err(
             "remote sessions can only mount paths under allowed mount roots; configure them on the desktop peer first"
                 .into(),
         );
     }
-    let roots: Vec<PathBuf> = policy
-        .allowed_roots
-        .iter()
-        .filter(|r| !r.trim().is_empty())
-        .map(|r| std::fs::canonicalize(r.trim()).unwrap_or_else(|_| PathBuf::from(r.trim())))
-        .collect();
+    let roots: Vec<PathBuf> = match policy.workspace {
+        Some(w) => vec![w.to_path_buf()],
+        None => policy
+            .allowed_roots
+            .iter()
+            .filter(|r| !r.trim().is_empty())
+            .map(|r| std::fs::canonicalize(r.trim()).unwrap_or_else(|_| PathBuf::from(r.trim())))
+            .collect(),
+    };
     let sensitive = sensitive_host_paths();
     let mut out: Vec<MountSpec> = Vec::new();
     for (i, req) in requests.iter().enumerate() {
@@ -253,7 +304,10 @@ pub fn validate_mounts(
             format!("/workspace{i}")
         };
         let raw = req.to_raw(&default_container)?;
-        let host_path = PathBuf::from(&raw.host);
+        let host_path = match policy.workspace {
+            Some(w) => workspace_folder(w, &raw.host)?,
+            None => PathBuf::from(&raw.host),
+        };
         if !host_path.is_absolute() {
             return Err(format!("host path '{}' must be absolute", raw.host));
         }
@@ -329,6 +383,22 @@ mod tests {
         assert!(validate_container_path("/").is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn missing_device_folders_are_found_without_creating_them() {
+        let base = std::env::temp_dir().join(format!("mtrxai-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("have")).unwrap();
+        let root = std::fs::canonicalize(&base).unwrap();
+        assert_eq!(missing_workspace_folder(&root, "have").unwrap(), None);
+        assert_eq!(missing_workspace_folder(&root, "new/deep").unwrap(), Some(root.join("new/deep")));
+        assert!(!root.join("new").exists());
+        assert!(missing_workspace_folder(&root, "../x").is_err());
+        assert!(missing_workspace_folder(&root, "/etc/x").is_err());
+        std::os::unix::fs::symlink("/tmp", root.join("out")).unwrap();
+        assert!(missing_workspace_folder(&root, "out/x").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn enforces_allowed_roots_and_modes() {
         let base = std::env::temp_dir().join(format!("mtrxai-mounts-{}", uuid::Uuid::new_v4()));
@@ -337,7 +407,7 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         let roots = vec![base.to_string_lossy().to_string()];
-        let policy = MountPolicy { allowed_roots: &roots, remote: true };
+        let policy = MountPolicy { allowed_roots: &roots, remote: true, workspace: None };
 
         let ok = validate_mounts(
             &[MountRequest::Spec(format!("{}:/workspace:ro", inside.display()))],
@@ -357,7 +427,7 @@ mod tests {
         let none: Vec<String> = vec![];
         assert!(validate_mounts(
             &[MountRequest::Spec(format!("{}:/workspace", inside.display()))],
-            &MountPolicy { allowed_roots: &none, remote: true }
+            &MountPolicy { allowed_roots: &none, remote: true, workspace: None }
         )
         .is_err());
 
@@ -367,7 +437,7 @@ mod tests {
                 MountRequest::Spec(format!("{}:/w", inside.display())),
                 MountRequest::Spec(format!("{}:/w:ro", inside.display())),
             ],
-            &MountPolicy { allowed_roots: &roots, remote: false }
+            &MountPolicy { allowed_roots: &roots, remote: false, workspace: None }
         )
         .is_err());
 
@@ -379,7 +449,7 @@ mod tests {
                 mode: None,
                 readonly: Some(true),
             }],
-            &MountPolicy { allowed_roots: &roots, remote: false },
+            &MountPolicy { allowed_roots: &roots, remote: false, workspace: None },
         )
         .unwrap();
         assert_eq!(obj[0].container, "/workspace");
@@ -390,9 +460,37 @@ mod tests {
     }
 
     #[test]
+    fn workspace_holds_every_folder() {
+        let base = std::env::temp_dir().join(format!("mtrxai-ws-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("root")).unwrap();
+        std::fs::create_dir_all(base.join("other")).unwrap();
+        let root = std::fs::canonicalize(base.join("root")).unwrap();
+        // Desktop roots do not widen it.
+        let roots = vec![base.to_string_lossy().to_string()];
+        let p = MountPolicy { allowed_roots: &roots, remote: false, workspace: Some(&root) };
+        let mount = |h: String| validate_mounts(&[MountRequest::Spec(h)], &p);
+
+        let m = mount("my-app".into()).unwrap();
+        assert_eq!(Path::new(&m[0].host), root.join("my-app"));
+        assert!(root.join("my-app").is_dir());
+        assert!(mount(root.join("a/b").to_string_lossy().to_string()).is_ok());
+        assert!(mount(root.to_string_lossy().to_string()).is_ok());
+        for bad in ["../other", "a/../../other", ".tmp", "/etc"] {
+            assert!(mount(bad.into()).is_err(), "{bad}");
+        }
+        assert!(mount(base.join("other").to_string_lossy().to_string()).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("other"), root.join("link")).unwrap();
+            assert!(mount("link".into()).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn protected_paths_are_refused() {
         let none: Vec<String> = vec![];
-        let p = MountPolicy { allowed_roots: &none, remote: false };
+        let p = MountPolicy { allowed_roots: &none, remote: false, workspace: None };
         assert!(validate_mounts(&[MountRequest::Spec("/etc:/workspace".into())], &p).is_err());
     }
 }

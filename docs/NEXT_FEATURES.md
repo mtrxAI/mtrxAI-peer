@@ -228,6 +228,8 @@ See **[A2A_INFERENCE.md](A2A_INFERENCE.md)** for:
 
 Today, cross-peer inference settles off-chain: both peers send `reporttokenusage` and the lobby reconciles credits in PostgreSQL ([`server/src/db/credits.rs`](../server/src/db/credits.rs)). Client binary integrity is already attested via ed25519-signed proofs ([`mtrxai-attestation/src/lib.rs`](../mtrxai-attestation/src/lib.rs), verified in [`server/src/attestation/verify.rs`](../server/src/attestation/verify.rs)). The manifest’s compute-economy layer ([`manifest.md`](../manifest.md) Layer 2) describes future **credit staking** and slashing on provably bad inference — this section tracks analysis of whether and how a PoW chain anchors those proofs.
 
+> **Status (0.7.0):** signed usage receipts and an optional, off-by-default ledger exist. Batches can be timestamped on Bitcoin through OpenTimestamps, or copied to a registry contract on an Ethereum test network: see `mtrxAI-server/docs/LEDGER.md`. Staking, reputation and a token are still open.
+
 ### Analysis areas (todo)
 
 | Area | Questions to answer |

@@ -65,8 +65,16 @@ fn extra_root_certs() -> Vec<reqwest::Certificate> {
 }
 
 pub fn http() -> Result<reqwest::Client, String> {
-    let mut builder =
-        reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(20));
+    client(|b| b)
+}
+
+/// Like [`http`], with other options.
+pub fn client(
+    options: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> Result<reqwest::Client, String> {
+    let mut builder = options(
+        reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(20)),
+    );
     for cert in extra_root_certs() {
         builder = builder.add_root_certificate(cert);
     }
@@ -187,6 +195,28 @@ pub async fn fetch_archive(d: &Download, dir: &Path, label: &str) -> Result<(), 
         }
         ArchiveKind::Tgz => untar_members(&archive, dir, &members).await,
     };
+    clear_status();
+    let _ = tokio::fs::remove_file(&archive).await;
+    r
+}
+
+/// Download a zip archive and unpack all of it into the new folder `dir`.
+pub async fn fetch_all(url: &str, sha256: &str, dir: &Path, label: &str) -> Result<(), String> {
+    let archive = dir.with_extension("zip");
+    download(url, Some(sha256), &archive, label, None).await?;
+    set_status(&format!("Unpacking {label}"));
+    let (from, to) = (archive.clone(), dir.with_extension("part"));
+    let dest = dir.to_path_buf();
+    let r = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&to);
+        let f = std::fs::File::open(&from).map_err(|e| e.to_string())?;
+        let mut z = zip::ZipArchive::new(f).map_err(|e| format!("bad archive: {e}"))?;
+        z.extract(&to).map_err(|e| format!("unpacking failed: {e}"))?;
+        std::fs::rename(&to, &dest).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
     clear_status();
     let _ = tokio::fs::remove_file(&archive).await;
     r

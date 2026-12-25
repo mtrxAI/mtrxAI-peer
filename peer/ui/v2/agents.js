@@ -66,7 +66,6 @@ function agentsPanel() {
       } else if (this.mobile && this.remotes.length) {
         this.target = this.remotes[0].remote_id;
       }
-      if (this.mobile && !this.remotes.length) this.view = 'pair';
     },
 
     onActive(active) {
@@ -169,8 +168,13 @@ function agentsPanel() {
     // Where a new session runs: the peer's default, unless that is not possible for this caller.
     defaultExecution() {
       const ex = (this.info && this.info.execution) || {};
+      if (this.onDevice()) return 'host';
       if (ex.default === 'host' && ex.host_available) return 'host';
       return 'container';
+    },
+    // The target has no containers (a phone): hide every container option.
+    onDevice() {
+      return !!(this.info && this.info.execution && this.info.execution.container_supported === false);
     },
     hostAvailable() {
       return !!(this.info && this.info.execution && this.info.execution.host_available);
@@ -323,17 +327,21 @@ function agentsPanel() {
         }
         case 'approval_required': {
           const it = this.toolIndex[ev.call_id];
-          if (it) { it.pending = true; it.open = true; }
+          if (it) { it.pending = true; it.open = true; it.change = ev.change || null; it.challenge = ev.challenge; }
+          if (live && ev.change && ev.change.owner_only && this.isRemote()) this.refreshInfo();
           this.pendingApprovals++;
           if (live && navigator.vibrate) navigator.vibrate(120);
           break;
         }
         case 'approval_resolved': {
           const it = this.toolIndex[ev.call_id];
-          if (it) { it.pending = false; it.approved = ev.approved; }
+          if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device || ''; it.pin = ''; }
           this.pendingApprovals = Math.max(0, this.pendingApprovals - 1);
           break;
         }
+        case 'session_updated':
+          if (live) this.reloadCurrent();
+          break;
         case 'error':
           this.items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null });
           break;
@@ -560,9 +568,33 @@ function agentsPanel() {
         this.sending = false;
       }
     },
+    /** What an agent's configuration change would do, one line per change. */
+    changeText(it) {
+      const c = it && it.change;
+      if (!c) return '';
+      return [c.title]
+        .concat(it.args && it.args.reason ? ["Agent's reason: " + it.args.reason] : [])
+        .concat(c.changes.map(x => x.label + ': ' + (x.from ? x.from + ' → ' : '') + (x.to || 'removed')))
+        .concat((c.warnings || []).map(w => '⚠ ' + w))
+        .concat(this.canApprove(it) ? [] : ['To approve this here, set an approval PIN for this device on the computer the agent runs on, in Agents, Devices.'])
+        .join('\n');
+    },
+    needsPin(it) { return !!(it && it.change && it.change.owner_only && this.isRemote()); },
+    canApprove(it) { return !this.needsPin(it) || !!(this.info && this.info.device_approvals === 'on'); },
+    async refreshInfo() {
+      try { this.info = await this.api('GET', '/api/client/agent/info'); } catch (_) {}
+    },
+    async reloadCurrent() {
+      const id = this.current && this.current.id;
+      try {
+        const d = await this.api('GET', '/api/client/agent/sessions/' + id);
+        if (this.current && this.current.id === id) this.current = d.session;
+      } catch (_) {}
+    },
     async approve(it, ok, always) {
       try {
-        await this.api('POST', '/api/client/agent/sessions/' + this.current.id + '/approvals/' + encodeURIComponent(it.call_id), { approve: ok, always: !!always });
+        await this.api('POST', '/api/client/agent/sessions/' + this.current.id + '/approvals/' + encodeURIComponent(it.call_id), { approve: ok, always: !!always, challenge: it.challenge, pin: ok && it.pin ? it.pin : undefined });
+        it.pin = '';
         it.pending = false;
         it.approved = ok;
         this.items = this.items.slice();
@@ -849,7 +881,7 @@ function agentsPanel() {
       }
       const s = this.settings;
       const body = {
-        enabled: s.enabled, docker_bin: s.docker_bin, docker_runtime: s.docker_runtime || '',
+        enabled: s.enabled, self_configuration: s.self_configuration !== false, docker_bin: s.docker_bin, docker_runtime: s.docker_runtime || '',
         container_engine: s.container_engine || 'auto', default_execution: s.default_execution || 'container',
         allow_host_for_remote: !!s.allow_host_for_remote, host_shell: s.host_shell || '',
         default_image: s.default_image, default_network: s.default_network,
@@ -923,6 +955,16 @@ function agentsPanel() {
         this.pairing.msg = 'Pairing code copied.';
       } catch (_) {
         this.pairing.msg = 'Select the code and copy it manually.';
+      }
+    },
+    async setApprovalPin(d) {
+      const pin = prompt('Approval PIN for ' + d.name + ' (6 characters or more). With it, the device can approve changes to this peer. Leave empty to turn this off.');
+      if (pin === null) return;
+      try {
+        await this.localApi('PUT', '/api/client/agent/devices/' + d.device_id + '/approval-pin', { pin: pin || null });
+        await this.loadDevices();
+      } catch (e) {
+        this.pairing.msg = e.message;
       }
     },
     async revokeDevice(id) {

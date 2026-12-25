@@ -1,4 +1,5 @@
 use futures_util::SinkExt;
+use mtrxai_attestation::usage_receipt::{sign_usage, UsageClaim};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -44,6 +45,54 @@ struct ReportTokenUsageWire {
     bytes_sent: u64,
     bytes_received: u64,
     duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<Value>,
+}
+
+/// Sign the counts this peer reports with its device key, so the lobby (or anyone else) can
+/// prove later who stated what. `None` if the key is unavailable: the report still goes out.
+pub async fn sign_receipt(
+    tx_store: &TxStore,
+    req_id: &str,
+    role: &str,
+    peer_id: &str,
+    remote_peer_id: &str,
+    model: &str,
+    usage: &TokenUsage,
+) -> Option<Value> {
+    let (consumer, provider) = if role == "consumer" {
+        (peer_id, remote_peer_id)
+    } else {
+        (remote_peer_id, peer_id)
+    };
+    let claim = UsageClaim {
+        req_id: req_id.to_string(),
+        role: role.to_string(),
+        consumer_peer_id: consumer.to_string(),
+        provider_peer_id: provider.to_string(),
+        model: model.to_string(),
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        total_tokens: usage.total_tokens,
+    };
+    let store = tx_store.clone();
+    let signed = tokio::task::spawn_blocking(move || {
+        let key = crate::security::load_or_create_peer_signing_key(&store)?;
+        let signature = sign_usage(&key, &claim, chrono::Utc::now().timestamp());
+        anyhow::Ok(serde_json::to_value(signature)?)
+    })
+    .await;
+    match signed {
+        Ok(Ok(receipt)) => Some(receipt),
+        Ok(Err(e)) => {
+            eprintln!("usage receipt not signed: {e}");
+            None
+        }
+        Err(e) => {
+            eprintln!("usage receipt not signed: {e}");
+            None
+        }
+    }
 }
 
 /// Record a local Activity row and send `reporttokenusage` to the lobby.
@@ -83,6 +132,16 @@ pub fn publish_token_usage_report(
             eprintln!("tx_db record error: {}", e);
         }
 
+        let receipt = sign_receipt(
+            &tx_store,
+            &req_id,
+            &role,
+            &peer_id,
+            &remote_peer_id,
+            &model,
+            &usage,
+        )
+        .await;
         let report = ReportTokenUsageWire {
             msg_type: "reporttokenusage",
             req_id,
@@ -97,6 +156,7 @@ pub fn publish_token_usage_report(
             bytes_sent,
             bytes_received,
             duration_ms,
+            receipt,
         };
         if let Ok(text) = serde_json::to_string(&report) {
             let _ = ws_write.lock().await.send(Message::Text(text)).await;
@@ -337,9 +397,39 @@ mod tests {
             bytes_sent: 4,
             bytes_received: 5,
             duration_ms: 6,
+            receipt: None,
         };
         let v: Value = serde_json::to_value(&report).unwrap();
         assert_eq!(v["type"], "reporttokenusage");
         assert_eq!(v["total_tokens"], 3);
+    }
+
+    #[tokio::test]
+    async fn receipt_verifies_with_the_registered_key() {
+        use mtrxai_attestation::usage_receipt::{verify_usage, ReceiptSignature, UsageClaim};
+
+        let store = TxStore::open_in_memory().unwrap();
+        let usage = TokenUsage {
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            total_tokens: 3,
+        };
+        let receipt = sign_receipt(&store, "r1", "provider", "me", "them", "m", &usage)
+            .await
+            .unwrap();
+        let signature: ReceiptSignature = serde_json::from_value(receipt).unwrap();
+        // The provider signs with itself on the provider side.
+        let claim = UsageClaim {
+            req_id: "r1".into(),
+            role: "provider".into(),
+            consumer_peer_id: "them".into(),
+            provider_peer_id: "me".into(),
+            model: "m".into(),
+            prompt_tokens: 1,
+            completion_tokens: 2,
+            total_tokens: 3,
+        };
+        let public_key = crate::security::peer_public_key_hex(&store).unwrap();
+        verify_usage(&claim, &signature, &public_key).unwrap();
     }
 }

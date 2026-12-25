@@ -2,8 +2,8 @@
 
 The peer ships a coding-agent harness: a chat loop with tools (read/write/edit files,
 bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **each session inside a
-dedicated container** (Docker, Podman or nerdctl) or, when you choose it, **directly on the
-computer** without a sandbox. It is a personal desktop/mobile integration and lives
+dedicated container** (Docker, Podman or nerdctl) or **directly on the computer**, confined
+to its folders by the operating system. It is a personal desktop/mobile integration and lives
 **outside clusters and swarms**: those stay inference-only. The agent's LLM calls go to the
 peer's own OpenAI-compatible proxy (`/v1/chat/completions`), so any model the peer can
 reach (local backend or mesh) can drive an agent.
@@ -49,10 +49,96 @@ container: tools run with the host's POSIX `sh` as the peer's user, in the sessi
 this needs Git for Windows (`usr\bin\sh.exe` is found automatically; `host_shell` overrides
 it). MCP stdio servers start on the host too.
 
-There is **no isolation**: commands can read and change anything the user can, the network is
-the computer's own and read-only mounts are not enforced (the model is told to respect them).
-Keep `ask_writes` approvals for untrusted tasks. Paired devices (phones) can only start host
-sessions when `allow_host_for_remote` is enabled on the desktop.
+Paired devices (phones) can only start host sessions when `allow_host_for_remote` is enabled on the
+desktop. Without a container engine, host mode is the default for new sessions, as long as the
+computer is protected as described below.
+
+### Protect this computer
+
+Host sessions run as the peer's user, so without a barrier any command could edit the peer's files or
+call its API and approve its own requests. `protect_computer` (Settings, Agents, "Protect this
+computer") is on by default and confines every command of a host session, MCP stdio servers included.
+It needs no installation, administrator rights or extra users. Code: `peer/agent-sandbox/`.
+
+| System | What confines the command | Needs |
+| --- | --- | --- |
+| Linux | Landlock and seccomp | Kernel 6.7. From 5.13 files are protected and there is no network. |
+| macOS | Seatbelt (`sandbox-exec`) | Nothing |
+| Windows | Microsoft Execution Containers (`mxc-sdk`) | Windows 11 24H2 or later with current updates |
+
+A confined command can use:
+
+- the session's folders, with read-only ones enforced;
+- installed programs and toolchains, read-only;
+- a home and a temporary folder of its own (`<data_dir>/agent_home`), shared by all host sessions;
+- the network, except the peer's own port (on Windows: except every service of this computer).
+
+It cannot use the peer's data, the user's other files, credentials kept next to toolchains, secrets in
+the peer's environment, other processes, or local sockets such as Docker's and the SSH agent's.
+
+To switch it off:
+
+- for everything: Settings, Agents, "Protect this computer";
+- for one session: "Run in" when it is created, or the shield button in its header later
+  (`PUT /api/client/agent/sessions/{id}/protection` with `{"protected": false}`);
+- for a project or a scheduled task: "Run in" of the project (`unprotected` in the API).
+
+Paired devices cannot do any of these. An agent can only ask, and the owner of the computer decides.
+
+#### Git
+
+Git works in confined sessions, public and private repositories, HTTPS and SSH. The agent never gets a
+key, password or token: Git's conversation with the server passes through the peer, which signs in as Git
+does outside (your SSH keys and agent, your credential helper). Your name, email and usual preferences
+apply too. Code: `agent_harness/git_access.rs`, `peer/agent-sandbox/src/git.rs`.
+
+- A repository that needs your sign-in needs your approval once, also in sessions that run without asking.
+  The first command fails, you are asked, and the agent runs it again. Approved repositories are in
+  `git_repositories` (Settings, Agents), where `github.com/me/*` allows a whole account.
+- Approving a repository allows reading **and** pushing with your access.
+- You must be signed in to the server already: use Git there once yourself. SSH keys with a passphrase
+  must be loaded in the SSH agent.
+- Only Git's own fetch and push pass. `gh`, private Git LFS files, and signed commits do not work in a
+  confined session.
+- On a Windows computer without Git, the peer downloads MinGit on first use (checksum verified).
+- Container sessions do not have this: Git there has no access to private repositories.
+
+Where the system cannot confine commands, host sessions **do not start** and the message says why. The
+choices are a container, or switching the protection off, which gives agents everything the user can
+reach. An agent can only ask for that change; the user has to approve it.
+
+Limits to know:
+
+- Files the agent leaves in a session folder run without protection if you run them later: Git hooks,
+  build scripts, editor tasks.
+- Another service on the computer that forwards requests, such as a local HTTP proxy, could reach the
+  peer for the agent on Linux and macOS.
+- On Windows Git's `sh.exe` cannot start confined. The peer downloads busybox-w32 on first use (about
+  1 MB from Chocolatey's package archive, checksum verified) into `<data_dir>/agent_shell`.
+
+Microsoft's library reports usage to Microsoft in its release builds. The peer is built without that
+part (`.cargo/config.toml`), and a Windows release build fails if it would be included.
+
+## Phones (no containers)
+
+An Android app cannot use a container engine: there is no Docker or Podman daemon on Android, the
+Android Virtualization Framework is only open to preinstalled apps, and emulating a whole Linux VM
+inside the app is too heavy. So on Android (and iOS) the harness never looks for one:
+
+- Sessions always run on the device (`execution` is forced to `host`, also for projects, schedules
+  and sessions saved with a container), with Android's own shell and command-line tools. There is no
+  git, compiler or package manager, and Android does not let apps execute downloaded programs.
+- Folders live in one dedicated place, `<data_dir>/agent_workspaces`. A mount host is a folder name
+  (`my-app`) or a path inside it; missing folders are created, anything else is refused and
+  `allowed_mount_roots` is ignored. A session without a folder gets a scratch one, deleted with it.
+- The file tools (`read_file`, `write_file`, `grep`, ...) only accept paths inside the session's
+  folders, symlinks resolved, and respect read-only ones. This is **not a sandbox**: `bash` runs with
+  the app's permissions and could reach the app's other files, so keep `ask_writes` approvals.
+- `web_fetch` runs inside the peer, because the phone may have no `curl`.
+
+`/api/client/agent/info` reports `execution.container_supported: false` and `execution.workspace_root`;
+the UI then hides the engine, image and network options. When the phone drives a paired desktop the
+desktop's own options are shown. `MTRXAI_AGENT_CONTAINERS=off` gives any other peer this behaviour.
 
 ## Mounts (Docker syntax)
 
@@ -82,6 +168,42 @@ under `allowed_mount_roots`** and get nothing if it is empty.
 - **Scheduling**: `once`, `interval`, `daily`, `weekly` (local time). Each run starts a new
   session or posts into an existing one. Managed in the UI or by the agent with
   `schedule_task`. Stored in `agent_schedules.json`.
+
+## Agents changing their own configuration
+
+Agents have a built-in MCP server, `mtrxai`, to read their configuration and ask for what they miss,
+for example a folder they cannot see. Its tools (`mcp__mtrxai__<tool>`) run inside the peer:
+
+| Tool | What it does |
+| --- | --- |
+| `get_configuration` | Read this session, the settings, models, MCP servers, model profiles, skills, schedules, sessions or devices. No approval; secrets are never shown. |
+| `add_folder`, `remove_folder` | Folders of this session (read-only unless `rw` is asked for). |
+| `update_session` | Title, model, model profile, approvals, container or host, image, network, MCP servers. |
+| `update_settings` | Every other agent setting of the peer, including voice, camera and where data is processed. |
+| `save_mcp_server`, `save_model_profile`, `save_skill` | Add or change one. |
+| `update_schedule`, `start_session` | Change, pause or run a scheduled task; start another session. |
+| `remove` | Delete an MCP server, profile, skill, schedule, session or pairing. |
+
+- **Every change is approved by the user, one by one**, also in `auto` sessions, in scheduled runs (which
+  wait) and after "Allow all in this session". Otherwise an agent, or a page it read, could lift its
+  own limits.
+- The approval shows what the peer worked out, not the model's words: the real folder behind a link, old
+  and new values, warnings. It is worked out again after the approval; if it differs, nothing is done.
+- A paired device can approve everything. What goes beyond its own rights (`owner_only`: the peer's
+  settings, MCP servers, skills, any folder while `allowed_mount_roots` is empty) also needs its approval
+  PIN, see [Approving from a paired device](#approving-from-a-paired-device). Once `allowed_mount_roots`
+  is set, folders outside it are refused to everybody.
+- A stored API key, variable or header is not carried over when its address or command changes.
+- A container cannot get new mounts, so it is replaced. Its own files are kept (`docker commit` to
+  `<container>:saved`, deleted with the session) but programs running in it stop. If the new sandbox
+  cannot start, the change is undone.
+- Pairing a device is not offered, because its code is a secret.
+- In host mode this holds as long as [Protect this computer](#protect-this-computer) is on. Without it a
+  program can edit the peer's files directly.
+
+The user interface gets the change as `change` in the `approval_required` event, and `session_updated` when
+the session changed. `self_configuration: false` (Settings, Agents) removes the tools; the server name
+`mtrxai` is reserved.
 
 ## Multi-model mode
 
@@ -148,10 +270,56 @@ the swarm. It uses identify, ping, the relay client and DCUtR hole punching.
    and only an allowlist of `/api/client/agent/*` and speech routes can be called. Config,
    pairing and device management stay local-only.
 
+### Approving from a paired device
+
+An approval sent by a paired device counts only if the peer that runs the agent can verify all of this:
+
+1. **Who sends it**: the signed envelope above, from the link identity bound at pairing. The local API
+   accepts the device's name only together with a proof that the verified call came through the link.
+2. **What it answers**: `challenge`, a random one-time code in the `approval_required` event. It fits only
+   that request, so an answer cannot be replayed or settle another request with the same call id.
+3. **That it is the owner**, for `owner_only` changes: the device's **approval PIN**, set on the computer in
+   Agents, Devices (off by default, one per device, at least 6 characters). The device never stores it;
+   the computer keeps a salted PBKDF2 hash. After 5 wrong tries it is blocked until it is set again there.
+
+The session records who answered (`by_device` in `approval_resolved`). Neither agents nor paired devices can
+set a PIN through their tools or the link. Ordinary approvals, such as a command, need no PIN. A program running
+as your user on the computer itself can still use its local API; this protects against everything else.
+
+`POST …/sessions/:id/approvals/:call_id` takes `{approve, always, challenge, pin}`;
+`PUT /api/client/agent/devices/:id/approval-pin` takes `{pin}` (`null` turns it off, local only). Both
+devices need this version: an older app does not send `challenge`, so its approvals are refused.
+
 Reachability: direct addresses, `MTRXAI_AGENT_LINK_ANNOUNCE` (public address to advertise),
 and relays from `relay_addrs` or `MTRXAI_AGENT_LINK_RELAYS` (comma separated multiaddrs incl.
 `/p2p/<id>`). The server bootnode now runs a libp2p circuit relay
 (`MTRXAI_BOOTNODE_RELAY=0` disables it).
+
+### Keeping the computer awake
+
+A suspended computer cannot be reached over the device link, and its agents stop. `keep_awake` in the settings
+(Agents → Devices on the computer) decides when the peer asks the system not to suspend:
+
+| `mode` | The computer stays awake |
+|---|---|
+| `auto` (default) | while a session runs or waits for an approval, and for `idle_minutes` (120) after a paired device last called |
+| `always` | whenever the peer is running: work can start from the phone at any time |
+| `off` | never because of mtrxAI |
+
+In `auto` the phone can also ask for a fixed time, up to 24 hours, or let the computer sleep:
+`GET /api/client/agent/keep-awake` returns `{awake, reason, until, hold_until, mode, error}`, `POST` takes
+`{minutes}` (0 = let it sleep; an open app counts as in use again once it does more than refresh). A time asked
+for is lost when the peer restarts. Devices cannot change the mode.
+
+Only the automatic suspend is stopped: the screen still turns off and locks. What it cannot prevent:
+
+- Closing the lid or choosing Sleep.
+- Windows laptops with Modern Standby on battery: Windows drops the request 5 minutes after its own sleep timeout.
+- A peer in a container has no access to the computer's power management: change the computer's settings instead.
+
+How: a power request on Windows (`powercfg /requests`), `caffeinate -i` on macOS, and on Linux the inhibitor of
+GNOME, KDE or Xfce, or else systemd-logind (`systemd-inhibit --list`). The system releases all of them if the
+peer stops or crashes. Nothing here wakes a computer that is already asleep.
 
 ## Voice (speech-to-text / text-to-speech)
 
@@ -187,6 +355,12 @@ for object detection, OCR and image questions, or to private networks the user a
 
 - Unit: `cargo test -p peer --lib agent_harness`
 - Host mode end to end (no Docker needed, unix): `cargo test -p peer-tests --test agent_harness_host`
+- Protection in host mode: `cargo test -p agent-sandbox` on each system (CI: `agent-sandbox.yml`), and
+  `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
+- Agents changing their configuration, on the host and in Docker when available:
+  `cargo test -p peer-tests --test agent_self_config`
+- Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):
+  `cargo test -p peer-tests --test agent_keep_awake`
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
   skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, network members limited to offered tasks, and

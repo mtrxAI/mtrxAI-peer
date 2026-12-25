@@ -1,14 +1,18 @@
 //! Sandbox lifecycle: one long-lived container per agent session (Docker, Podman or nerdctl),
 //! tools run through `<cli> exec` with arguments passed as argv (never through a host shell).
 //! Sessions in host mode skip the container and run the same POSIX scripts with the host's `sh`
-//! in the session's working directory.
+//! in the session's working directory, confined by the `agent-sandbox` crate.
 
-use super::mounts::MountSpec;
+use super::mounts::{MountMode, MountSpec};
 use super::runtime::{ContainerCli, Flavor, HostShell};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+
+/// Temp folder inside [`SandboxSpec::workspace`].
+const DEVICE_TMP: &str = ".tmp";
 
 /// Cap per stream when collecting exec output.
 pub const MAX_EXEC_OUTPUT_BYTES: usize = 256 * 1024;
@@ -26,6 +30,8 @@ pub struct SandboxSpec {
     pub container_name: String,
     pub session_id: String,
     pub image: String,
+    /// State of an earlier container of this session, used instead of `image` while it exists.
+    pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
     /// Container path, or the host folder for host sessions.
@@ -34,6 +40,14 @@ pub struct SandboxSpec {
     pub cpus: String,
     pub pids_limit: u32,
     pub run_as_host_user: bool,
+    /// Devices without containers: the agents' own folder. File tools are kept inside the
+    /// session's folders and commands get their home and temp folders here.
+    pub workspace: Option<PathBuf>,
+    /// Host sessions: what commands may use. `None` when the protection is off or, on phones,
+    /// does not exist.
+    pub confine: Option<agent_sandbox::Policy>,
+    /// Host sessions: variables added to every command.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -69,6 +83,54 @@ impl SandboxSpec {
         } else {
             m.container.clone()
         }
+    }
+
+    /// Path a file tool may use. Without containers nothing else keeps the tools away from the
+    /// app's own files (settings, pairing secrets), so on those devices the path must resolve,
+    /// symlinks included, inside the session's folders, and read-only folders refuse writes.
+    /// Elsewhere it is returned unchanged.
+    pub fn resolve_tool_path(&self, path: &str, write: bool) -> Result<String, String> {
+        if self.workspace.is_none() || !self.is_host() {
+            return Ok(path.to_string());
+        }
+        let outside = || format!("'{path}' is outside this session's folders");
+        let target = resolve_path(&Path::new(&self.workdir).join(path)).ok_or_else(outside)?;
+        // The most specific folder decides.
+        let hit = self
+            .mounts
+            .iter()
+            .map(|m| (Path::new(&m.host), m.mode))
+            .chain(std::iter::once((Path::new(&self.workdir), MountMode::Rw)))
+            .filter_map(|(p, mode)| Some((resolve_path(p)?, mode)))
+            .filter(|(p, _)| target.starts_with(p))
+            // On a tie the read-only entry (a mount used as working directory) wins.
+            .max_by_key(|(p, mode)| (p.components().count(), *mode == MountMode::Ro))
+            .ok_or_else(outside)?;
+        if write && hit.1 == MountMode::Ro {
+            return Err(format!("'{path}' is in a read-only folder"));
+        }
+        Ok(target.to_string_lossy().to_string())
+    }
+}
+
+/// Canonical form of a path whose last components may not exist yet.
+fn resolve_path(p: &Path) -> Option<PathBuf> {
+    let mut base = p.to_path_buf();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&base) {
+            return Some(rest.iter().rev().fold(c, |acc, r| acc.join(r)));
+        }
+        // A dangling symlink would be followed when written to.
+        if std::fs::symlink_metadata(&base).is_ok() {
+            return None;
+        }
+        match base.components().next_back()? {
+            Component::Normal(n) => rest.push(n.to_os_string()),
+            // `..` below a folder that does not exist.
+            _ => return None,
+        }
+        base.pop();
     }
 }
 
@@ -242,6 +304,12 @@ pub fn shell_quote(s: &str) -> String {
 pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
     let cli = match &spec.backend {
         Backend::Host(_) => {
+            if let Some(w) = &spec.workspace {
+                std::fs::create_dir_all(w.join(DEVICE_TMP)).map_err(|e| format!("temp folder: {e}"))?;
+            }
+            if let Some(p) = &spec.confine {
+                p.prepare().map_err(|e| format!("agents' home folder: {e}"))?;
+            }
             return std::fs::create_dir_all(&spec.workdir)
                 .map_err(|e| format!("working directory '{}' is not usable: {e}", spec.workdir));
         }
@@ -264,7 +332,12 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
         // Stale container (e.g. a mount source vanished): recreate.
         let _ = remove(cli, &spec.container_name).await;
     }
-    let args = run_args(spec, cli.flavor);
+    let args = match &spec.saved_image {
+        Some(saved) if image_exists(cli, saved).await => {
+            run_args(&SandboxSpec { image: saved.clone(), ..spec.clone() }, cli.flavor)
+        }
+        _ => run_args(spec, cli.flavor),
+    };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // First run may pull the image.
     let out = run_cli(cli, &arg_refs, Duration::from_secs(900)).await?;
@@ -293,6 +366,30 @@ pub async fn remove(cli: &ContainerCli, container: &str) -> Result<(), String> {
     }
 }
 
+async fn image_exists(cli: &ContainerCli, image: &str) -> bool {
+    run_cli(cli, &["image", "inspect", "-f", "{{.Id}}", image], Duration::from_secs(15))
+        .await
+        .is_ok_and(|o| o.success())
+}
+
+/// Save a container's own files (not its mounts) as an image, so a new container can continue
+/// from there. `None` when the container does not exist.
+pub async fn snapshot(cli: &ContainerCli, container: &str) -> Result<Option<String>, String> {
+    let image = format!("{container}:saved");
+    let out = run_cli(cli, &["commit", container, &image], Duration::from_secs(600)).await?;
+    if out.success() {
+        Ok(Some(image))
+    } else if is_missing_container(&out.stderr) {
+        Ok(None)
+    } else {
+        Err(format!("the sandbox could not be saved: {}", first_line(&out.stderr).unwrap_or_default()))
+    }
+}
+
+pub async fn remove_image(cli: &ContainerCli, image: &str) {
+    let _ = run_cli(cli, &["rmi", image], Duration::from_secs(60)).await;
+}
+
 pub async fn stop(cli: &ContainerCli, container: &str) -> Result<(), String> {
     let _ = run_cli(cli, &["stop", "-t", "2", container], Duration::from_secs(30)).await?;
     Ok(())
@@ -300,7 +397,7 @@ pub async fn stop(cli: &ContainerCli, container: &str) -> Result<(), String> {
 
 /// Command that runs `argv` in the session: `<cli> exec -i -w <workdir> <container> argv…`, or
 /// on the host with `sh` from [`HostShell`] when `argv[0]` is `sh`.
-pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &[(String, String)]) -> Command {
+pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &[(String, String)]) -> Result<Command, String> {
     match &spec.backend {
         Backend::Container(cli) => {
             let mut cmd = cli.command();
@@ -314,29 +411,28 @@ pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &
             }
             cmd.arg(&spec.container_name);
             cmd.args(argv);
-            cmd
+            Ok(cmd)
         }
         Backend::Host(shell) => {
-            let mut cmd = match argv.first() {
-                Some(&"sh") | None => {
-                    let mut c = shell.command();
-                    c.args(argv.iter().skip(1));
-                    c
-                }
+            let args: Vec<&str> = match argv.split_first() {
+                Some((&"sh", rest)) => rest.to_vec(),
+                None => Vec::new(),
                 // Anything else goes through the shell too, so PATH lookup (and `.cmd`
                 // wrappers on Windows) behave like in a terminal.
-                Some(_) => {
-                    let mut c = shell.command();
-                    c.args(["-c", r#"exec "$@""#, "sh"]);
-                    c.args(argv);
-                    c
-                }
+                Some(_) => ["-c", r#"exec "$@""#, "sh"].iter().chain(argv).copied().collect(),
             };
+            let mut cmd = shell
+                .command(&args, spec.confine.as_ref())
+                .map_err(|e| format!("the command could not be confined, so it was not started: {e}"))?;
             cmd.current_dir(&spec.workdir);
-            for (k, v) in env {
+            if let Some(w) = &spec.workspace {
+                // Apps get neither on Android, and its shell needs a temp folder for heredocs.
+                cmd.env("HOME", w).env("TMPDIR", w.join(DEVICE_TMP));
+            }
+            for (k, v) in spec.env.iter().chain(env) {
                 cmd.env(k, v);
             }
-            cmd
+            Ok(cmd)
         }
     }
 }
@@ -348,7 +444,7 @@ pub async fn exec(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<ExecOutput, String> {
-    let cmd = exec_command(spec, argv, stdin.is_some(), &[]);
+    let cmd = exec_command(spec, argv, stdin.is_some(), &[])?;
     // docker exec itself gets a little extra headroom over the in-container `timeout`.
     run_command(cmd, stdin, timeout + Duration::from_secs(10)).await
 }
@@ -369,8 +465,6 @@ pub async fn exec_script(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_harness::mounts::MountMode;
-
     fn spec() -> SandboxSpec {
         SandboxSpec {
             backend: Backend::Container(ContainerCli {
@@ -382,6 +476,7 @@ mod tests {
             container_name: container_name_for("abc-123"),
             session_id: "abc-123".into(),
             image: "node:22-bookworm".into(),
+            saved_image: None,
             network: "none".into(),
             mounts: vec![
                 MountSpec { host: "/src".into(), container: "/workspace".into(), mode: MountMode::Rw },
@@ -392,6 +487,9 @@ mod tests {
             cpus: "1".into(),
             pids_limit: 256,
             run_as_host_user: false,
+            workspace: None,
+            confine: None,
+            env: Vec::new(),
         }
     }
 
@@ -439,6 +537,44 @@ mod tests {
         let out = exec(&s, &["echo", "argv"], None, Duration::from_secs(10)).await.unwrap();
         assert_eq!(out.stdout.trim(), "argv");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn device_tool_paths_stay_in_session_folders() {
+        let base = std::env::temp_dir().join(format!("mtrxai-paths-{}", uuid::Uuid::new_v4()));
+        let root = base.join("ws");
+        for d in ["ws/app/src", "ws/docs", "ws/other"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("agent_harness.json"), "secret").unwrap();
+        std::os::unix::fs::symlink(&base, root.join("app/up")).unwrap();
+        std::os::unix::fs::symlink(base.join("missing"), root.join("app/dangling")).unwrap();
+        let s = |p: &str| root.join(p).to_string_lossy().to_string();
+        let mut sp = spec();
+        sp.backend = Backend::Host(HostShell { sh: "/bin/sh".into(), extra_path: Vec::new() });
+        sp.workdir = s("app");
+        sp.mounts = vec![
+            MountSpec { host: s("app"), container: "/workspace".into(), mode: MountMode::Rw },
+            MountSpec { host: s("docs"), container: "/workspace1".into(), mode: MountMode::Ro },
+        ];
+        // Desktop host sessions are not restricted.
+        assert_eq!(sp.resolve_tool_path("/etc/hosts", true).unwrap(), "/etc/hosts");
+
+        sp.workspace = Some(root.clone());
+        let canon = std::fs::canonicalize(&root).unwrap();
+        assert_eq!(sp.resolve_tool_path(".", false).unwrap(), canon.join("app").to_string_lossy());
+        assert_eq!(sp.resolve_tool_path("new/f.txt", true).unwrap(), canon.join("app/new/f.txt").to_string_lossy());
+        assert!(sp.resolve_tool_path(&s("docs/a.md"), false).is_ok());
+        assert!(sp.resolve_tool_path(&s("docs/a.md"), true).unwrap_err().contains("read-only"));
+        for bad in ["../../agent_harness.json", "up/agent_harness.json", "dangling", "../other", "no/../../../x", "/etc/hosts"] {
+            assert!(sp.resolve_tool_path(bad, false).is_err(), "{bad}");
+        }
+        // A read-only working directory stays read-only.
+        sp.mounts[0].mode = MountMode::Ro;
+        assert!(sp.resolve_tool_path("f.txt", true).is_err());
+        assert!(sp.resolve_tool_path("f.txt", false).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

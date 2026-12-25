@@ -189,6 +189,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/assets/logo.svg", get(logo_asset))
         .route("/", get(web_ui::index_page))
         .route("/classic", get(web_ui::classic_page))
+        .route("/ui/", get(web_ui::ui_root))
         .route("/ui/*path", get(web_ui::asset))
         // Prefer `/api/peer/*` going forward; `/api/client/*` remains for the embedded UI.
         .layer(middleware::from_fn(alias::alias_api_peer_to_client))

@@ -26,6 +26,10 @@ pub struct AgentHarnessConfig {
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Give agents the built-in `mtrxai` MCP server: they can read their configuration and ask for
+    /// changes (add a folder, switch model, ...), each one approved by the user.
+    #[serde(default = "default_true")]
+    pub self_configuration: bool,
     /// Container engine to use: `auto` (Docker, then Podman, then nerdctl), or a specific one.
     #[serde(default)]
     pub container_engine: Engine,
@@ -34,9 +38,18 @@ pub struct AgentHarnessConfig {
     #[serde(default = "default_docker_bin")]
     pub docker_bin: String,
     /// Where new sessions run by default: `container` (isolated) or `host` (directly on this
-    /// computer, no isolation).
+    /// computer). Without a container engine new sessions run on the computer, when it is protected.
     #[serde(default)]
     pub default_execution: ExecutionMode,
+    /// Confine sessions that run directly on this computer with what the system offers (see the
+    /// `agent-sandbox` crate): agents only reach their folders and the installed programs, never
+    /// the user's other files or this peer's approvals and settings. No effect on phones.
+    #[serde(default = "default_true")]
+    pub protect_computer: bool,
+    /// Repositories that confined agents may use with the user's own Git access, like
+    /// `github.com/owner/name` or `github.com/owner/*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_repositories: Vec<String>,
     /// Let paired devices (phones) start sessions that run directly on this computer.
     #[serde(default)]
     pub allow_host_for_remote: bool,
@@ -78,6 +91,9 @@ pub struct AgentHarnessConfig {
     /// Devices (e.g. phones) allowed to drive this peer's agents over P2P.
     #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
+    /// Keeps this computer from suspending while agents or paired devices need it.
+    #[serde(default)]
+    pub keep_awake: super::keep_awake::KeepAwakeConfig,
     /// Remote peers (e.g. the user's desktop) this peer can drive.
     #[serde(default)]
     pub remotes: Vec<RemotePeer>,
@@ -129,6 +145,9 @@ pub struct PairedDevice {
     /// Device-link identity bound on first use; later calls must come from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_peer_id: Option<String>,
+    /// Set by the owner on this computer: lets the device approve changes that reach beyond a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_pin: Option<super::approval::ApprovalPin>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,7 +361,20 @@ pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
 }
 
-/// Scratch folders of host sessions started without a folder.
+/// Files of this peer that agents must never see, wherever they are. Most of them live in
+/// [`data_dir`], which is closed as a whole when it is a folder of its own.
+pub fn secret_files() -> Vec<PathBuf> {
+    let client = PathBuf::from(crate::client_config::client_config_path());
+    let beside_client = ["peer_config.json", "sealed_cell_pins.json"].map(|f| client.with_file_name(f));
+    let mut out = vec![config_path(), sessions_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
+    out.extend(beside_client);
+    out.push(client);
+    out.push(PathBuf::from(crate::tx_db::TX_DB_PATH));
+    out
+}
+
+/// Folder for agent files on this computer: scratch folders of host sessions started without a
+/// folder and, where containers do not exist (phones), every folder agents may use.
 pub fn workspaces_dir() -> PathBuf {
     data_dir().join("agent_workspaces")
 }

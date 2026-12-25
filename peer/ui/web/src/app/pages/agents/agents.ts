@@ -24,6 +24,7 @@ import {
 import { NewSessionDialog } from './new-session-dialog';
 import { ProjectDialog } from './project-dialog';
 import { AgentProject, ProjectsStore, UNSORTED } from './projects';
+import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
 import { MarkdownPipe } from '../../shared/markdown';
 import { EmptyState } from '../../shared/empty-state';
@@ -36,7 +37,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -120,7 +121,6 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.state.init();
     this.state.setActive(true);
     await this.state.refresh();
-    if (this.state.mobile && !this.state.remotes().length && !this.projects.openId()) this.onTopTab(1);
   }
 
   ngOnDestroy() {
@@ -159,7 +159,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     void (async () => {
       if (!this.state.models().length) await this.state.loadModels();
       this.sched.model ||= this.state.info()?.default_model || this.state.models()[0] || '';
-      this.schedMounts[0].host ||= this.state.info()?.allowed_mount_roots?.[0] ?? '';
+      this.schedMounts[0].host ||= this.state.firstMount().host;
     })();
   }
 
@@ -188,10 +188,10 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
   approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
   folderText(p: AgentProject) {
-    return p.mounts.map((m) => m.host + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
+    return p.mounts.map((m) => this.state.folderLabel(m.host) + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
   }
   projSummary(p: AgentProject) {
-    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     return [this.modelLabel(p), folders || 'no folders', p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
   }
 
@@ -227,7 +227,7 @@ export class AgentsPage implements OnInit, OnDestroy {
 
   async remove(s: SessionMeta, ev?: Event) {
     ev?.stopPropagation();
-    if (!(await this.notify.confirm({ title: 'Delete this session?', message: 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
+    if (!(await this.notify.confirm({ title: 'Delete this session?', message: this.state.onDevice() ? 'Files in its folders stay on the phone.' : 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
     await this.notify.run(() => this.state.deleteSession(s.id), 'Session deleted');
   }
 
@@ -320,6 +320,16 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.notify.run(() => this.state.deleteSchedule(t));
   }
 
+  async toggleProtection() {
+    const off = !this.state.current()?.unprotected;
+    if (off && !(await this.notify.confirm({
+      title: 'Switch the protection off for this session?',
+      message: 'Its commands will be able to read and change all your files, and to approve their own requests. Other sessions stay protected.',
+      confirm: 'Switch off', danger: true,
+    }))) return;
+    await this.notify.run(() => this.state.setProtection(!off), off ? 'This session runs without protection' : 'This session is protected again');
+  }
+
   async runSchedule(t: Schedule) {
     await this.notify.run(() => this.state.runSchedule(t));
   }
@@ -337,6 +347,25 @@ export class AgentsPage implements OnInit, OnDestroy {
         this.pairQr.set(qr.createDataURL(4, 8));
       } catch { this.pairQr.set(''); }
     } catch (e) { this.pairMsg.set(errMsg(e)); }
+  }
+
+  readonly pinFor = signal<string | null>(null);
+  newPin = '';
+
+  approvalsLabel(a?: string): string {
+    if (a === 'on') return 'May approve changes to this peer, with its PIN.';
+    if (a === 'locked') return 'Too many wrong PINs: approving changes to this peer is blocked.';
+    return 'Changes to this peer that agents ask for can only be approved here.';
+  }
+
+  editPin(id: string | null) { this.newPin = ''; this.pinFor.set(id); }
+
+  async savePin(id: string) {
+    if (await this.notify.run(() => this.state.setApprovalPin(id, this.newPin), 'Approval PIN saved. Enter it on the device when it approves a change.')) this.editPin(null);
+  }
+
+  async removePin(id: string) {
+    await this.notify.run(() => this.state.setApprovalPin(id, null), 'Changes to this peer can now only be approved here');
   }
 
   async revoke(id: string) {

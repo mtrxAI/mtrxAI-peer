@@ -6,8 +6,10 @@
 //! device (e.g. the Android app) — see [`remote`]. Voice input/output lives in [`speech`].
 
 pub mod api;
+pub mod approval;
 pub mod config;
 pub mod context;
+pub mod keep_awake;
 pub mod link;
 pub mod mcp;
 pub mod mounts;
@@ -15,9 +17,12 @@ pub mod multi_model;
 pub mod policy;
 pub mod remote;
 pub mod runtime;
+pub mod git_access;
 pub mod sandbox;
 pub mod schedule;
+pub mod self_config;
 pub mod session;
+pub mod settings;
 pub mod speech;
 pub mod tools;
 pub mod vision;
@@ -29,7 +34,7 @@ use once_cell::sync::OnceCell;
 use sandbox::{container_name_for, SandboxSpec};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use session::{EventKind, Session, SessionData, SessionMeta, SessionStatus};
+use session::{Decision, EventKind, PendingApproval, Session, SessionData, SessionMeta, SessionStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +49,96 @@ pub fn harness(state: &ProxyState) -> Arc<AgentHarness> {
         .clone()
 }
 
+/// The agents' own folder on devices without containers (created, canonical); `None` elsewhere.
+pub fn device_workspace() -> Result<Option<std::path::PathBuf>, String> {
+    if runtime::containers_supported() {
+        return Ok(None);
+    }
+    let dir = config::workspaces_dir();
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::canonicalize(&dir))
+        .map(Some)
+        .map_err(|e| format!("agent folder '{}' is not usable: {e}", dir.display()))
+}
+
+/// Sessions on devices without containers always run on the device, whatever was asked for (the
+/// request may come from a project or schedule saved with a container).
+fn effective_execution(wanted: runtime::ExecutionMode) -> runtime::ExecutionMode {
+    if runtime::containers_supported() {
+        wanted
+    } else {
+        runtime::ExecutionMode::Host
+    }
+}
+
+/// See [`agent_sandbox::run_helper_if_requested`]: call it first thing in `main`.
+pub fn run_sandbox_helper_if_requested() {
+    agent_sandbox::run_helper_if_requested();
+}
+
+/// Whether sessions on this computer (not in a container) are confined under `cfg`: `None` where
+/// that does not apply (phones, or switched off by the user), else what does it or why it cannot.
+pub fn host_protection(cfg: &AgentHarnessConfig) -> Option<Result<agent_sandbox::Support, String>> {
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    (cfg.protect_computer && !phone).then(runtime::protection)
+}
+
+/// `cfg` as it applies to a session, which can go without the protection of this computer.
+fn for_session(mut cfg: AgentHarnessConfig, unprotected: bool) -> AgentHarnessConfig {
+    cfg.protect_computer &= !unprotected;
+    cfg
+}
+
+/// Only the computer itself may take the protection off a session or a scheduled task.
+fn may_unprotect(cfg: &AgentHarnessConfig, unprotected: bool, remote: bool) -> Result<(), String> {
+    if unprotected && remote && cfg.protect_computer {
+        return Err("the protection of this computer can only be switched off on the computer itself".into());
+    }
+    Ok(())
+}
+
+/// Fails when sessions on this computer should be confined and cannot be.
+fn require_host_protection(cfg: &AgentHarnessConfig) -> Result<(), String> {
+    match host_protection(cfg) {
+        Some(Err(e)) => Err(format!(
+            "agents cannot run directly on this computer: {e}. Use a container session, or turn off \"Protect this computer\" \
+in Agent settings to run them with access to everything"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What commands of a host session may use: the session's folders and installed programs, but not
+/// this peer's data (settings, pairings, sessions) nor its API, where approvals are given.
+fn confinement(workdir: &str, mounts: &[mounts::MountSpec], peer_port: u16) -> Result<agent_sandbox::Policy, String> {
+    let canonical = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let folders = |mode: mounts::MountMode| {
+        mounts.iter().filter(move |m| m.mode == mode).map(|m| std::path::PathBuf::from(&m.host))
+    };
+    let read: Vec<_> = folders(mounts::MountMode::Ro).collect();
+    let mut write: Vec<_> = folders(mounts::MountMode::Rw).collect();
+    let workdir = std::path::Path::new(workdir);
+    if !read.iter().chain(&write).any(|m| workdir.starts_with(m)) {
+        // The scratch folder of a session without folders.
+        std::fs::create_dir_all(workdir).map_err(|e| format!("working directory '{}' is not usable: {e}", workdir.display()))?;
+        write.push(canonical(workdir));
+    }
+    std::fs::create_dir_all(config::data_dir()).map_err(|e| format!("data folder: {e}"))?;
+    let data = canonical(&config::data_dir());
+    let mut protected = config::secret_files().iter().map(|p| canonical(p)).collect::<Vec<_>>();
+    if data.parent().is_some() {
+        protected.push(data.clone());
+    }
+    Ok(agent_sandbox::Policy { read, write, protected, private: data.join("agent_home"), blocked_ports: vec![peer_port] })
+}
+
+fn validate_image(image: &str) -> Result<(), String> {
+    if image.starts_with('-') || image.chars().any(char::is_whitespace) {
+        return Err("invalid image name".into());
+    }
+    Ok(())
+}
+
 pub struct AgentHarness {
     pub state: ProxyState,
     pub config: RwLock<AgentHarnessConfig>,
@@ -51,6 +146,9 @@ pub struct AgentHarness {
     pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
     pub http: reqwest::Client,
     pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
+    /// Wrong approval PINs in a row, per paired device.
+    pin_failures: tokio::sync::Mutex<HashMap<String, u32>>,
+    keep_awake: keep_awake::KeepAwake,
     /// Last container CLI that answered (cleared when the settings change or it stops working).
     container_cli: RwLock<Option<runtime::ContainerCli>>,
 }
@@ -74,6 +172,9 @@ pub struct CreateSessionRequest {
     /// `container` (default from settings) or `host` (directly on this computer).
     #[serde(default)]
     pub execution: Option<runtime::ExecutionMode>,
+    /// Without "Protect this computer", when the session runs on it.
+    #[serde(default)]
+    pub unprotected: bool,
     /// Optional first prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -95,7 +196,11 @@ impl AgentHarness {
         let cfg = config::load();
         let dir = config::sessions_dir();
         let mut sessions = HashMap::new();
-        for d in session::load_all(&dir) {
+        for mut d in session::load_all(&dir) {
+            if effective_execution(d.meta.execution) != d.meta.execution {
+                d.meta.execution = runtime::ExecutionMode::Host;
+                d.meta.network = "host".into();
+            }
             let id = d.meta.id.clone();
             sessions.insert(id, Arc::new(Session::new(d, &dir)));
         }
@@ -109,6 +214,8 @@ impl AgentHarness {
                 .build()
                 .unwrap_or_default(),
             nonces: tokio::sync::Mutex::new(HashMap::new()),
+            pin_failures: tokio::sync::Mutex::new(HashMap::new()),
+            keep_awake: Default::default(),
             container_cli: RwLock::new(None),
         }
     }
@@ -137,6 +244,21 @@ impl AgentHarness {
             return Ok(c);
         }
         self.detect_container_engine().await.map(|d| d.cli)
+    }
+
+    /// Where a session runs when the request does not say. Without a container engine that is this
+    /// computer, as long as it is protected: nothing has to be installed to use agents.
+    pub fn default_execution(cfg: &AgentHarnessConfig, remote: bool, has_engine: bool) -> runtime::ExecutionMode {
+        let wanted = effective_execution(cfg.default_execution);
+        let fallback = !has_engine
+            && matches!(host_protection(cfg), Some(Ok(_)))
+            && Self::host_allowed(cfg, remote)
+            && runtime::check_host_shell(cfg.host_shell.as_deref(), true).is_ok();
+        if fallback {
+            runtime::ExecutionMode::Host
+        } else {
+            wanted
+        }
     }
 
     /// Whether a caller may start a host session.
@@ -191,17 +313,19 @@ impl AgentHarness {
     pub async fn sandbox_spec(&self, meta: &SessionMeta) -> Result<SandboxSpec, String> {
         let backend = match meta.execution {
             runtime::ExecutionMode::Host => {
-                let cfg = self.config.read().await;
+                let cfg = for_session(self.config.read().await.clone(), meta.unprotected);
                 if !Self::host_allowed(&cfg, meta.origin_device.is_some()) {
                     return Err("running agents directly on this computer is not allowed for paired devices \
 (enable it in Agent settings on the desktop)"
                         .into());
                 }
-                sandbox::Backend::Host(runtime::find_host_shell(cfg.host_shell.as_deref())?)
+                require_host_protection(&cfg)?;
+                sandbox::Backend::Host(runtime::ready_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some()).await?)
             }
             runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
         };
-        let cfg = self.config.read().await;
+        let workspace = device_workspace()?;
+        let cfg = for_session(self.config.read().await.clone(), meta.unprotected);
         let mut mounts = meta.mounts.clone();
         let skills = cfg.effective_skills_dir();
         if skills.is_dir() && !mounts.iter().any(|m| m.container == context::SKILLS_MOUNT) {
@@ -217,12 +341,24 @@ impl AgentHarness {
             sandbox::Backend::Host(_) => Self::host_workdir(meta),
             sandbox::Backend::Container(_) => meta.workdir.clone(),
         };
+        let confine = match &backend {
+            sandbox::Backend::Host(shell) if host_protection(&cfg).is_some() => {
+                let mut policy = confinement(&workdir, &mounts, self.state.proxy_port)?;
+                // The downloaded shell sits inside the peer's own data.
+                policy.read.extend(shell.extra_path.iter().filter(|p| p.starts_with(config::data_dir())).cloned());
+                Some(policy)
+            }
+            _ => None,
+        };
         Ok(SandboxSpec {
+            confine,
+            env: Vec::new(),
             backend,
             runtime: cfg.docker_runtime.clone(),
             container_name: meta.container.clone(),
             session_id: meta.id.clone(),
             image: meta.image.clone(),
+            saved_image: meta.saved_image.clone(),
             network: meta.network.clone(),
             mounts,
             workdir,
@@ -230,6 +366,7 @@ impl AgentHarness {
             cpus: cfg.cpu_limit.clone(),
             pids_limit: cfg.pids_limit,
             run_as_host_user: cfg.run_as_host_user,
+            workspace,
         })
     }
 
@@ -256,6 +393,8 @@ impl AgentHarness {
         if !cfg.enabled {
             return Err("the agent harness is disabled on this peer".into());
         }
+        may_unprotect(&cfg, req.unprotected, remote_device.is_some())?;
+        let cfg = for_session(cfg, req.unprotected);
         let model = req
             .model
             .clone()
@@ -272,11 +411,13 @@ impl AgentHarness {
             ),
             None => None,
         };
+        let workspace = device_workspace()?;
         let mounts = validate_mounts(
             &req.mounts,
             &MountPolicy {
                 allowed_roots: &cfg.allowed_mount_roots,
                 remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
             },
         )?;
         let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
@@ -286,14 +427,18 @@ impl AgentHarness {
                 .map(|m| m.container.clone())
                 .unwrap_or_else(|| "/workspace".to_string()),
         };
-        let execution = req.execution.unwrap_or(cfg.default_execution);
+        let execution = match req.execution {
+            Some(e) => effective_execution(e),
+            None => Self::default_execution(&cfg, remote_device.is_some(), self.container_cli().await.is_ok()),
+        };
         if execution == runtime::ExecutionMode::Host {
             if !Self::host_allowed(&cfg, remote_device.is_some()) {
                 return Err("this peer does not let paired devices run agents directly on the computer; \
 use a container session or enable it in Agent settings on the desktop"
                     .into());
             }
-            runtime::find_host_shell(cfg.host_shell.as_deref())?;
+            require_host_protection(&cfg)?;
+            runtime::check_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some())?;
         }
         let network = match execution {
             // Host sessions share the computer's network; there is nothing to cut.
@@ -315,9 +460,7 @@ use a container session or enable it in Agent settings on the desktop"
             .clone()
             .filter(|i| !i.trim().is_empty())
             .unwrap_or_else(|| cfg.default_image.clone());
-        if image.starts_with('-') || image.chars().any(char::is_whitespace) {
-            return Err("invalid image name".into());
-        }
+        validate_image(&image)?;
         let id = uuid::Uuid::new_v4().to_string();
         let title = req
             .title
@@ -332,10 +475,12 @@ use a container session or enable it in Agent settings on the desktop"
             title,
             model,
             image,
+            saved_image: None,
             network,
             mounts,
             workdir,
             execution,
+            unprotected: req.unprotected && execution == runtime::ExecutionMode::Host,
             approval_mode: req.approval_mode.clone().unwrap_or(cfg.default_approval.clone()),
             created_at: now,
             updated_at: now,
@@ -369,30 +514,22 @@ use a container session or enable it in Agent settings on the desktop"
             let mut d = session.data.lock().await;
             d.messages.push(json!({"role": "user", "content": text}));
         }
+        session.refused_repositories.lock().await.clear();
         session.emit(EventKind::UserMessage { text, via_voice }).await;
         let mut task = session.task.lock().await;
         let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
         if !running {
             let me = self.clone();
             let s = session.clone();
-            *task = Some(tokio::spawn(async move { me.run_loop(s).await }));
+            *task = Some(me.spawn_run(s));
         }
         Ok(())
     }
 
-    pub async fn resolve_approval(&self, id: &str, call_id: &str, approved: bool, always: bool) -> Result<(), String> {
-        let session = self.get(id).await.ok_or("session not found")?;
-        if always && approved {
-            session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
-        }
-        let tx = session.approvals.lock().await.remove(call_id);
-        match tx {
-            Some(tx) => {
-                let _ = tx.send(approved);
-                Ok(())
-            }
-            None => Err("no pending approval with that id".into()),
-        }
+    /// Not an async block in `send_message`: a run can start sessions itself, and the compiler
+    /// cannot see through that cycle.
+    fn spawn_run(self: Arc<Self>, session: Arc<Session>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(self.run_loop(session))
     }
 
     pub async fn cancel(&self, id: &str) -> Result<(), String> {
@@ -400,9 +537,9 @@ use a container session or enable it in Agent settings on the desktop"
         if let Some(h) = session.task.lock().await.take() {
             h.abort();
         }
-        for (call_id, tx) in session.approvals.lock().await.drain() {
-            let _ = tx.send(false);
-            session.emit(EventKind::ApprovalResolved { call_id, approved: false }).await;
+        for (call_id, pending) in session.approvals.lock().await.drain() {
+            let _ = pending.tx.send(Decision::default());
+            session.emit(EventKind::ApprovalResolved { call_id, approved: false, by_device: None }).await;
         }
         session::repair_tool_messages(&mut session.data.lock().await.messages);
         let open_plan = {
@@ -436,6 +573,9 @@ use a container session or enable it in Agent settings on the desktop"
         if meta.execution == runtime::ExecutionMode::Container {
             if let Ok(cli) = self.container_cli().await {
                 let _ = sandbox::remove(&cli, &meta.container).await;
+                if let Some(image) = &meta.saved_image {
+                    sandbox::remove_image(&cli, image).await;
+                }
             }
         } else {
             // Scratch folder of a host session started without a folder (if any).
@@ -444,6 +584,23 @@ use a container session or enable it in Agent settings on the desktop"
         }
         session.delete_file().await;
         Ok(())
+    }
+
+    /// Put a session that runs on this computer under its protection, or take it off. Refused while
+    /// it works, since commands already running would keep what they had.
+    pub async fn set_protection(&self, id: &str, protected: bool) -> Result<SessionMeta, String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let old = session.meta().await;
+        if old.execution != runtime::ExecutionMode::Host {
+            return Err("this session runs in a container".into());
+        }
+        if session.task.lock().await.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Err("the agent is working: stop it first".into());
+        }
+        let new = SessionMeta { unprotected: !protected, ..old.clone() };
+        require_host_protection(&for_session(self.config.read().await.clone(), new.unprotected))?;
+        self.apply_session(&session, &old, &new).await?;
+        Ok(session.meta().await)
     }
 
     pub async fn stop_container(&self, id: &str) -> Result<(), String> {
@@ -455,7 +612,7 @@ use a container session or enable it in Agent settings on the desktop"
         sandbox::stop(&self.container_cli().await?, &meta.container).await
     }
 
-    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime) -> String {
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool) -> String {
         let host = spec.is_host();
         let mut mounts = String::new();
         if meta.mounts.is_empty() {
@@ -480,18 +637,47 @@ use a container session or enable it in Agent settings on the desktop"
         let common = "Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
 and run the project's build or tests with bash after changing code. The user may be following from a phone, \
 so finish with a short plain-language summary of what you did and anything they need to decide.";
-        let mut p = if host {
+        let mut p = if spec.workspace.is_some() {
+            let device = match std::env::consts::OS {
+                "android" => "an Android phone or tablet. Only Android's own command-line tools exist (sh, toybox): \
+no git, compilers, Python, Node.js or package manager, and downloaded programs cannot be executed",
+                "ios" => "an iPhone or iPad",
+                other => other,
+            };
+            format!(
+                "You are an agent running on the user's own device through the mtrxAI app ({device}).\n\
+Working directory: {wd}\nFolders you can use:\n{mounts}\
+File tools only work inside these folders; keep shell commands inside them too, and never read or change the app's other files. \
+Changes are real and immediate.\n\
+{approval}\n{common}",
+                wd = spec.workdir,
+            )
+        } else if host {
             let os = match std::env::consts::OS {
+                "windows" if spec.confine.is_some() => "Windows (tools run in busybox sh, not bash; Windows paths like C:/Users/... and Windows programs work)",
                 "windows" => "Windows (tools run in a POSIX sh from Git for Windows; Windows paths like C:/Users/... work)",
                 "macos" => "macOS",
                 other => other,
             };
+            let how = if spec.confine.is_some() {
+                format!(
+                    "Your tools run directly on this computer ({os}), confined by the system: every change is real and immediate, but commands can only \
+use the folders below, the installed programs, and a home and temporary folder of their own ($HOME and $TMPDIR; do not use /tmp). \
+\"Permission denied\" anywhere else, on local sockets, on Docker or on this peer's own address is that protection: never try to get around it. \
+If the task needs another folder, ask for it. \
+Git works, also with private repositories: the peer signs in for you, without showing you any key or password. The first time a repository needs \
+that, the command fails, the user is asked, and you run it again. Commits cannot be signed, and gh and other programs are not signed in."
+                )
+            } else {
+                format!(
+                    "Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
+every change is real and immediate, and the network is the computer's own. \
+Stay inside the folders below unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it."
+                )
+            };
             format!(
-                "You are a coding agent running on the user's own computer through the mtrxAI peer. \
-Your tools run DIRECTLY on this computer ({os}) as the user, with no container or isolation: \
-every change is real and immediate, and the network is the computer's own.\n\
+                "You are a coding agent running on the user's own computer through the mtrxAI peer. {how}\n\
 Working directory: {wd}\nFolders the user chose:\n{mounts}\
-Stay inside these folders unless the user asks otherwise; treat read-only folders as read-only even though nothing enforces it. \
 Never touch credentials, SSH keys or system settings, and do not install software system-wide without asking.\n\
 {approval}\n{common}",
                 wd = spec.workdir,
@@ -509,6 +695,9 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             )
         };
         p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        if self_config {
+            p.push_str(self_config::PROMPT);
+        }
         if !rt.skills.is_empty() {
             p.push_str("\n\nSkills available (call load_skill before using one):\n");
             for sk in &rt.skills {
@@ -571,8 +760,18 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         rt
     }
 
-    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime) -> Vec<Value> {
+    /// The session's sandbox and connections as configured now.
+    async fn environment(&self, session: &Arc<Session>) -> Result<(SandboxSpec, Arc<session::SessionRuntime>), String> {
+        let spec = self.sandbox_spec(&session.meta().await).await?;
+        let rt = self.ensure_runtime(session, &spec).await;
+        Ok((spec, rt))
+    }
+
+    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
         let mut defs = tools::tool_definitions(mode);
+        if self_config {
+            defs.extend(self_config::definitions(runtime::containers_supported()));
+        }
         if !rt.skills.is_empty() {
             let names: Vec<String> = rt.skills.iter().map(|s| s.name.clone()).collect();
             defs.push(tools::load_skill_definition(&names));
@@ -649,6 +848,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 req.image = Some(meta.image.clone());
                 req.network = Some(meta.network.clone());
                 req.execution = Some(meta.execution);
+                req.unprotected = Some(meta.unprotected);
                 req.mounts = Some(
                     meta.mounts
                         .iter()
@@ -772,7 +972,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         let rt = self.ensure_runtime(&session, &spec).await;
 
         if let Some(profile) = meta.multi_model.as_ref() {
-            if let Err(e) = self.run_multi(&session, &rt, &spec, profile).await {
+            if let Err(e) = self.run_multi(&session, &rt, profile).await {
                 session.emit(EventKind::Error { message: e }).await;
                 session.set_status(SessionStatus::Error).await;
                 return;
@@ -783,7 +983,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
 
         let mut transcript = Transcript::Main;
         match self
-            .agent_steps(&session, &rt, &spec, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
+            .agent_steps(&session, &meta.model, None, &mut transcript, None, max_steps, timeout_secs)
             .await
         {
             StepOutcome::Finished(_) => {}
@@ -808,10 +1008,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
     /// with `task_id`).
     #[allow(clippy::too_many_arguments)]
     async fn agent_steps(
-        &self,
+        self: &Arc<Self>,
         session: &Arc<Session>,
-        rt: &Arc<session::SessionRuntime>,
-        spec: &SandboxSpec,
         model: &str,
         extra_system: Option<&str>,
         transcript: &mut Transcript,
@@ -819,7 +1017,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         max_steps: u32,
         timeout_secs: u64,
     ) -> StepOutcome {
-        let extra = self.config.read().await.system_prompt_extra.clone();
+        // The agent can change both (folders, MCP servers) while it works.
+        let (mut spec, mut rt) = match self.environment(session).await {
+            Ok(e) => e,
+            Err(e) => return StepOutcome::Failed(e),
+        };
         let mut steps = 0u32;
         let mut last_text = String::new();
         loop {
@@ -827,9 +1029,13 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 return StepOutcome::StepLimit(last_text);
             }
             steps += 1;
-            let (mode, messages) = {
+            let (extra, self_config) = {
+                let c = self.config.read().await;
+                (c.system_prompt_extra.clone(), c.self_configuration)
+            };
+            let (mode, messages, session_model) = {
                 let mut d = session.data.lock().await;
-                let mut system = Self::system_prompt(&d.meta, spec, extra.as_deref(), rt);
+                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");
                     system.push_str(x);
@@ -846,9 +1052,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                         msgs.extend(v.iter().cloned());
                     }
                 }
-                (d.meta.approval_mode.clone(), msgs)
+                (d.meta.approval_mode.clone(), msgs, d.meta.model.clone())
             };
-            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, rt))).await {
+            // A subtask keeps the model it was routed to.
+            let model = if matches!(transcript, Transcript::Main) { session_model.as_str() } else { model };
+            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, &rt, self_config))).await {
                 Ok(m) => m,
                 Err(e) => return StepOutcome::Failed(e),
             };
@@ -893,17 +1101,26 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                let trusted_mcp = Self::mcp_trusted(rt, &name);
-                let outcome = if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                let outcome = if self_config::is_tool(&name) {
+                    let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
+                    (spec, rt) = match self.environment(session).await {
+                        Ok(e) => e,
+                        Err(e) => return StepOutcome::Failed(e),
+                    };
+                    o
+                } else if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
                     let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
-                        self.wait_for_approval(session, &call_id, &name, &args, task_id).await
+                        self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
                     } else {
                         true
                     };
-                    if approved {
-                        self.dispatch_tool(session, rt, spec, &name, &args, timeout_secs).await
+                    if approved && name == "bash" {
+                        self.run_bash(session, &call_id, &spec, &args, timeout_secs, task_id).await
+                    } else if approved {
+                        self.dispatch_tool(session, &rt, &spec, &name, &args, timeout_secs).await
                     } else {
                         tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }
                     }
@@ -948,9 +1165,12 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         name: &str,
         args: &Value,
         task_id: Option<&str>,
-    ) -> bool {
+        change: Option<self_config::ChangeRequest>,
+    ) -> Decision {
         let (tx, rx) = oneshot::channel();
-        session.approvals.lock().await.insert(call_id.to_string(), tx);
+        let challenge = remote::random_secret();
+        let pending = PendingApproval { tx, challenge: challenge.clone(), change: change.clone() };
+        session.approvals.lock().await.insert(call_id.to_string(), pending);
         session
             .emit_in(
                 task_id,
@@ -958,16 +1178,25 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     call_id: call_id.to_string(),
                     name: name.to_string(),
                     arguments: args.clone(),
+                    challenge,
+                    change,
                 },
             )
             .await;
         session.set_status(SessionStatus::WaitingApproval).await;
-        let approved = rx.await.unwrap_or(false);
+        let decision = rx.await.unwrap_or_default();
         session
-            .emit_in(task_id, EventKind::ApprovalResolved { call_id: call_id.to_string(), approved })
+            .emit_in(
+                task_id,
+                EventKind::ApprovalResolved {
+                    call_id: call_id.to_string(),
+                    approved: decision.approved,
+                    by_device: decision.by_device.clone(),
+                },
+            )
             .await;
         session.set_status(SessionStatus::Running).await;
-        approved
+        decision
     }
 }
 

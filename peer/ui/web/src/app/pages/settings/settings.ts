@@ -40,7 +40,7 @@ interface PeerSettings {
 
 interface Endpoint { url: string; model: string; api_key?: string | null; voice?: string | null; }
 interface AgentConfig {
-  enabled: boolean; docker_bin: string; docker_runtime?: string; default_image: string; default_network: string;
+  enabled: boolean; protect_computer?: boolean; git_repositories?: string[]; self_configuration?: boolean; docker_bin: string; docker_runtime?: string; default_image: string; default_network: string;
   run_as_host_user: boolean; memory_limit: string; cpu_limit: string; pids_limit: number; allowed_mount_roots: string[];
   default_approval: string; max_steps: number; command_timeout_secs: number; default_model?: string; system_prompt_extra?: string;
   relay_addrs: string[]; mcp_servers: unknown[]; skills_dir?: string;
@@ -96,9 +96,9 @@ const emptyImport = (): ImportForm => ({
 });
 
 /** Agent config keys edited by the form; anything else the peer returns is kept and shown as JSON. */
-const AGENT_FORM_KEYS = new Set(['enabled', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
+const AGENT_FORM_KEYS = new Set(['enabled', 'protect_computer', 'git_repositories', 'self_configuration', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
   'cpu_limit', 'pids_limit', 'allowed_mount_roots', 'default_approval', 'max_steps', 'command_timeout_secs', 'default_model', 'system_prompt_extra',
-  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'paired_devices', 'remotes']);
+  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'keep_awake', 'paired_devices', 'remotes']);
 
 const TABS = [
   { id: 'general', label: 'General', icon: 'tune', desktop: false },
@@ -132,7 +132,11 @@ export class SettingsPage {
   readonly agent = signal<AgentConfig | null>(null);
   readonly agentError = signal('');
   readonly extraKeys = signal<string[]>([]);
+  /** Phones run agents by other rules: there is nothing to switch. */
+  readonly onPhone = signal(false);
+  readonly protectionError = signal('');
   roots = '';
+  gitRepos = '';
   relays = '';
   mcp = '[]';
   extra = '{}';
@@ -250,6 +254,10 @@ export class SettingsPage {
       this.agentError.set(errMsg(e));
     }
     void get<{ models?: ChatModel[] }>('/api/client/chat/models').then((d) => this.chatModels.set(d.models ?? [])).catch(() => {});
+    void get<{ execution?: { container_supported?: boolean; host_protection_error?: string | null } }>('/api/client/agent/info').then((i) => {
+      this.onPhone.set(this.store.mobile && i.execution?.container_supported === false);
+      this.protectionError.set(i.execution?.host_protection_error ?? '');
+    }).catch(() => {});
     if (!this.store.mobile) void this.loadVision();
   }
 
@@ -261,6 +269,7 @@ export class SettingsPage {
     cfg.vision.endpoint = cfg.vision.endpoint ?? { url: '' };
     cfg.vision.chat_model = cfg.vision.chat_model ?? '';
     cfg.vision.text_model = cfg.vision.text_model ?? '';
+    this.gitRepos = (cfg.git_repositories ?? []).join('\n');
     this.roots = (cfg.allowed_mount_roots ?? []).join('\n');
     this.relays = (cfg.relay_addrs ?? []).join('\n');
     this.mcp = JSON.stringify(cfg.mcp_servers ?? [], null, 2);
@@ -298,11 +307,11 @@ export class SettingsPage {
     }
     const body = {
       ...extra,
-      enabled: a.enabled, docker_bin: a.docker_bin, docker_runtime: a.docker_runtime || '', default_image: a.default_image,
+      enabled: a.enabled, protect_computer: a.protect_computer !== false, self_configuration: a.self_configuration !== false, docker_bin: a.docker_bin, docker_runtime: a.docker_runtime || '', default_image: a.default_image,
       default_network: a.default_network, run_as_host_user: a.run_as_host_user, memory_limit: a.memory_limit, cpu_limit: a.cpu_limit,
       pids_limit: Number(a.pids_limit) || 512, max_steps: Number(a.max_steps) || 40, command_timeout_secs: Number(a.command_timeout_secs) || 300,
       default_approval: a.default_approval, default_model: a.default_model || '', system_prompt_extra: a.system_prompt_extra || '',
-      allowed_mount_roots: this.lines(this.roots), relay_addrs: this.lines(this.relays), mcp_servers: mcp, skills_dir: a.skills_dir || '',
+      git_repositories: this.lines(this.gitRepos), allowed_mount_roots: this.lines(this.roots), relay_addrs: this.lines(this.relays), mcp_servers: mcp, skills_dir: a.skills_dir || '',
     };
     await this.putAgent('agent', body, 'Saved. MCP changes apply to new sessions.');
   }

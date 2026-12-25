@@ -2,6 +2,7 @@ pub mod agent_compat;
 pub mod agent_harness;
 pub mod api;
 pub mod attestation;
+pub mod cell_attest;
 pub mod chat_models;
 pub mod client_config;
 pub mod cluster_dc_e2ee;
@@ -40,6 +41,7 @@ pub mod proxy_e2ee;
 pub mod sealed_cell;
 pub mod security;
 pub mod shared;
+pub mod sleep_lock;
 pub mod swarm_manager;
 pub mod token_usage;
 pub mod tx_db;
@@ -223,6 +225,7 @@ async fn spawn_cluster_manager(
 }
 
 pub async fn run() -> anyhow::Result<()> {
+    agent_sandbox::run_helper_if_requested();
     println!("╔══════════════════════════════════════╗");
     println!("║       mtrxAI Client - Startup          ║");
     println!("╚══════════════════════════════════════╝\n");
@@ -571,6 +574,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Personal device link (phone ↔ desktop agent control), independent of clusters/swarms.
     agent_harness::link::spawn((*proxy_state).clone());
     agent_harness::schedule::spawn((*proxy_state).clone());
+    agent_harness::keep_awake::spawn(agent_harness::harness(&proxy_state));
 
     let proxy_state_for_server = (*proxy_state).clone();
     let sidecar_state = proxy_state.clone();

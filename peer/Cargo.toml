@@ -51,6 +51,7 @@ async-trait = "0.1.89"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 chacha20poly1305 = "0.10"
 hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 rand = "0.8"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 # Camera vision (object detection + OCR): ONNX Runtime loaded at run time (no native build step).
@@ -59,6 +60,15 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde_yaml = "0.9"
+# Confines agents that run without a container.
+agent-sandbox = { path = "agent-sandbox" }
+
+# Keeping the computer awake while agents are in use (see src/sleep_lock.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [features]
 default = ["vision-onnx"]

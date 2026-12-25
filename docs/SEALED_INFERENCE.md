@@ -52,6 +52,22 @@ had evidence stops presenting it. Confidential-VM evidence (`CELL_ATTESTATION=ts
 for key binding and pinned by provider name; verifying the vendor signature chain is planned in
 the lobby (phase 2).
 
+## Fresh challenges and quarantine
+
+A check that runs inside a cell cannot be trusted once the cell is modified, so the consumer decides. When a provider's cell advertises `attest_path`, the consumer first sends a random nonce through the provider (`{"mtrxai_attest": {nonce, key_id}}`, relayed to the cell's `POST /mtrxai/v1/attest`) and only sends the prompt after the answer verifies. The check is repeated after `MTRXAI_CELL_ATTEST_TTL_SECS` (default 300 s), in swarms and in clusters.
+
+The answer is a TPM quote over the boot PCRs plus IMA PCR 10, bound to the nonce and the sealed key, with the host's IMA log. The consumer checks:
+
+- the signature, the nonce and the key binding;
+- the pinned TPM identity and boot digest;
+- that the IMA log replays to the signed PCR 10;
+- the measured `mtrxai-icell` and `llama-server` digests: pinned on first use, or limited to `MTRXAI_CELL_ALLOWED_DIGESTS` (comma-separated SHA-256);
+- that no process-inspection tool ran on the host (gdb, strace, perf, …; extend with `MTRXAI_CELL_DENIED_EXECUTABLES`).
+
+Evidence that fails these checks puts the provider in **quarantine** (`sealed_cell_quarantine.json` next to the peer config, or `MTRXAI_CELL_QUARANTINE_PATH`): no request is sent to it and swarm routing skips it until the entry is removed. A legitimate icell upgrade also changes the digest: add the new digest to `MTRXAI_CELL_ALLOWED_DIGESTS` or remove the provider's pin.
+
+A cell that does not answer (old provider peer, no TPM access) is not quarantined: with `attested` the request fails, with `auto`/`require` it is sent with a warning. `attested` also requires the IMA log (`MTRXAI_CELL_REQUIRE_IMA`, default on for `attested`).
+
 ## Limits (be explicit with users)
 
 - Without attestation, a malicious provider can advertise its own key instead of the cell's.

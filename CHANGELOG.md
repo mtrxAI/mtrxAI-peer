@@ -7,12 +7,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Usage reports to the lobby carry a receipt signed with the peer's device key, for both consumer and provider (clusters only).
+- Agents can read their own configuration and ask to change it through a built-in MCP server (`mtrxai`): add a folder, switch model, connect an MCP server, save a skill, change settings and more. You approve every change, also in sessions that run without asking. It can be turned off in Settings. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#agents-changing-their-own-configuration).
+- A paired phone can approve everything an agent asks for on the computer, including changes to its settings. Every approval is signed, tied to one request and usable once; changes beyond the session also need an approval PIN that you set per device on the computer. The session shows which device answered. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#approving-from-a-paired-device).
+- The computer no longer suspends while an agent works or a paired phone is using it (Windows, macOS, Linux). From the phone you can keep it awake for up to 24 hours or let it sleep; on the computer, Agents → Devices sets it to automatic (default), always or never. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#keeping-the-computer-awake).
 - **Camera vision GPU acceleration** (`vision.accelerator`, default `auto`): DirectML on Windows, CUDA 12 on Linux/Windows with NVIDIA (CUDA/cuDNN libraries downloaded on Linux when missing), CoreML on Mac, ROCm/MIGraphX/OpenVINO with a custom ONNX Runtime; automatic CPU fallback with the reason shown in Settings, download progress.
 - More camera models: RF-DETR Small/Medium/Large (int8 and fp32), D-FINE S/M; PP-OCRv5 Latin (Italian, French, German…), Chinese/English/Japanese, Cyrillic, Korean and the server model.
 - **Custom vision models**: import ONNX detectors (DETR family or YOLO-style, format and class names detected from the file) and PaddleOCR recognizers by upload or link; delete imports or free the space of downloaded models (`/api/client/vision/{uploads,models}`).
 - **Camera vision** (`docs/CAMERA_VISION.md`, target 0.6.0): new **Camera** tab with live object detection on the camera video (RF-DETR, 80 COCO classes) and OCR (PP-OCRv5, English). Tap a box to read its text, ask a vision LLM about it, or both, or send only the recognized text to any chat model. Inference runs on peers with ONNX Runtime (downloaded on first use, SHA-256 checked); the phone uses its paired desktop over the device link. Never shared with swarms.
 - `/api/client/vision/{status,prepare,detect,ocr,analyze}`; chat model list marks models that accept images (`vision`).
 - Sealed inference over swarms and clusters (`mtrxai-sealed-v1`): providers advertise their inference cell's key (swarm catalog, or the cluster connect approval relayed by the lobby); consumers encrypt requests to the cell, so the provider peer only relays ciphertext. Policy via `MTRXAI_SEALED_INFERENCE` (`auto` default, `require`, `attested`, `off`). See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md).
+- **Fresh cell attestation and quarantine**: before sending prompts (and every `MTRXAI_CELL_ATTEST_TTL_SECS`, default 300 s) consumers challenge the provider's cell with a nonce and verify a TPM quote with the IMA log; a replaced `mtrxai-icell`/`llama-server`, a debugger run on the host, or forged evidence quarantines the provider (`sealed_cell_quarantine.json`). New `MTRXAI_CELL_ALLOWED_DIGESTS`, `MTRXAI_CELL_DENIED_EXECUTABLES`, `MTRXAI_CELL_REQUIRE_IMA`.
 - Trust-on-first-use pinning of the cell's TPM identity and measured-boot digest per provider; a change (or a downgrade to no evidence) makes the consumer refuse to send.
 - `MTRXAI_INFERENCE_CELL_TOKEN` / `MTRXAI_INFERENCE_CELL_ADMIN_TOKEN` (and `_FILE`) for the cell set by `MTRXAI_INFERENCE_CELL_URL`.
 - **Agent harness** (`docs/AGENT_HARNESS.md`): coding agents with file/shell/grep/web tools running in a dedicated Docker sandbox per session, Docker-style `ro`/`rw` mounts, approvals, skills, `AGENTS.md`, MCP servers (stdio in sandbox, Streamable HTTP), todos and task scheduling. New **Agents** tab in the UI.
@@ -21,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.
 - Swarm peer selection sums load, measured latency and requests in flight instead of comparing latency first, so a busy nearby peer no longer wins over an idle one slightly farther away. Consecutive requests for a model stay on the same peer unless a clearly better one exists; peers that disconnected no longer rank by their old latency.
 - Camera on phones: the running camera fills the whole screen, with the actions (mode, live detection, analyze, flip) over the video and the other options (fill or fit, confidence, AI model) in a panel on top of it. Analyze sends only the part of the picture that is on screen.
 - Branding in the UI shows only **mtrxAI** (no Client / Chat title suffix).
@@ -30,6 +36,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Lobby monitor skips HTTP probes while any cluster WebSocket is up, and backs off to 60s when HTTP succeeds.
 - Dashboard status path refreshes service credits at most once per minute and skips swarm-only mode.
 
+### Security
+- **Protect this computer**: agents that run without a container are confined by the operating system (Landlock on Linux, Seatbelt on macOS, Microsoft Execution Containers on Windows 11 24H2 and later). They reach only their folders and the installed programs, so they can no longer read the peer's settings or approve their own requests. On by default, nothing to set up; where the system cannot do it, these sessions do not start. It can be switched off for everything, or for a single session, project or scheduled task. See `docs/AGENT_HARNESS.md`.
+- **Git for protected agents**: clone, pull and push work with private repositories too, over HTTPS and SSH, with your own access. The agent never sees your keys or passwords, and you approve each private repository once.
+- Approvals from paired devices must name the exact request they answer; update the app on the phone together with the computer.
+- Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
+
 ### Fixed
+- Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
+- Agents on Android no longer look for Docker or Podman, which cannot exist there: sessions run directly on the phone, only inside the agents' own folder, and the container, image and network options are hidden. File tools refuse paths outside the session's folders.
 - Removed the extra empty band above the first card on every dashboard tab (hidden `x-show` siblings no longer add a top margin).
 - Pause status polling while the browser tab is hidden to reduce idle lobby load.

@@ -7,7 +7,7 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
-import { AgentsState, Mount, blankMount } from './agents.state';
+import { AgentsState, blankMount } from './agents.state';
 import { AgentProject, ProjectsStore } from './projects';
 import { MountsEditor } from './mounts-editor';
 import { Notify } from '../../core/notify';
@@ -26,7 +26,7 @@ import { Notify } from '../../core/notify';
 
       <section>
         <h3>Folders and access</h3>
-        <app-mounts-editor [mounts]="p.mounts" />
+        <app-mounts-editor [mounts]="p.mounts" placeholder="Named after the project" />
       </section>
 
       <section>
@@ -38,31 +38,39 @@ import { Notify } from '../../core/notify';
               <mat-option value="auto">Run everything without asking</mat-option>
               <mat-option value="read_only">Read-only</mat-option>
             </mat-select></mat-form-field>
-          <mat-form-field><mat-label>Network</mat-label>
-            <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host'">
-              <mat-option value="bridge">Internet access</mat-option>
-              <mat-option value="none">No network</mat-option>
-            </mat-select></mat-form-field>
+          @if (!state.onDevice()) {
+            <mat-form-field><mat-label>Network</mat-label>
+              <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host'">
+                <mat-option value="bridge">Internet access</mat-option>
+                <mat-option value="none">No network</mat-option>
+              </mat-select></mat-form-field>
+          }
         </div>
+        @if (state.onDevice()) { <div class="warnbox">Commands run on this phone with the app's own permissions and no sandbox. File tools stay inside the folders above, but a shell command could reach the app's other data, so keep approvals on unless you trust the task.</div> }
       </section>
 
+      @if (!state.onDevice()) {
       <section>
         <h3>Sandbox</h3>
         <div class="two">
           @if (state.info()?.execution) {
             <mat-form-field><mat-label>Run in</mat-label>
-              <mat-select [(ngModel)]="p.execution">
+              <mat-select [(ngModel)]="runIn">
                 <mat-option value="container">Isolated container</mat-option>
-                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on the computer (no sandbox)</mat-option>
+                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">The computer, {{ state.hostProtected() ? 'protected' : 'unprotected' }}</mat-option>
+                @if (state.mayUnprotect()) { <mat-option value="unprotected">The computer, unprotected</mat-option> }
               </mat-select></mat-form-field>
           }
           <mat-form-field><mat-label>Image</mat-label>
             <input matInput class="mono" [(ngModel)]="p.image" [disabled]="p.execution === 'host'" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
         </div>
-        @if (p.execution === 'host') {
+        @if (p.execution === 'host' && state.hostProtected() && !p.unprotected) {
+          <div class="infobox">Agents can only use the folders of this project and the installed programs. Your other files stay out of their reach. Git works too: you approve each private repository once.</div>
+        } @else if (p.execution === 'host') {
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
       </section>
+      }
 
       <section>
         <h3>Models</h3>
@@ -117,6 +125,7 @@ import { Notify } from '../../core/notify';
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
     .routes { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px 16px; padding: 10px 12px; border: 1px solid var(--app-border); border-radius: 8px; font: var(--mat-sys-body-small); }
     .rh { color: var(--app-muted); font: var(--mat-sys-label-small); text-transform: uppercase; letter-spacing: .06em; }
+    .infobox { padding: 10px 12px; border-radius: 8px; color: var(--mat-sys-on-surface-variant); background: var(--mat-sys-surface-container-high); font: var(--mat-sys-body-small); }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
     .danger { color: var(--app-bad); }
     .spacer { flex: 1; }
@@ -133,9 +142,9 @@ export class ProjectDialog {
     ? structuredClone(this.data.project)
     : {
         id: this.store.newId(), name: '', description: '', created_at: Math.floor(Date.now() / 1000),
-        mounts: [{ ...blankMount(0), host: this.state.info()?.allowed_mount_roots?.[0] ?? '' } as Mount],
+        mounts: [this.state.onDevice() ? blankMount(0) : this.state.firstMount()],
         image: '', network: (this.state.info()?.default_network as 'bridge' | 'none') || 'bridge',
-        execution: this.state.info()?.execution ? 'container' : undefined,
+        execution: this.state.onDevice() ? 'host' : this.state.info()?.execution ? (this.state.info()?.execution?.default === 'host' ? 'host' : 'container') : undefined,
         approval_mode: this.state.info()?.default_approval || 'ask_writes',
         model: this.state.info()?.default_model || '', multi_model: '',
       };
@@ -151,9 +160,22 @@ export class ProjectDialog {
     this.mode.set(m);
   }
 
+  get runIn() { return this.p.execution === 'host' && this.p.unprotected && this.state.mayUnprotect() ? 'unprotected' : this.p.execution; }
+  set runIn(v: string | undefined) {
+    this.p.unprotected = v === 'unprotected' || undefined;
+    this.p.execution = v === 'container' ? 'container' : 'host';
+  }
+
   save() {
     this.p.name = this.p.name.trim();
     this.p.mounts = this.p.mounts.filter((m) => m.host.trim());
+    if (this.state.onDevice()) {
+      this.p.execution = 'host';
+      if (!this.p.mounts.length) {
+        const slug = this.p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+        this.p.mounts = [{ ...blankMount(0), host: this.state.deviceFolder(slug || this.p.id) }];
+      }
+    }
     this.store.save(this.p);
     this.ref.close(this.p);
   }

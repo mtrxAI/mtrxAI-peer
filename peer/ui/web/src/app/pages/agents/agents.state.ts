@@ -15,27 +15,34 @@ export interface AgentInfo {
   default_approval?: string;
   default_network?: string;
   link_peer_id?: string;
+  /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
+  device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
-  execution?: { default?: string; host_available?: boolean };
+  /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
   updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
+  /** Runs on the computer without "Protect this computer". */
+  unprotected?: boolean;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
   id: string; title: string; status: string; depth: number; task?: string; effort?: string; model: string; route_note?: string;
   description?: string; result?: string; error?: string; tool_calls?: number; started_at?: number; finished_at?: number; children?: PlanNode[];
 }
+/** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
+export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
   key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; task_id?: string | null;
-  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean;
+  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
   next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
 }
-export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; }
+export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; approvals?: 'on' | 'off' | 'locked'; }
 
 export const blankMount = (i: number): Mount => ({ host: '', container: i === 0 ? '/workspace' : '/workspace' + i, mode: 'rw' });
 
@@ -50,10 +57,34 @@ export class AgentsState {
   readonly remotes = signal<Remote[]>([]);
   readonly info = signal<AgentInfo | null>(null);
   readonly infoError = signal('');
+  /** The target has no containers (a phone): container options are hidden and folders live in the app's own folder. */
+  readonly onDevice = computed(() => this.info()?.execution?.container_supported === false);
+  /** Sessions that run directly on the target computer are confined to their folders. */
+  readonly hostProtected = computed(() => !!this.info()?.execution?.host_protection);
+  /** Sessions can go without the protection one by one; only on the computer itself. */
+  readonly mayUnprotect = computed(() => this.hostProtected() && !this.isRemote());
+  private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
   readonly models = signal<string[]>([]);
   readonly error = signal('');
+
+  /** Folder as shown to the user: its name inside the app folder on a phone, the full path elsewhere. */
+  folderLabel(host: string): string {
+    const root = this.deviceRoot();
+    if (!this.onDevice() || !root) return host;
+    return host === root ? 'All agent files' : host.startsWith(root + '/') ? host.slice(root.length + 1) : host;
+  }
+  /** Path of a named folder on a phone. The peer creates it on first use. */
+  deviceFolder(name: string): string {
+    const n = name.replace(/^[\/.\s]+/, '');
+    return n ? this.deviceRoot() + '/' + n : '';
+  }
+
+  /** First folder of a new session or schedule. */
+  firstMount(): Mount {
+    return { ...blankMount(0), host: this.onDevice() ? this.deviceFolder('workspace') : this.info()?.allowed_mount_roots?.[0] ?? '' };
+  }
 
   // open session
   readonly current = signal<SessionMeta | null>(null);
@@ -234,11 +265,13 @@ export class AgentsState {
       case 'tool_result': { const it = this.toolIndex.get(ev.call_id); if (it) { it.output = ev.output; it.ok = ev.ok; } break; }
       case 'approval_required': {
         const it = this.toolIndex.get(ev.call_id);
-        if (it) { it.pending = true; it.open = true; }
+        if (it) { it.pending = true; it.change = ev.change ?? null; it.challenge = ev.challenge; it.open = !it.change; }
+        if (live && ev.change?.owner_only && this.isRemote()) void this.refreshInfo();
         if (live && navigator.vibrate) navigator.vibrate(120);
         break;
       }
-      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; } break; }
+      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device; it.pin = ''; } break; }
+      case 'session_updated': if (live) void this.reloadCurrent(); break;
       case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
       case 'context':
@@ -256,6 +289,16 @@ export class AgentsState {
     }
   }
 
+  /** The agent changed its own folders, model, ... */
+  private async reloadCurrent() {
+    const id = this.current()?.id;
+    if (!id) return;
+    try {
+      const d = await this.api<{ session: SessionMeta }>('GET', '/api/client/agent/sessions/' + id);
+      if (this.current()?.id === id) this.current.set(d.session);
+    } catch { /* shown again with the next reload */ }
+  }
+
   pickPlan(i: number) {
     this.planIdx.set(i);
     this.planPinned = i !== this.plans().length - 1;
@@ -270,8 +313,22 @@ export class AgentsState {
     if (this.isRemote()) this.startPolling(false);
   }
 
+  async setProtection(on: boolean) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + this.current()!.id + '/protection', { protected: on });
+    this.current.set(d.session);
+  }
+
+  /** An approval that needs this device's PIN, because the agent runs on another peer. */
+  needsPin(it: Item): boolean { return !!it.change?.owner_only && this.isRemote(); }
+
+  /** What the target allows may have changed on it since the page was opened. */
+  async refreshInfo() {
+    try { this.info.set(await this.api<AgentInfo>('GET', '/api/client/agent/info')); } catch { /* keep the last answer */ }
+  }
+
   async approve(it: Item, ok: boolean, always = false) {
-    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always });
+    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always, challenge: it.challenge, pin: ok && it.pin ? it.pin : undefined });
+    it.pin = '';
     it.pending = false;
     it.approved = ok;
     this.items.update((l) => l.slice());
@@ -309,6 +366,7 @@ export class AgentsState {
     await this.loadDevices();
     return d.code;
   }
+  async setApprovalPin(id: string, pin: string | null) { await api('PUT', '/api/client/agent/devices/' + id + '/approval-pin', { pin }); await this.loadDevices(); }
   async revokeDevice(id: string) { await api('DELETE', '/api/client/agent/devices/' + id); await this.loadDevices(); }
   async addRemote(code: string): Promise<string> {
     const d = await api<{ remote: Remote; warning?: string }>('POST', '/api/client/agent/remotes', { code });
@@ -424,6 +482,27 @@ export class AgentsState {
 }
 
 // ---------- pure helpers ----------
+/** Tools agents use to read and change their own configuration. */
+const SELF_TOOLS = 'mcp__mtrxai__';
+
+function selfToolSummary(it: Item): string {
+  const a = it.args || {};
+  switch (it.name!.slice(SELF_TOOLS.length)) {
+    case 'get_configuration': return 'Read configuration: ' + (a['section'] || 'session');
+    case 'add_folder': return 'Use folder ' + (a['path'] || '') + (a['mode'] === 'rw' ? '' : ' (read-only)');
+    case 'remove_folder': return 'Remove folder ' + (a['path'] || '');
+    case 'update_session': return 'Change this session';
+    case 'update_settings': return 'Change agent settings';
+    case 'save_mcp_server': return 'Save MCP server ' + (a['name'] || '');
+    case 'save_model_profile': return 'Save model profile ' + (a['name'] || '');
+    case 'save_skill': return 'Save skill ' + (a['name'] || '');
+    case 'update_schedule': return 'Change scheduled task';
+    case 'start_session': return 'Start session ' + (a['title'] || a['prompt'] || '');
+    case 'remove': return 'Remove ' + String(a['kind'] || '').replace(/_/g, ' ') + ' ' + (a['id'] || '');
+    default: return it.name!;
+  }
+}
+
 export function toolSummary(it: Item): string {
   const a = it.args || {};
   switch (it.name) {
@@ -439,6 +518,7 @@ export function toolSummary(it: Item): string {
     case 'load_skill': return 'Use skill ' + (a['name'] || '');
     case 'schedule_task': return 'Schedule "' + (a['name'] || a['prompt'] || '') + '"';
     default: {
+      if (it.name?.startsWith(SELF_TOOLS)) return selfToolSummary(it);
       if (!it.name?.startsWith('mcp__')) return it.name || '';
       const p = it.name.split('__');
       return 'MCP ' + p[1] + ' → ' + p.slice(2).join('__');
@@ -455,6 +535,7 @@ export function toolDetail(it: Item): string {
 }
 
 export function toolIcon(name?: string): string {
+  if (name?.startsWith(SELF_TOOLS)) return name.endsWith('_folder') ? 'folder' : 'tune';
   switch (name) {
     case 'bash': return 'terminal';
     case 'read_file': case 'list_dir': case 'find_files': return 'folder_open';
@@ -467,7 +548,7 @@ export function toolIcon(name?: string): string {
   }
 }
 
-export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting sandbox…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
+export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
 export const TASK_STATUS: Record<string, string> = { pending: 'Waiting', planning: 'Planning…', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' };
 
 export function scheduleText(t: Schedule): string {
