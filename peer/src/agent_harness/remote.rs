@@ -164,6 +164,9 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
     {
         return true;
     }
+    if p == "/api/client/agent/keep-awake" {
+        return m == "GET" || m == "POST";
+    }
     if p == "/api/client/agent/schedules" {
         return m == "GET" || m == "POST";
     }
@@ -269,6 +272,12 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
         if !policy::can_serve(&cfg, task) {
             return control_error(503, &format!("{} is not available on this peer", task.model()));
         }
+    }
+
+    if authenticated {
+        // Choosing how long to stay awake is not work by itself.
+        let acts = !env.method.eq_ignore_ascii_case("GET") && !env.path.ends_with("/keep-awake");
+        h.keep_awake_for_device(acts);
     }
 
     let url = format!("{}{}", h.local_base_url(), env.path);
@@ -750,6 +759,9 @@ mod tests {
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));
         assert!(remote_route_allowed("GET", "/api/client/agent/browse?path=/a", true));
+        assert!(remote_route_allowed("POST", "/api/client/agent/keep-awake", true));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/keep-awake", true), "the mode is set on the computer");
+        assert!(!remote_route_allowed("POST", "/api/client/agent/keep-awake", false));
         assert!(!remote_route_allowed("GET", "/api/client/agent/devices", true));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/devices/d/approval-pin", true));
         let sneaky = r"http://peer/api/client/agent/schedules/%2e%2e\%2e%2e\settings";

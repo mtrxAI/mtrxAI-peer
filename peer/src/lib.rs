@@ -41,6 +41,7 @@ pub mod proxy_e2ee;
 pub mod sealed_cell;
 pub mod security;
 pub mod shared;
+pub mod sleep_lock;
 pub mod swarm_manager;
 pub mod token_usage;
 pub mod tx_db;
@@ -572,6 +573,7 @@ pub async fn run() -> anyhow::Result<()> {
     // Personal device link (phone ↔ desktop agent control), independent of clusters/swarms.
     agent_harness::link::spawn((*proxy_state).clone());
     agent_harness::schedule::spawn((*proxy_state).clone());
+    agent_harness::keep_awake::spawn(agent_harness::harness(&proxy_state));
 
     let proxy_state_for_server = (*proxy_state).clone();
     let sidecar_state = proxy_state.clone();

@@ -98,7 +98,7 @@ const emptyImport = (): ImportForm => ({
 /** Agent config keys edited by the form; anything else the peer returns is kept and shown as JSON. */
 const AGENT_FORM_KEYS = new Set(['enabled', 'self_configuration', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
   'cpu_limit', 'pids_limit', 'allowed_mount_roots', 'default_approval', 'max_steps', 'command_timeout_secs', 'default_model', 'system_prompt_extra',
-  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'paired_devices', 'remotes']);
+  'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'keep_awake', 'paired_devices', 'remotes']);
 
 const TABS = [
   { id: 'general', label: 'General', icon: 'tune', desktop: false },

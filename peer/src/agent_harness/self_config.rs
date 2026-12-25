@@ -40,6 +40,7 @@ const SETTINGS_KEYS: &[&str] = &[
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
     "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs",
+    "keep_awake",
 ];
 
 /// API keys inside the settings, next to the URL they are sent to.

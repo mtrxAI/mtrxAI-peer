@@ -9,6 +9,7 @@ pub mod api;
 pub mod approval;
 pub mod config;
 pub mod context;
+pub mod keep_awake;
 pub mod link;
 pub mod mcp;
 pub mod mounts;
@@ -85,6 +86,7 @@ pub struct AgentHarness {
     pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
     /// Wrong approval PINs in a row, per paired device.
     pin_failures: tokio::sync::Mutex<HashMap<String, u32>>,
+    keep_awake: keep_awake::KeepAwake,
     /// Last container CLI that answered (cleared when the settings change or it stops working).
     container_cli: RwLock<Option<runtime::ContainerCli>>,
 }
@@ -148,6 +150,7 @@ impl AgentHarness {
                 .unwrap_or_default(),
             nonces: tokio::sync::Mutex::new(HashMap::new()),
             pin_failures: tokio::sync::Mutex::new(HashMap::new()),
+            keep_awake: Default::default(),
             container_cli: RwLock::new(None),
         }
     }

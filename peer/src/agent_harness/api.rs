@@ -70,6 +70,7 @@ pub fn router(state: ProxyState) -> Router {
         )
         .route("/api/client/agent/schedules/:id/run", post(run_schedule))
         .route("/api/client/agent/skills", get(get_skills))
+        .route("/api/client/agent/keep-awake", get(get_keep_awake).post(post_keep_awake))
         .route("/api/client/agent/pairing", post(post_pairing))
         .route("/api/client/agent/devices", get(get_devices))
         .route("/api/client/agent/devices/:id", delete(delete_device))
@@ -209,6 +210,7 @@ async fn put_config(
     h.save_config(cfg.clone())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    h.update_keep_awake().await;
     // What this peer offers may have changed: announce it again.
     state.bump_cluster_state();
     Ok(Json(redacted_config(&cfg)))
@@ -434,6 +436,21 @@ async fn post_pairing(
         "name": device.name,
         "expires_in_secs": 1800,
     })))
+}
+
+/// Whether this computer is kept from suspending, and why.
+async fn get_keep_awake(State(state): State<ProxyState>) -> ApiResult {
+    Ok(Json(json!(harness(&state).update_keep_awake().await)))
+}
+
+#[derive(Deserialize)]
+struct HoldBody {
+    /// Stay awake for this long; 0 lets the computer sleep when nothing needs it.
+    minutes: u64,
+}
+
+async fn post_keep_awake(State(state): State<ProxyState>, Json(b): Json<HoldBody>) -> ApiResult {
+    Ok(Json(json!(harness(&state).hold_awake(b.minutes).await.map_err(bad)?)))
 }
 
 async fn get_devices(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {

@@ -184,6 +184,8 @@
     @if (state.error()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.error() }}</div> }
 
 
+    @if (state.isRemote()) { <app-keep-awake-strip /> }
+
     <mat-tab-group [selectedIndex]="topTab()" (selectedIndexChange)="onTopTab($event)" animationDuration="0ms" mat-stretch-tabs="false">
       <mat-tab label="Projects">
         <div class="tab">
@@ -272,6 +274,7 @@
                 } @empty { <p class="small muted">No devices yet.</p> }
               </div>
             </mat-card>
+            <app-keep-awake-card />
           }
           <mat-card appearance="outlined" class="panel">
             <div class="panel-head"><h3>{{ state.mobile ? 'Control your desktop from this phone' : 'Drive another peer from here' }}</h3></div>

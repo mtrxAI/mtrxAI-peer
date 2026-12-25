@@ -24,6 +24,7 @@ import {
 import { NewSessionDialog } from './new-session-dialog';
 import { ProjectDialog } from './project-dialog';
 import { AgentProject, ProjectsStore, UNSORTED } from './projects';
+import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
 import { MarkdownPipe } from '../../shared/markdown';
 import { EmptyState } from '../../shared/empty-state';
@@ -36,7 +37,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
