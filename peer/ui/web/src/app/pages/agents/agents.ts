@@ -338,6 +338,25 @@ export class AgentsPage implements OnInit, OnDestroy {
     } catch (e) { this.pairMsg.set(errMsg(e)); }
   }
 
+  readonly pinFor = signal<string | null>(null);
+  newPin = '';
+
+  approvalsLabel(a?: string): string {
+    if (a === 'on') return 'May approve changes to this peer, with its PIN.';
+    if (a === 'locked') return 'Too many wrong PINs: approving changes to this peer is blocked.';
+    return 'Changes to this peer that agents ask for can only be approved here.';
+  }
+
+  editPin(id: string | null) { this.newPin = ''; this.pinFor.set(id); }
+
+  async savePin(id: string) {
+    if (await this.notify.run(() => this.state.setApprovalPin(id, this.newPin), 'Approval PIN saved. Enter it on the device when it approves a change.')) this.editPin(null);
+  }
+
+  async removePin(id: string) {
+    await this.notify.run(() => this.state.setApprovalPin(id, null), 'Changes to this peer can now only be approved here');
+  }
+
   async revoke(id: string) {
     if (!(await this.notify.confirm({ title: 'Revoke this device?', message: 'It will no longer be able to control this peer.', confirm: 'Revoke', danger: true }))) return;
     await this.notify.run(() => this.state.revokeDevice(id));

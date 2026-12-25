@@ -30,6 +30,8 @@ pub struct SandboxSpec {
     pub container_name: String,
     pub session_id: String,
     pub image: String,
+    /// State of an earlier container of this session, used instead of `image` while it exists.
+    pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
     /// Container path, or the host folder for host sessions.
@@ -322,7 +324,12 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
         // Stale container (e.g. a mount source vanished): recreate.
         let _ = remove(cli, &spec.container_name).await;
     }
-    let args = run_args(spec, cli.flavor);
+    let args = match &spec.saved_image {
+        Some(saved) if image_exists(cli, saved).await => {
+            run_args(&SandboxSpec { image: saved.clone(), ..spec.clone() }, cli.flavor)
+        }
+        _ => run_args(spec, cli.flavor),
+    };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // First run may pull the image.
     let out = run_cli(cli, &arg_refs, Duration::from_secs(900)).await?;
@@ -349,6 +356,30 @@ pub async fn remove(cli: &ContainerCli, container: &str) -> Result<(), String> {
     } else {
         Err(first_line(&out.stderr).unwrap_or_default())
     }
+}
+
+async fn image_exists(cli: &ContainerCli, image: &str) -> bool {
+    run_cli(cli, &["image", "inspect", "-f", "{{.Id}}", image], Duration::from_secs(15))
+        .await
+        .is_ok_and(|o| o.success())
+}
+
+/// Save a container's own files (not its mounts) as an image, so a new container can continue
+/// from there. `None` when the container does not exist.
+pub async fn snapshot(cli: &ContainerCli, container: &str) -> Result<Option<String>, String> {
+    let image = format!("{container}:saved");
+    let out = run_cli(cli, &["commit", container, &image], Duration::from_secs(600)).await?;
+    if out.success() {
+        Ok(Some(image))
+    } else if is_missing_container(&out.stderr) {
+        Ok(None)
+    } else {
+        Err(format!("the sandbox could not be saved: {}", first_line(&out.stderr).unwrap_or_default()))
+    }
+}
+
+pub async fn remove_image(cli: &ContainerCli, image: &str) {
+    let _ = run_cli(cli, &["rmi", image], Duration::from_secs(60)).await;
 }
 
 pub async fn stop(cli: &ContainerCli, container: &str) -> Result<(), String> {
@@ -442,6 +473,7 @@ mod tests {
             container_name: container_name_for("abc-123"),
             session_id: "abc-123".into(),
             image: "node:22-bookworm".into(),
+            saved_image: None,
             network: "none".into(),
             mounts: vec![
                 MountSpec { host: "/src".into(), container: "/workspace".into(), mode: MountMode::Rw },

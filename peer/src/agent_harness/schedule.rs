@@ -198,7 +198,7 @@ pub async fn list(h: &AgentHarness) -> Vec<ScheduledTask> {
     h.schedules.read().await.clone()
 }
 
-fn mount_requests(mounts: &[MountSpec]) -> Vec<MountRequest> {
+pub(super) fn mount_requests(mounts: &[MountSpec]) -> Vec<MountRequest> {
     mounts
         .iter()
         .map(|m| MountRequest::Object {

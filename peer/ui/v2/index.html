@@ -2334,12 +2334,15 @@
                       <pre class="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-300" x-text="toolDetail(row.it)"></pre>
                       <pre x-show="row.it.output !== null" class="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-black/40 p-2 font-mono text-[11px] text-slate-400" x-text="row.it.output"></pre>
                     </div>
+                    <pre x-show="row.it.pending && row.it.change" class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded border border-amber-500/30 p-2 text-[11px] text-slate-100" x-text="changeText(row.it)"></pre>
                     <div x-show="row.it.pending" class="mt-2 flex flex-wrap gap-2">
-                      <button type="button" class="rounded bg-green-600 px-3 py-1 text-xs font-medium text-white" @click="approve(row.it, true)">Approve</button>
+                      <input type="password" autocomplete="off" x-show="needsPin(row.it) && canApprove(row.it)" x-model="row.it.pin" placeholder="Approval PIN" class="w-32 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs">
+                      <button type="button" x-show="canApprove(row.it)" :disabled="needsPin(row.it) && !row.it.pin" class="rounded bg-green-600 px-3 py-1 text-xs font-medium text-white" @click="approve(row.it, true)">Approve</button>
                       <button type="button" class="rounded bg-slate-700 px-3 py-1 text-xs text-slate-100" @click="approve(row.it, false)">Deny</button>
-                      <button type="button" class="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300" @click="approve(row.it, true, true)">Approve all in this session</button>
+                      <button type="button" x-show="!row.it.change" class="rounded border border-slate-600 px-3 py-1 text-xs text-slate-300" @click="approve(row.it, true, true)">Approve all in this session</button>
                     </div>
-                    <div x-show="row.it.approved === false" class="mt-1 text-[11px] text-slate-500">Denied</div>
+                    <div x-show="row.it.approved === false" class="mt-1 text-[11px] text-slate-500" x-text="'Denied' + (row.it.by_device ? ' on ' + row.it.by_device : '')"></div>
+                    <div x-show="row.it.approved && row.it.by_device" class="mt-1 text-[11px] text-slate-500" x-text="'Approved on ' + row.it.by_device"></div>
                   </div>
                 </div>
               </template>
@@ -2456,6 +2459,7 @@
             <template x-if="settings">
               <div class="space-y-3">
                 <label class="flex items-center gap-2"><input type="checkbox" x-model="settings.enabled" /> Enable coding agents</label>
+                <label class="flex items-center gap-2"><input type="checkbox" x-model="settings.self_configuration" /> Agents can ask to change their configuration (you approve every change)</label>
                 <label class="block text-xs text-slate-400">Allowed mount roots (one host folder per line; required for paired devices)
                   <textarea x-model="settingsRoots" rows="3" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" placeholder="/home/me/projects"></textarea>
                 </label>
@@ -2611,6 +2615,7 @@
                   <div class="flex items-center gap-2 rounded bg-slate-800/50 px-2 py-1.5 text-xs">
                     <span class="flex-1 truncate" x-text="d.name"></span>
                     <span class="text-slate-500" x-text="d.claimed ? ('last seen ' + fmtTime(d.last_seen_at)) : 'waiting for first use'"></span>
+                    <button type="button" class="text-slate-300 hover:text-white" @click="setApprovalPin(d)" x-text="d.approvals === 'on' ? 'Change PIN' : (d.approvals === 'locked' ? 'PIN blocked, set again' : 'Set approval PIN')"></button>
                     <button type="button" class="text-red-300 hover:text-red-200" @click="revokeDevice(d.device_id)">Revoke</button>
                   </div>
                 </template>

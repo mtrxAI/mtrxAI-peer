@@ -37,10 +37,27 @@ pub const PAIRING_PREFIX: &str = "mtrxai-pair:";
 pub const REMOTE_DEVICE_HEADER: &str = "x-mtrxai-remote-device";
 /// Value of [`REMOTE_DEVICE_HEADER`] for cluster and swarm members.
 pub const NETWORK_CALLER: &str = "network";
+/// Header proving that [`REMOTE_DEVICE_HEADER`] was set by [`handle_control`] after it verified the
+/// call, and not by another program that can reach the local API.
+pub const LINK_PROOF_HEADER: &str = "x-mtrxai-link-proof";
+static LINK_PROOF: Lazy<String> = Lazy::new(random_secret);
 const MAX_CLOCK_SKEW_SECS: u64 = 300;
 /// Unclaimed pairing codes expire.
 const PAIRING_TTL_SECS: u64 = 30 * 60;
 const REMOTE_CALL_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The paired device a local API call was replayed for; `None` for this computer's own user
+/// interface. An error when the call only claims to come from a device.
+pub fn verified_device(headers: &axum::http::HeaderMap) -> Result<Option<String>, String> {
+    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok());
+    if !headers.contains_key(REMOTE_DEVICE_HEADER) {
+        return Ok(None);
+    }
+    match (get(REMOTE_DEVICE_HEADER), get(LINK_PROOF_HEADER)) {
+        (Some(d), Some(p)) if p == LINK_PROOF.as_str() => Ok(Some(d.to_string())),
+        _ => Err("this call did not come through the device link".into()),
+    }
+}
 
 pub fn is_control_path(path: &str) -> bool {
     path == CONTROL_PATH
@@ -119,6 +136,11 @@ pub fn random_secret() -> String {
 pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bool {
     let p = path.split('?').next().unwrap_or("");
     if p.contains("..") || p.contains("//") {
+        return false;
+    }
+    // The URL parser also resolves `%2e%2e`, turns `\` into `/` and drops tabs and newlines: only
+    // accept a path that it leaves as it is, or the call would reach another route than checked.
+    if !reqwest::Url::parse(&format!("http://peer{path}")).is_ok_and(|u| u.path() == p) {
         return false;
     }
     let m = method.to_ascii_uppercase();
@@ -255,7 +277,8 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
     let mut req = h
         .http
         .request(method, url)
-        .header(REMOTE_DEVICE_HEADER, device_id.clone().unwrap_or_else(|| NETWORK_CALLER.into()));
+        .header(REMOTE_DEVICE_HEADER, device_id.clone().unwrap_or_else(|| NETWORK_CALLER.into()))
+        .header(LINK_PROOF_HEADER, LINK_PROOF.as_str());
     if let (true, Some(c)) = (authenticated, &env.ceiling) {
         req = req.header(policy::DATA_CEILING_HEADER, policy::Ceiling::decode(c).encode());
     }
@@ -387,6 +410,7 @@ pub async fn create_pairing(state: &ProxyState, device_name: Option<String>) -> 
         last_seen_at: None,
         claimed: false,
         link_peer_id: None,
+        approval_pin: None,
     };
     let payload = PairingPayload {
         v: 2,
@@ -727,6 +751,12 @@ mod tests {
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));
         assert!(remote_route_allowed("GET", "/api/client/agent/browse?path=/a", true));
         assert!(!remote_route_allowed("GET", "/api/client/agent/devices", true));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/devices/d/approval-pin", true));
+        let sneaky = r"http://peer/api/client/agent/schedules/%2e%2e\%2e%2e\settings";
+        assert_eq!(reqwest::Url::parse(sneaky).unwrap().path(), "/api/client/settings");
+        for hidden in [r"%2e%2e\%2e%2e\settings", "%2E%2E", r"a\b", ".\t./x", "x#y"] {
+            assert!(!remote_route_allowed("PUT", &format!("/api/client/agent/schedules/{hidden}"), true), "{hidden}");
+        }
         assert!(!remote_route_allowed("POST", "/api/client/agent/pairing", true));
         assert!(!remote_route_allowed("GET", "/api/client/settings", true));
         assert!(!remote_route_allowed("GET", "/api/client/agent/sessions/../../settings", true));

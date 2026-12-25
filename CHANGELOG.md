@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - Usage reports to the lobby carry a receipt signed with the peer's device key, for both consumer and provider (clusters only).
+- Agents can read their own configuration and ask to change it through a built-in MCP server (`mtrxai`): add a folder, switch model, connect an MCP server, save a skill, change settings and more. You approve every change, also in sessions that run without asking. It can be turned off in Settings. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#agents-changing-their-own-configuration).
+- A paired phone can approve everything an agent asks for on the computer, including changes to its settings. Every approval is signed, tied to one request and usable once; changes beyond the session also need an approval PIN that you set per device on the computer. The session shows which device answered. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#approving-from-a-paired-device).
 - **Camera vision GPU acceleration** (`vision.accelerator`, default `auto`): DirectML on Windows, CUDA 12 on Linux/Windows with NVIDIA (CUDA/cuDNN libraries downloaded on Linux when missing), CoreML on Mac, ROCm/MIGraphX/OpenVINO with a custom ONNX Runtime; automatic CPU fallback with the reason shown in Settings, download progress.
 - More camera models: RF-DETR Small/Medium/Large (int8 and fp32), D-FINE S/M; PP-OCRv5 Latin (Italian, French, German…), Chinese/English/Japanese, Cyrillic, Korean and the server model.
 - **Custom vision models**: import ONNX detectors (DETR family or YOLO-style, format and class names detected from the file) and PaddleOCR recognizers by upload or link; delete imports or free the space of downloaded models (`/api/client/vision/{uploads,models}`).
@@ -31,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Lobby reachability probe uses `/api/public/config` instead of `/api/public/clusters`.
 - Lobby monitor skips HTTP probes while any cluster WebSocket is up, and backs off to 60s when HTTP succeeds.
 - Dashboard status path refreshes service credits at most once per minute and skips swarm-only mode.
+
+### Security
+- Approvals from paired devices must name the exact request they answer; update the app on the phone together with the computer.
+- Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
 - Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
