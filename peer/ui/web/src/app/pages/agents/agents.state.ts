@@ -16,7 +16,8 @@ export interface AgentInfo {
   default_network?: string;
   link_peer_id?: string;
   multi_model_profiles?: MultiModelProfile[];
-  execution?: { default?: string; host_available?: boolean };
+  /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
@@ -50,10 +51,30 @@ export class AgentsState {
   readonly remotes = signal<Remote[]>([]);
   readonly info = signal<AgentInfo | null>(null);
   readonly infoError = signal('');
+  /** The target has no containers (a phone): container options are hidden and folders live in the app's own folder. */
+  readonly onDevice = computed(() => this.info()?.execution?.container_supported === false);
+  private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
   readonly models = signal<string[]>([]);
   readonly error = signal('');
+
+  /** Folder as shown to the user: its name inside the app folder on a phone, the full path elsewhere. */
+  folderLabel(host: string): string {
+    const root = this.deviceRoot();
+    if (!this.onDevice() || !root) return host;
+    return host === root ? 'All agent files' : host.startsWith(root + '/') ? host.slice(root.length + 1) : host;
+  }
+  /** Path of a named folder on a phone. The peer creates it on first use. */
+  deviceFolder(name: string): string {
+    const n = name.replace(/^[\/.\s]+/, '');
+    return n ? this.deviceRoot() + '/' + n : '';
+  }
+
+  /** First folder of a new session or schedule. */
+  firstMount(): Mount {
+    return { ...blankMount(0), host: this.onDevice() ? this.deviceFolder('workspace') : this.info()?.allowed_mount_roots?.[0] ?? '' };
+  }
 
   // open session
   readonly current = signal<SessionMeta | null>(null);
@@ -467,7 +488,7 @@ export function toolIcon(name?: string): string {
   }
 }
 
-export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting sandbox…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
+export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
 export const TASK_STATUS: Record<string, string> = { pending: 'Waiting', planning: 'Planning…', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' };
 
 export function scheduleText(t: Schedule): string {

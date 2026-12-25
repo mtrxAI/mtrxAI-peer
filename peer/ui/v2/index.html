@@ -2089,7 +2089,7 @@
             <div x-show="infoError" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
               <span x-text="(isRemote() ? targetName() + ' is not reachable: ' : '') + infoError"></span>
             </div>
-            <div x-show="info && !info.docker.available" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            <div x-show="info && !info.docker.available && !onDevice()" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
               No container engine (Docker, Podman or nerdctl) is reachable on <span x-text="targetName()"></span>: <span x-text="info && info.docker.error"></span>.
               <span x-show="hostAvailable()">Container sessions won't start; you can still run sessions directly on this computer (choose it when creating a session).</span>
               <span x-show="!hostAvailable()">Agent sessions need a container engine to run their sandbox<span x-show="!isRemote()">, or enable running directly on this computer in Settings</span>.</span>
@@ -2203,13 +2203,13 @@
                   <option value="read_only">Read-only</option>
                 </select>
               </label>
-              <label class="block text-xs text-slate-400">Network
+              <label x-show="!onDevice()" class="block text-xs text-slate-400">Network
                 <select x-model="form.network" :disabled="form.execution === 'host'" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm disabled:opacity-50">
                   <option value="bridge">Internet (bridge)</option>
                   <option value="none">No network</option>
                 </select>
               </label>
-              <label class="col-span-2 block text-xs text-slate-400">Run in
+              <label x-show="!onDevice()" class="col-span-2 block text-xs text-slate-400">Run in
                 <select x-model="form.execution" class="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm">
                   <option value="container" x-text="'Isolated container' + (engineLabel() ? ' (' + engineLabel() + ')' : ' (no engine found)')"></option>
                   <option value="host" :disabled="!hostAvailable()">Directly on this computer (no sandbox)</option>
@@ -2222,7 +2222,7 @@
             <button type="button" class="text-[11px] text-slate-500 hover:text-slate-300" @click="form.advanced = !form.advanced">Advanced</button>
             <div x-show="form.advanced" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input x-model="form.title" placeholder="Title (optional)" class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm" />
-              <input x-model="form.image" :placeholder="'Image (default ' + ((info && info.default_image) || '') + ')'" class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" />
+              <input x-show="!onDevice()" x-model="form.image" :placeholder="'Image (default ' + ((info && info.default_image) || '') + ')'" class="rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs" />
             </div>
             <div class="flex items-end gap-2">
               <textarea x-model="form.prompt" rows="3" placeholder="What should the agent do? (optional)" class="min-w-0 flex-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1.5 text-sm"></textarea>

@@ -7,7 +7,7 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
-import { AgentsState, Mount, blankMount } from './agents.state';
+import { AgentsState, blankMount } from './agents.state';
 import { AgentProject, ProjectsStore } from './projects';
 import { MountsEditor } from './mounts-editor';
 import { Notify } from '../../core/notify';
@@ -26,7 +26,7 @@ import { Notify } from '../../core/notify';
 
       <section>
         <h3>Folders and access</h3>
-        <app-mounts-editor [mounts]="p.mounts" />
+        <app-mounts-editor [mounts]="p.mounts" placeholder="Named after the project" />
       </section>
 
       <section>
@@ -38,14 +38,18 @@ import { Notify } from '../../core/notify';
               <mat-option value="auto">Run everything without asking</mat-option>
               <mat-option value="read_only">Read-only</mat-option>
             </mat-select></mat-form-field>
-          <mat-form-field><mat-label>Network</mat-label>
-            <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host'">
-              <mat-option value="bridge">Internet access</mat-option>
-              <mat-option value="none">No network</mat-option>
-            </mat-select></mat-form-field>
+          @if (!state.onDevice()) {
+            <mat-form-field><mat-label>Network</mat-label>
+              <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host'">
+                <mat-option value="bridge">Internet access</mat-option>
+                <mat-option value="none">No network</mat-option>
+              </mat-select></mat-form-field>
+          }
         </div>
+        @if (state.onDevice()) { <div class="warnbox">Commands run on this phone with the app's own permissions and no sandbox. File tools stay inside the folders above, but a shell command could reach the app's other data, so keep approvals on unless you trust the task.</div> }
       </section>
 
+      @if (!state.onDevice()) {
       <section>
         <h3>Sandbox</h3>
         <div class="two">
@@ -63,6 +67,7 @@ import { Notify } from '../../core/notify';
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
       </section>
+      }
 
       <section>
         <h3>Models</h3>
@@ -133,9 +138,9 @@ export class ProjectDialog {
     ? structuredClone(this.data.project)
     : {
         id: this.store.newId(), name: '', description: '', created_at: Math.floor(Date.now() / 1000),
-        mounts: [{ ...blankMount(0), host: this.state.info()?.allowed_mount_roots?.[0] ?? '' } as Mount],
+        mounts: [this.state.onDevice() ? blankMount(0) : this.state.firstMount()],
         image: '', network: (this.state.info()?.default_network as 'bridge' | 'none') || 'bridge',
-        execution: this.state.info()?.execution ? 'container' : undefined,
+        execution: this.state.onDevice() ? 'host' : this.state.info()?.execution ? 'container' : undefined,
         approval_mode: this.state.info()?.default_approval || 'ask_writes',
         model: this.state.info()?.default_model || '', multi_model: '',
       };
@@ -154,6 +159,13 @@ export class ProjectDialog {
   save() {
     this.p.name = this.p.name.trim();
     this.p.mounts = this.p.mounts.filter((m) => m.host.trim());
+    if (this.state.onDevice()) {
+      this.p.execution = 'host';
+      if (!this.p.mounts.length) {
+        const slug = this.p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+        this.p.mounts = [{ ...blankMount(0), host: this.state.deviceFolder(slug || this.p.id) }];
+      }
+    }
     this.store.save(this.p);
     this.ref.close(this.p);
   }

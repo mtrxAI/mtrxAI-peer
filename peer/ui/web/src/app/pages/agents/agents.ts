@@ -120,7 +120,6 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.state.init();
     this.state.setActive(true);
     await this.state.refresh();
-    if (this.state.mobile && !this.state.remotes().length && !this.projects.openId()) this.onTopTab(1);
   }
 
   ngOnDestroy() {
@@ -159,7 +158,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     void (async () => {
       if (!this.state.models().length) await this.state.loadModels();
       this.sched.model ||= this.state.info()?.default_model || this.state.models()[0] || '';
-      this.schedMounts[0].host ||= this.state.info()?.allowed_mount_roots?.[0] ?? '';
+      this.schedMounts[0].host ||= this.state.firstMount().host;
     })();
   }
 
@@ -188,10 +187,10 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
   approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
   folderText(p: AgentProject) {
-    return p.mounts.map((m) => m.host + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
+    return p.mounts.map((m) => this.state.folderLabel(m.host) + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
   }
   projSummary(p: AgentProject) {
-    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     return [this.modelLabel(p), folders || 'no folders', p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
   }
 
@@ -227,7 +226,7 @@ export class AgentsPage implements OnInit, OnDestroy {
 
   async remove(s: SessionMeta, ev?: Event) {
     ev?.stopPropagation();
-    if (!(await this.notify.confirm({ title: 'Delete this session?', message: 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
+    if (!(await this.notify.confirm({ title: 'Delete this session?', message: this.state.onDevice() ? 'Files in its folders stay on the phone.' : 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
     await this.notify.run(() => this.state.deleteSession(s.id), 'Session deleted');
   }
 

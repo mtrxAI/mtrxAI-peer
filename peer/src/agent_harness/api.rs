@@ -128,6 +128,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let remote = remote_device(&headers).is_some();
     let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
+    let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let peer_id = state.client_config.read().await.peer_id.clone();
     let has_remote_speech = cfg.speech.use_paired_remotes && !cfg.remotes.is_empty()
         || !cfg.speech.remote_peers.is_empty();
@@ -141,7 +142,11 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             Err(e) => json!({"available": false, "error": e}),
         },
         "execution": {
-            "default": cfg.default_execution,
+            "default": super::effective_execution(cfg.default_execution),
+            // False on phones: the UI hides every container option.
+            "container_supported": workspace.is_none(),
+            // The only folder agents may use there.
+            "workspace_root": workspace,
             "host_allowed": host_allowed,
             "host_available": host_allowed && host_shell.is_ok(),
             "host_error": host_shell.as_ref().err(),
@@ -151,7 +156,10 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "default_network": cfg.default_network,
         "default_approval": cfg.default_approval,
         "default_model": cfg.default_model,
-        "allowed_mount_roots": cfg.allowed_mount_roots,
+        "allowed_mount_roots": match &workspace {
+            Some(w) => vec![w.to_string_lossy().to_string()],
+            None => cfg.allowed_mount_roots.clone(),
+        },
         "approval_modes": ["auto", "ask_writes", "read_only"],
         "mcp_servers": cfg.mcp_servers.iter().filter(|m| m.enabled).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "multi_model_profiles": cfg.multi_model_profiles,
@@ -398,7 +406,10 @@ struct BrowseQuery {
 /// Directory picker limited to allowed mount roots (used by the phone to choose folders).
 async fn get_browse(State(state): State<ProxyState>, Query(q): Query<BrowseQuery>) -> ApiResult {
     let h = harness(&state);
-    let roots = h.config.read().await.allowed_mount_roots.clone();
+    let roots = match super::device_workspace().map_err(bad)? {
+        Some(w) => vec![w.to_string_lossy().to_string()],
+        None => h.config.read().await.allowed_mount_roots.clone(),
+    };
     let Some(path) = q.path.filter(|p| !p.trim().is_empty()) else {
         return Ok(Json(json!({"path": null, "roots": roots, "dirs": roots})));
     };

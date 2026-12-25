@@ -44,6 +44,28 @@ pub fn harness(state: &ProxyState) -> Arc<AgentHarness> {
         .clone()
 }
 
+/// The agents' own folder on devices without containers (created, canonical); `None` elsewhere.
+pub fn device_workspace() -> Result<Option<std::path::PathBuf>, String> {
+    if runtime::containers_supported() {
+        return Ok(None);
+    }
+    let dir = config::workspaces_dir();
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::canonicalize(&dir))
+        .map(Some)
+        .map_err(|e| format!("agent folder '{}' is not usable: {e}", dir.display()))
+}
+
+/// Sessions on devices without containers always run on the device, whatever was asked for (the
+/// request may come from a project or schedule saved with a container).
+fn effective_execution(wanted: runtime::ExecutionMode) -> runtime::ExecutionMode {
+    if runtime::containers_supported() {
+        wanted
+    } else {
+        runtime::ExecutionMode::Host
+    }
+}
+
 pub struct AgentHarness {
     pub state: ProxyState,
     pub config: RwLock<AgentHarnessConfig>,
@@ -95,7 +117,11 @@ impl AgentHarness {
         let cfg = config::load();
         let dir = config::sessions_dir();
         let mut sessions = HashMap::new();
-        for d in session::load_all(&dir) {
+        for mut d in session::load_all(&dir) {
+            if effective_execution(d.meta.execution) != d.meta.execution {
+                d.meta.execution = runtime::ExecutionMode::Host;
+                d.meta.network = "host".into();
+            }
             let id = d.meta.id.clone();
             sessions.insert(id, Arc::new(Session::new(d, &dir)));
         }
@@ -201,6 +227,7 @@ impl AgentHarness {
             }
             runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
         };
+        let workspace = device_workspace()?;
         let cfg = self.config.read().await;
         let mut mounts = meta.mounts.clone();
         let skills = cfg.effective_skills_dir();
@@ -230,6 +257,7 @@ impl AgentHarness {
             cpus: cfg.cpu_limit.clone(),
             pids_limit: cfg.pids_limit,
             run_as_host_user: cfg.run_as_host_user,
+            workspace,
         })
     }
 
@@ -272,11 +300,13 @@ impl AgentHarness {
             ),
             None => None,
         };
+        let workspace = device_workspace()?;
         let mounts = validate_mounts(
             &req.mounts,
             &MountPolicy {
                 allowed_roots: &cfg.allowed_mount_roots,
                 remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
             },
         )?;
         let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
@@ -286,7 +316,7 @@ impl AgentHarness {
                 .map(|m| m.container.clone())
                 .unwrap_or_else(|| "/workspace".to_string()),
         };
-        let execution = req.execution.unwrap_or(cfg.default_execution);
+        let execution = effective_execution(req.execution.unwrap_or(cfg.default_execution));
         if execution == runtime::ExecutionMode::Host {
             if !Self::host_allowed(&cfg, remote_device.is_some()) {
                 return Err("this peer does not let paired devices run agents directly on the computer; \
@@ -480,7 +510,22 @@ use a container session or enable it in Agent settings on the desktop"
         let common = "Work in small, verifiable steps: explore with list_dir/find_files/grep, read files before editing, prefer edit_file for targeted changes, \
 and run the project's build or tests with bash after changing code. The user may be following from a phone, \
 so finish with a short plain-language summary of what you did and anything they need to decide.";
-        let mut p = if host {
+        let mut p = if spec.workspace.is_some() {
+            let device = match std::env::consts::OS {
+                "android" => "an Android phone or tablet. Only Android's own command-line tools exist (sh, toybox): \
+no git, compilers, Python, Node.js or package manager, and downloaded programs cannot be executed",
+                "ios" => "an iPhone or iPad",
+                other => other,
+            };
+            format!(
+                "You are an agent running on the user's own device through the mtrxAI app ({device}).\n\
+Working directory: {wd}\nFolders you can use:\n{mounts}\
+File tools only work inside these folders; keep shell commands inside them too, and never read or change the app's other files. \
+Changes are real and immediate.\n\
+{approval}\n{common}",
+                wd = spec.workdir,
+            )
+        } else if host {
             let os = match std::env::consts::OS {
                 "windows" => "Windows (tools run in a POSIX sh from Git for Windows; Windows paths like C:/Users/... work)",
                 "macos" => "macOS",

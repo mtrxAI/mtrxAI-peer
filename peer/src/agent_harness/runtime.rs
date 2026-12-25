@@ -36,6 +36,21 @@ pub enum ExecutionMode {
     Host,
 }
 
+/// Whether container engines can exist on this device. Android and iOS apps cannot run one: there
+/// is no daemon to talk to, and the kernel features and the system VM (AVF) are closed to
+/// installed apps. `MTRXAI_AGENT_CONTAINERS=off` gives any other peer the same behaviour.
+///
+/// Without containers every session runs on the device itself, confined to the agents' own folder
+/// (`config::workspaces_dir`).
+pub fn containers_supported() -> bool {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return false;
+    }
+    !std::env::var("MTRXAI_AGENT_CONTAINERS")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
+        .unwrap_or(false)
+}
+
 /// CLI dialect of a detected engine.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -456,6 +471,9 @@ set Container CLI in Agent settings to the full path of a docker.exe that works 
 
 /// Find a working container engine.
 pub async fn detect(engine: Engine, docker_bin: &str) -> Result<Detected, String> {
+    if !containers_supported() {
+        return Err("containers are not available on this device; agents run directly on it, in their own folder".into());
+    }
     let list = candidates(engine, docker_bin);
     if list.is_empty() {
         let what = match engine {
@@ -557,7 +575,7 @@ pub fn find_host_shell(override_path: Option<&str>) -> Result<HostShell, String>
     }
     #[cfg(not(windows))]
     {
-        for p in ["/bin/sh", "/usr/bin/sh"] {
+        for p in ["/bin/sh", "/usr/bin/sh", "/system/bin/sh"] {
             if Path::new(p).is_file() {
                 return Ok(HostShell {
                     sh: PathBuf::from(p),

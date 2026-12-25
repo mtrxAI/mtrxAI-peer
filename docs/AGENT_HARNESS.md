@@ -54,6 +54,27 @@ the computer's own and read-only mounts are not enforced (the model is told to r
 Keep `ask_writes` approvals for untrusted tasks. Paired devices (phones) can only start host
 sessions when `allow_host_for_remote` is enabled on the desktop.
 
+## Phones (no containers)
+
+An Android app cannot use a container engine: there is no Docker or Podman daemon on Android, the
+Android Virtualization Framework is only open to preinstalled apps, and emulating a whole Linux VM
+inside the app is too heavy. So on Android (and iOS) the harness never looks for one:
+
+- Sessions always run on the device (`execution` is forced to `host`, also for projects, schedules
+  and sessions saved with a container), with Android's own shell and command-line tools. There is no
+  git, compiler or package manager, and Android does not let apps execute downloaded programs.
+- Folders live in one dedicated place, `<data_dir>/agent_workspaces`. A mount host is a folder name
+  (`my-app`) or a path inside it; missing folders are created, anything else is refused and
+  `allowed_mount_roots` is ignored. A session without a folder gets a scratch one, deleted with it.
+- The file tools (`read_file`, `write_file`, `grep`, ...) only accept paths inside the session's
+  folders, symlinks resolved, and respect read-only ones. This is **not a sandbox**: `bash` runs with
+  the app's permissions and could reach the app's other files, so keep `ask_writes` approvals.
+- `web_fetch` runs inside the peer, because the phone may have no `curl`.
+
+`/api/client/agent/info` reports `execution.container_supported: false` and `execution.workspace_root`;
+the UI then hides the engine, image and network options. When the phone drives a paired desktop the
+desktop's own options are shown. `MTRXAI_AGENT_CONTAINERS=off` gives any other peer this behaviour.
+
 ## Mounts (Docker syntax)
 
 Mounts use the standard Docker `-v` form: `host:container[:ro|rw]` (`ro,z` options accepted,
