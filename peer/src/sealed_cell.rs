@@ -258,6 +258,10 @@ pub struct CellPin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pcr_digest: Option<String>,
     pub first_seen: u64,
+    /// SHA-256 of the cell binaries (`mtrxai-icell`, `llama-server`) seen in the provider's
+    /// IMA log on fresh challenges (see `cell_attest`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_digests: Vec<String>,
 }
 
 /// Compare evidence with the stored pin. `Ok(Some(pin))` means a new pin must be stored.
@@ -277,6 +281,7 @@ pub fn check_pin(
             ak_fingerprint: Some(v.ak_fingerprint.clone()),
             pcr_digest: Some(v.pcr_digest.clone()),
             first_seen: now,
+            cell_digests: Vec::new(),
         })),
         (Some(pin), Evidence::Tpm(v)) => {
             if pin.evidence != mtrxai_tpm::PROVIDER {
@@ -301,6 +306,7 @@ pub fn check_pin(
             ak_fingerprint: None,
             pcr_digest: None,
             first_seen: now,
+            cell_digests: Vec::new(),
         })),
         (Some(pin), Evidence::Tsm { provider }) => {
             if &pin.evidence != provider {
@@ -337,6 +343,28 @@ fn save_pins(pins: &HashMap<String, CellPin>) -> Result<(), String> {
     let raw = serde_json::to_vec_pretty(pins).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+pub enum PinUpdateError<E> {
+    Rejected(E),
+    Store(String),
+}
+
+/// Read-modify-write one provider's pin under the pin lock. `f` returns the pin to store
+/// (`None` = keep as is) or a rejection.
+pub fn update_pin<E>(
+    provider_peer: &str,
+    f: impl FnOnce(Option<&CellPin>) -> Result<Option<CellPin>, E>,
+) -> Result<(), PinUpdateError<E>> {
+    let _guard = PIN_LOCK
+        .lock()
+        .map_err(|_| PinUpdateError::Store("pin store poisoned".to_string()))?;
+    let mut pins = load_pins();
+    if let Some(next) = f(pins.get(provider_peer)).map_err(PinUpdateError::Rejected)? {
+        pins.insert(provider_peer.to_string(), next);
+        save_pins(&pins).map_err(PinUpdateError::Store)?;
+    }
+    Ok(())
 }
 
 /// Verify evidence and enforce the per-provider pin (persisted next to the peer config).
@@ -604,6 +632,7 @@ mod tests {
                 key_id: cell.key_id().to_string(),
                 path: mtrxai_icell_api::SEALED_PATH.to_string(),
                 expires_at: None,
+                attest_path: None,
             },
             attestation: None,
         }

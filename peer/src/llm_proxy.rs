@@ -299,6 +299,11 @@ impl ProxyState {
         if crate::sealed_cell::is_sealed_body(body) {
             return crate::sealed_cell::relay_sealed(self, body).await;
         }
+        // Fresh attestation challenge from a consumer: relayed to the cell, answered with
+        // TPM-signed evidence the provider cannot alter.
+        if crate::cell_attest::is_attest_body(body) {
+            return crate::cell_attest::relay_attest(self, body).await;
+        }
 
         let backend = self
             .llm_registry
