@@ -15,6 +15,9 @@
 //!    or `MTRXAI_CELL_ALLOWED_DIGESTS`), and that no debugger ran on the host.
 //! 4. Evidence that proves tampering puts the provider in quarantine (persisted in
 //!    `sealed_cell_quarantine.json`): no request is sent to it until the entry is removed.
+//! 5. The provider signs the answer it relays with its own peer key, so the consumer can hand
+//!    it to the lobby (`CellTamperReport`). The lobby checks the evidence itself and, when it
+//!    proves tampering, blocks the provider for the whole network (see `lobby_blocklist`).
 
 use crate::llm_proxy::ProxyState;
 use crate::sealed_cell::{self, SealPolicy, SealedCellAdvert};
@@ -22,13 +25,17 @@ use crate::shared::ProxyRequestCommand;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use mtrxai_icell_api::{AttestChallenge, AttestResponse, ATTEST_PATH};
+use mtrxai_protocol::cell_report::{
+    relay_signed_bytes, CellTamperReport, CellTamperReportAck, SignedAttestAnswer,
+    CELL_REPORT_PATH, SIGNED_ANSWER_FIELD,
+};
 use mtrxai_sealed::{attestation_report_data, decode_public_key_b64};
 use mtrxai_tpm::challenge::{verify_challenge, ChallengeEvidence, ChallengePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -75,11 +82,52 @@ pub async fn relay_attest(state: &ProxyState, body: &Value) -> Result<ByteStream
     if bytes.len() > MAX_EVIDENCE_BYTES {
         return Err("inference cell attestation answer too large".into());
     }
-    let mut line = bytes.to_vec();
+    let mut line = sign_relayed_answer(state, &challenge.nonce, &bytes)
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("⚠️ Relaying the cell attestation unsigned: {e}");
+            bytes.to_vec()
+        });
     line.push(b'\n');
     Ok(Box::pin(futures_util::stream::once(async move {
         Ok(axum::body::Bytes::from(line))
     })))
+}
+
+/// Wrap the cell's answer in a [`SignedAttestAnswer`] signed with this peer's key, so whoever
+/// receives it can prove to the lobby that this provider relayed exactly these bytes.
+async fn sign_relayed_answer(
+    state: &ProxyState,
+    nonce: &str,
+    answer: &[u8],
+) -> Result<Vec<u8>, String> {
+    let peer_id = state
+        .client_config
+        .read()
+        .await
+        .peer_id
+        .clone()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or("this peer has no lobby id yet")?;
+    let store = state.tx_store.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        crate::security::load_or_create_peer_signing_key(&store)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let signature = mtrxai_attestation::peer_auth::sign_peer_message(
+        &key,
+        &relay_signed_bytes(&peer_id, nonce, answer),
+    );
+    serde_json::to_vec(&json!({
+        SIGNED_ANSWER_FIELD: SignedAttestAnswer {
+            provider_peer_id: peer_id,
+            answer_b64: B64.encode(answer),
+            signature,
+        }
+    }))
+    .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -220,9 +268,28 @@ fn quarantine(provider: &str, reason: &str) {
             since: chrono::Utc::now().timestamp().max(0) as u64,
         },
     );
+    write_quarantine(&all);
+}
+
+/// Lift the quarantine of `provider` (the lobby unblocked it): its cell is challenged again
+/// before it gets prompts.
+pub fn release(provider: &str) {
+    forget_fresh(provider);
+    let Ok(_guard) = QUARANTINE_LOCK.lock() else {
+        return;
+    };
+    let mut all = load_quarantine();
+    if all.remove(provider).is_none() {
+        return;
+    }
+    eprintln!("✅ Provider {provider} released from quarantine");
+    write_quarantine(&all);
+}
+
+fn write_quarantine(all: &HashMap<String, Quarantine>) {
     let path = quarantine_path();
     let tmp = path.with_extension("json.tmp");
-    if let Ok(raw) = serde_json::to_vec_pretty(&all) {
+    if let Ok(raw) = serde_json::to_vec_pretty(all) {
         if std::fs::write(&tmp, raw).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
@@ -302,8 +369,7 @@ pub async fn complete_challenge(
         .await
         .map_err(|_| ChallengeError::Unavailable("timed out".into()))?
         .map_err(ChallengeError::Unavailable)?;
-    let answer: AttestResponse = serde_json::from_str(raw.trim())
-        .map_err(|e| ChallengeError::Unavailable(format!("unreadable answer: {e}")))?;
+    let (answer, signed) = parse_answer(provider, raw.trim())?;
     let result = tokio::task::spawn_blocking({
         let provider = provider.to_string();
         let advert = advert.clone();
@@ -318,6 +384,13 @@ pub async fn complete_challenge(
         }
         Err(ChallengeError::Tampered(reason)) => {
             quarantine(provider, &reason);
+            match signed {
+                Some(signed) => report_to_lobby(provider, &hex(&nonce), signed, &reason),
+                None => eprintln!(
+                    "⚠️ Provider {provider} relayed an unsigned answer: the tampering is only \
+                     blocked on this peer, not reported to the lobby"
+                ),
+            }
             Err(ChallengeError::Tampered(reason))
         }
         Err(ChallengeError::Unavailable(reason)) if policy != SealPolicy::Attested => {
@@ -336,6 +409,93 @@ pub async fn complete_challenge(
             Err(e)
         }
     }
+}
+
+/// The cell's answer, and the provider-signed envelope it came in (older providers relay
+/// the bare answer).
+fn parse_answer(
+    provider: &str,
+    raw: &str,
+) -> Result<(AttestResponse, Option<SignedAttestAnswer>), ChallengeError> {
+    let unreadable = |e: String| ChallengeError::Unavailable(format!("unreadable answer: {e}"));
+    let value: Value = serde_json::from_str(raw).map_err(|e| unreadable(e.to_string()))?;
+    let Some(envelope) = value.get(SIGNED_ANSWER_FIELD) else {
+        let answer = serde_json::from_value(value).map_err(|e| unreadable(e.to_string()))?;
+        return Ok((answer, None));
+    };
+    let signed: SignedAttestAnswer =
+        serde_json::from_value(envelope.clone()).map_err(|e| unreadable(e.to_string()))?;
+    if signed.provider_peer_id != provider {
+        return Err(ChallengeError::Unavailable(format!(
+            "answer signed by {} instead of {provider}",
+            signed.provider_peer_id
+        )));
+    }
+    let bytes = B64
+        .decode(signed.answer_b64.as_bytes())
+        .map_err(|e| unreadable(e.to_string()))?;
+    let answer = serde_json::from_slice(&bytes).map_err(|e| unreadable(e.to_string()))?;
+    Ok((answer, Some(signed)))
+}
+
+/// What a consumer needs to report to the lobby: set once at startup.
+static REPORTER: OnceLock<Arc<ProxyState>> = OnceLock::new();
+
+/// Let this peer report tampered cells to its lobby.
+pub fn install_reporter(state: Arc<ProxyState>) {
+    let _ = REPORTER.set(state);
+}
+
+/// Hand the provider-signed evidence to the lobby, which checks it and may block the
+/// provider for the whole network. Runs in the background; failures are only logged.
+fn report_to_lobby(provider: &str, nonce_hex: &str, answer: SignedAttestAnswer, reason: &str) {
+    let Some(state) = REPORTER.get().cloned() else {
+        return;
+    };
+    let provider = provider.to_string();
+    let nonce = nonce_hex.to_string();
+    let reason: String = reason.chars().take(500).collect();
+    tokio::spawn(async move {
+        let Some(me) = state.client_config.read().await.peer_id.clone() else {
+            return;
+        };
+        let auth = match crate::security::build_peer_auth_proof_async(&state.tx_store, &me).await {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("⚠️ Cannot report provider {provider} to the lobby: {e}");
+                return;
+            }
+        };
+        let report = CellTamperReport {
+            reporter_peer_id: me,
+            timestamp: auth.timestamp,
+            signature: auth.signature,
+            provider_peer_id: provider.clone(),
+            nonce,
+            answer,
+            reason,
+        };
+        let url = crate::lobby_url::lobby_api_url(&state.lobby_host, CELL_REPORT_PATH);
+        match state.http_client.post(&url).json(&report).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<CellTamperReportAck>().await {
+                    Ok(ack) if ack.blocked => eprintln!(
+                    "🚫 Lobby confirmed the tampering of provider {provider}: blocked network-wide"
+                ),
+                    Ok(ack) => eprintln!(
+                        "📝 Lobby recorded the report on provider {provider} for an admin ({})",
+                        ack.finding
+                    ),
+                    Err(_) => {}
+                }
+            }
+            Ok(resp) => eprintln!(
+                "⚠️ Lobby refused the report on provider {provider}: {}",
+                resp.status()
+            ),
+            Err(e) => eprintln!("⚠️ Lobby unreachable for the report on provider {provider}: {e}"),
+        }
+    });
 }
 
 fn challenge_policy() -> ChallengePolicy {
@@ -580,7 +740,50 @@ mod tests {
             gate(SealPolicy::Off, "p1", Some(&advert(true)), &body).unwrap(),
             Gate::Proceed
         );
+        // Unblocked by the lobby: challenged again, not trusted blindly.
+        release("p1");
+        assert!(quarantined("p1").is_none());
+        assert_eq!(
+            gate(SealPolicy::Auto, "p1", Some(&advert(true)), &body).unwrap(),
+            Gate::Challenge
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn answers_signed_by_the_provider_are_kept_for_the_lobby() {
+        let answer = serde_json::to_vec(&json!({
+            "key_id": "kid",
+            "public_key": "pk",
+            "attestation": {"provider": "tpm2", "evidence": "", "report_data": ""},
+            "issued_at": 1
+        }))
+        .unwrap();
+        let (seed, _) = mtrxai_attestation::peer_auth::generate_peer_keypair_hex();
+        let key = mtrxai_attestation::peer_auth::signing_key_from_seed_hex(&seed).unwrap();
+        let envelope = |provider: &str| {
+            json!({ SIGNED_ANSWER_FIELD: SignedAttestAnswer {
+                provider_peer_id: provider.into(),
+                answer_b64: B64.encode(&answer),
+                signature: mtrxai_attestation::peer_auth::sign_peer_message(
+                    &key,
+                    &relay_signed_bytes(provider, "00", &answer),
+                ),
+            }})
+            .to_string()
+        };
+
+        let (parsed, signed) = parse_answer("prov", &envelope("prov")).unwrap();
+        assert_eq!(parsed.key_id, "kid");
+        assert_eq!(signed.unwrap().provider_peer_id, "prov");
+        // Bare answers from older providers still work, but cannot be reported.
+        let (_, signed) = parse_answer("prov", std::str::from_utf8(&answer).unwrap()).unwrap();
+        assert!(signed.is_none());
+        // Another peer's signed answer is not this provider's evidence.
+        assert!(matches!(
+            parse_answer("prov", &envelope("other")),
+            Err(ChallengeError::Unavailable(_))
+        ));
     }
 
     /// Full consumer verification against a software TPM (skipped without `swtpm`).
@@ -642,7 +845,7 @@ mod tests {
         measure(&mut t, [1; 32], "/usr/local/bin/mtrxai-icell");
         let snapshot = measure(&mut t, [2; 32], "/app/llama-server");
 
-        let mut answer_for =
+        let answer_for =
             |t: &mut StreamTransport<std::net::TcpStream>, nonce: [u8; 32], snapshot: Vec<u8>| {
                 let ev = produce(t, &[0, 7], &report, &nonce, || Ok(snapshot), true).unwrap();
                 AttestResponse {

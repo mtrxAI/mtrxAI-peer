@@ -22,6 +22,7 @@ pub mod llm_discovery;
 pub mod llm_monitor;
 pub mod llm_proxy;
 pub mod llm_registry;
+pub mod lobby_blocklist;
 pub mod lobby_monitor;
 pub mod lobby_url;
 pub mod model_run;
@@ -413,6 +414,12 @@ pub async fn run() -> anyhow::Result<()> {
         peer_moderation_tx.clone(),
         &client_config,
     ));
+    cell_attest::install_reporter(proxy_state.clone());
+    lobby_blocklist::spawn_poller(
+        http_client.clone(),
+        client_config.lobby_host.clone(),
+        tx_store.clone(),
+    );
 
     spawn_lobby_monitor(
         shared_state.clone(),
