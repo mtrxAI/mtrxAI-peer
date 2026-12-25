@@ -55,8 +55,11 @@ fn quoted(p: &Path) -> String {
 
 fn profile(policy: &Policy, extra_path: &[PathBuf], home: Option<&Path>) -> io::Result<String> {
     let mut p = BASE.to_string();
-    let canonical = |d: &PathBuf| std::fs::canonicalize(d);
-    let private: Vec<PathBuf> = policy.private_dirs().iter().map(canonical).collect::<Result<_, _>>()?;
+    let private = policy.private_dirs().iter().map(std::fs::canonicalize).collect::<Result<Vec<_>, _>>()?;
+    let within = std::fs::canonicalize(&policy.private)?;
+    if private.iter().any(|d| d.parent() != Some(&*within)) {
+        return Err(io::Error::other("the agents' home was replaced by a link"));
+    }
     let programs = tools::program_paths(policy, home, extra_path);
     if let Some(h) = home.and_then(|h| std::fs::canonicalize(h).ok()) {
         p.push_str(&format!("(deny file-read* (subpath {}))\n", quoted(&h)));
@@ -82,6 +85,11 @@ fn profile(policy: &Policy, extra_path: &[PathBuf], home: Option<&Path>) -> io::
         for verb in verbs {
             p.push_str(&format!("({verb} (subpath {}))\n", quoted(d)));
         }
+    }
+    // Taking away such a folder itself would allow a link in its place, followed by the next command
+    // or by the peer.
+    for d in policy.write.iter().chain(&private) {
+        p.push_str(&format!("(deny file-write-unlink (literal {}))\n", quoted(d)));
     }
     for d in parents {
         p.push_str(&format!("(allow file-read-metadata (literal {}))\n", quoted(d)));

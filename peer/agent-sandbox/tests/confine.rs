@@ -225,6 +225,11 @@ mod unix {
         let f = fixture();
         let out = run(&f, "ln -s ../data d && cat d/agent_harness.json");
         assert!(!out.status.success() && stdout(&out).is_empty());
+        // Its folders themselves stay in place.
+        let project = f.base.join("project");
+        let gone = r#"cd "$TMPDIR" && { mv "$HOME" h || mv "$1" p || rmdir "$1"; }"#;
+        assert!(!run(&f, &format!("set -- '{}'; {gone}", project.display())).status.success());
+        assert!(project.is_dir());
         // Replacing a session folder by a link must not open what it points to next time.
         std::fs::remove_dir_all(f.base.join("project")).unwrap();
         std::fs::create_dir(f.base.join("project")).unwrap();
