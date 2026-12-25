@@ -142,7 +142,7 @@
             }
           }
         } @empty {
-          <app-empty icon="smart_toy" heading="Session ready" text="Tell the agent what to do. It only sees the folders you mounted." />
+          <app-empty icon="smart_toy" heading="Session ready" [text]="cur.execution === 'host' && !state.onDevice() && (!state.hostProtected() || cur.unprotected) ? 'Tell the agent what to do. It can reach everything you can on the computer.' : 'Tell the agent what to do. It only sees the folders you mounted.'" />
         }
         @if (state.busy()) { <div class="working small muted"><span class="dotp"></span>{{ statusLabel(state.status()) }}</div> }
       </div>

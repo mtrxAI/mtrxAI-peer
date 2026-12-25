@@ -66,8 +66,8 @@ import { errMsg } from '../../core/api';
           <mat-form-field><mat-label>Run in</mat-label>
             <mat-select [(ngModel)]="runIn">
               <mat-option value="container">Isolated container{{ engineLabel() ? ' (' + engineLabel() + ')' : '' }}</mat-option>
-              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on this computer ({{ state.hostProtected() ? 'protected' : 'no sandbox' }})</mat-option>
-              @if (state.mayUnprotect()) { <mat-option value="unprotected">Directly on this computer, without protection</mat-option> }
+              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">This computer, {{ state.hostProtected() ? 'protected' : 'unprotected' }}</mat-option>
+              @if (state.mayUnprotect()) { <mat-option value="unprotected">This computer, unprotected</mat-option> }
             </mat-select>
           </mat-form-field>
         }

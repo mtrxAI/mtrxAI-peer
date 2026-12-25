@@ -57,8 +57,8 @@ import { Notify } from '../../core/notify';
             <mat-form-field><mat-label>Run in</mat-label>
               <mat-select [(ngModel)]="runIn">
                 <mat-option value="container">Isolated container</mat-option>
-                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on the computer ({{ state.hostProtected() ? 'protected' : 'no sandbox' }})</mat-option>
-                @if (state.mayUnprotect()) { <mat-option value="unprotected">Directly on the computer, without protection</mat-option> }
+                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">The computer, {{ state.hostProtected() ? 'protected' : 'unprotected' }}</mat-option>
+                @if (state.mayUnprotect()) { <mat-option value="unprotected">The computer, unprotected</mat-option> }
               </mat-select></mat-form-field>
           }
           <mat-form-field><mat-label>Image</mat-label>
