@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "peer",
+    "peer/agent-sandbox",
     "peer-tests",
     "desktop/src-tauri",
 ]

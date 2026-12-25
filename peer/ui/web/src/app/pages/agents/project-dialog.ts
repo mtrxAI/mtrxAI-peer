@@ -55,15 +55,18 @@ import { Notify } from '../../core/notify';
         <div class="two">
           @if (state.info()?.execution) {
             <mat-form-field><mat-label>Run in</mat-label>
-              <mat-select [(ngModel)]="p.execution">
+              <mat-select [(ngModel)]="runIn">
                 <mat-option value="container">Isolated container</mat-option>
-                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on the computer (no sandbox)</mat-option>
+                <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">The computer, {{ state.hostProtected() ? 'protected' : 'unprotected' }}</mat-option>
+                @if (state.mayUnprotect()) { <mat-option value="unprotected">The computer, unprotected</mat-option> }
               </mat-select></mat-form-field>
           }
           <mat-form-field><mat-label>Image</mat-label>
             <input matInput class="mono" [(ngModel)]="p.image" [disabled]="p.execution === 'host'" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
         </div>
-        @if (p.execution === 'host') {
+        @if (p.execution === 'host' && state.hostProtected() && !p.unprotected) {
+          <div class="infobox">Agents can only use the folders of this project and the installed programs. Your other files stay out of their reach. Git works too: you approve each private repository once.</div>
+        } @else if (p.execution === 'host') {
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
       </section>
@@ -122,6 +125,7 @@ import { Notify } from '../../core/notify';
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
     .routes { display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px 16px; padding: 10px 12px; border: 1px solid var(--app-border); border-radius: 8px; font: var(--mat-sys-body-small); }
     .rh { color: var(--app-muted); font: var(--mat-sys-label-small); text-transform: uppercase; letter-spacing: .06em; }
+    .infobox { padding: 10px 12px; border-radius: 8px; color: var(--mat-sys-on-surface-variant); background: var(--mat-sys-surface-container-high); font: var(--mat-sys-body-small); }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
     .danger { color: var(--app-bad); }
     .spacer { flex: 1; }
@@ -140,7 +144,7 @@ export class ProjectDialog {
         id: this.store.newId(), name: '', description: '', created_at: Math.floor(Date.now() / 1000),
         mounts: [this.state.onDevice() ? blankMount(0) : this.state.firstMount()],
         image: '', network: (this.state.info()?.default_network as 'bridge' | 'none') || 'bridge',
-        execution: this.state.onDevice() ? 'host' : this.state.info()?.execution ? 'container' : undefined,
+        execution: this.state.onDevice() ? 'host' : this.state.info()?.execution ? (this.state.info()?.execution?.default === 'host' ? 'host' : 'container') : undefined,
         approval_mode: this.state.info()?.default_approval || 'ask_writes',
         model: this.state.info()?.default_model || '', multi_model: '',
       };
@@ -154,6 +158,12 @@ export class ProjectDialog {
   setMode(m: string) {
     this.p.multi_model = m === 'multi' ? this.state.profiles()[0]?.id ?? '' : '';
     this.mode.set(m);
+  }
+
+  get runIn() { return this.p.execution === 'host' && this.p.unprotected && this.state.mayUnprotect() ? 'unprotected' : this.p.execution; }
+  set runIn(v: string | undefined) {
+    this.p.unprotected = v === 'unprotected' || undefined;
+    this.p.execution = v === 'container' ? 'container' : 'host';
   }
 
   save() {

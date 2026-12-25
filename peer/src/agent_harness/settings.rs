@@ -47,6 +47,8 @@ pub struct ConfigUpdate {
     pub docker_runtime: Option<String>,
     pub container_engine: Option<super::runtime::Engine>,
     pub default_execution: Option<super::runtime::ExecutionMode>,
+    pub protect_computer: Option<bool>,
+    pub git_repositories: Option<Vec<String>>,
     pub allow_host_for_remote: Option<bool>,
     pub host_shell: Option<String>,
     pub default_image: Option<String>,
@@ -93,6 +95,15 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     }
     if let Some(v) = u.default_execution {
         cfg.default_execution = v;
+    }
+    if let Some(v) = u.protect_computer {
+        cfg.protect_computer = v;
+    }
+    if let Some(v) = u.git_repositories {
+        let list = v.iter().filter(|r| !r.trim().is_empty()).map(|r| super::git_access::parse_entry(r));
+        cfg.git_repositories = list.collect::<Result<_, _>>()?;
+        cfg.git_repositories.sort();
+        cfg.git_repositories.dedup();
     }
     if let Some(v) = u.allow_host_for_remote {
         cfg.allow_host_for_remote = v;

@@ -59,6 +59,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/messages", post(post_message))
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
+        .route("/api/client/agent/sessions/:id/protection", put(put_protection))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -134,7 +135,11 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         .as_deref()
         .and_then(|id| cfg.paired_devices.iter().find(|d| d.device_id == id))
         .map(pin_state);
-    let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
+    let protection = super::host_protection(&cfg);
+    let host_shell = match &protection {
+        Some(Err(e)) => Err(e.clone()),
+        _ => super::runtime::check_host_shell(cfg.host_shell.as_deref(), protection.is_some()),
+    };
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
     let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let peer_id = state.client_config.read().await.peer_id.clone();
@@ -152,7 +157,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             Err(e) => json!({"available": false, "error": e}),
         },
         "execution": {
-            "default": super::effective_execution(cfg.default_execution),
+            "default": super::AgentHarness::default_execution(&cfg, remote, engine.is_ok()),
             // False on phones: the UI hides every container option.
             "container_supported": workspace.is_none(),
             // The only folder agents may use there.
@@ -160,6 +165,9 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
             "host_allowed": host_allowed,
             "host_available": host_allowed && host_shell.is_ok(),
             "host_error": host_shell.as_ref().err(),
+            // How sessions on the computer are confined; null when they are not (switched off, phones).
+            "host_protection": protection.as_ref().and_then(|p| p.as_ref().ok()),
+            "host_protection_error": protection.as_ref().and_then(|p| p.as_ref().err()),
             "remote_host_allowed": cfg.allow_host_for_remote,
         },
         "default_image": cfg.default_image,
@@ -288,6 +296,23 @@ async fn get_session(State(state): State<ProxyState>, Path(id): Path<String>) ->
         "pending_approvals": pending,
         "plans": d.plans,
     })))
+}
+
+#[derive(Deserialize)]
+struct Protection {
+    protected: bool,
+}
+
+/// Switch the protection of this computer for one session. Applies from its next command batch.
+async fn put_protection(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Protection>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_protection(&id, p.protected).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
 }
 
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {

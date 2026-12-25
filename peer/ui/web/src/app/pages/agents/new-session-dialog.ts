@@ -64,9 +64,10 @@ import { errMsg } from '../../core/api';
       <div class="two">
         @if (hasExecution() && !state.onDevice()) {
           <mat-form-field><mat-label>Run in</mat-label>
-            <mat-select [(ngModel)]="execution">
+            <mat-select [(ngModel)]="runIn">
               <mat-option value="container">Isolated container{{ engineLabel() ? ' (' + engineLabel() + ')' : '' }}</mat-option>
-              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on this computer (no sandbox)</mat-option>
+              <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">This computer, {{ state.hostProtected() ? 'protected' : 'unprotected' }}</mat-option>
+              @if (state.mayUnprotect()) { <mat-option value="unprotected">This computer, unprotected</mat-option> }
             </mat-select>
           </mat-form-field>
         }
@@ -88,6 +89,8 @@ import { errMsg } from '../../core/api';
       </div>
       @if (state.onDevice()) {
         <div class="warnbox">Commands run on this phone with the app's own permissions and no sandbox. File tools stay inside the folders above, but a shell command could reach the app's other data, so keep approvals on unless you trust the task.</div>
+      } @else if (execution === 'host' && state.hostProtected() && !unprotected) {
+        <div class="infobox">The agent can only use the folders above and the installed programs. Your other files, passwords and the approvals of this app stay out of its reach. Git works too: you approve each private repository once.{{ state.info()?.execution?.host_protection?.network ? '' : ' It has no network access: this system is too old to limit it safely.' }}</div>
       } @else if (execution === 'host') {
         <div class="warnbox">The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.</div>
       }
@@ -108,6 +111,7 @@ import { errMsg } from '../../core/api';
   `,
   styles: `
     .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+    .infobox { padding: 10px 12px; border-radius: 8px; color: var(--mat-sys-on-surface-variant); background: var(--mat-sys-surface-container-high); font: var(--mat-sys-body-small); }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
     .proj { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--app-border); background: var(--app-card); }
     .proj mat-icon { color: var(--mat-sys-primary); flex: none; }
@@ -129,6 +133,7 @@ export class NewSessionDialog {
   approval = this.info?.default_approval || 'ask_writes';
   network = this.info?.default_network || 'bridge';
   execution = this.info?.execution?.default === 'host' && this.info?.execution?.host_available ? 'host' : 'container';
+  unprotected = false;
   mounts: Mount[] = [this.state.firstMount()];
   readonly busy = signal(false);
   readonly error = signal('');
@@ -141,6 +146,7 @@ export class NewSessionDialog {
       this.approval = p.approval_mode || this.approval;
       this.network = p.network || this.network;
       if (p.execution && this.hasExecution()) this.execution = p.execution;
+      this.unprotected = this.execution === 'host' && !!p.unprotected && this.state.mayUnprotect();
       this.image = p.image || '';
       if (this.state.onDevice()) this.execution = 'host';
       this.mounts = p.mounts.length ? structuredClone(p.mounts) : [blankMount(0)];
@@ -154,7 +160,13 @@ export class NewSessionDialog {
     const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     const approvals: Record<string, string> = { ask_writes: 'asks before writes', auto: 'runs unattended', read_only: 'read-only' };
     return [prof ? 'model per task: ' + prof.name : (p.model || 'default model'), folders || 'no folders', approvals[p.approval_mode] || p.approval_mode,
-      p.network === 'none' && !this.state.onDevice() ? 'no network' : ''].filter(Boolean).join(' · ');
+      p.network === 'none' && !this.state.onDevice() ? 'no network' : '', this.unprotected ? 'without protection' : ''].filter(Boolean).join(' · ');
+  }
+
+  get runIn() { return this.execution === 'host' && this.unprotected ? 'unprotected' : this.execution; }
+  set runIn(v: string) {
+    this.unprotected = v === 'unprotected';
+    this.execution = v === 'container' ? 'container' : 'host';
   }
 
   hasExecution() { return !!this.state.info()?.execution; }
@@ -175,6 +187,7 @@ export class NewSessionDialog {
       const meta = await this.state.createSession({
         title: this.title || undefined, model: this.model, multi_model: this.multi || undefined, approval_mode: this.approval,
         network: this.execution === 'host' ? undefined : this.network, execution: this.hasExecution() ? this.execution : undefined,
+        unprotected: this.unprotected || undefined,
         image: this.image || undefined, prompt: this.prompt || undefined,
         mounts: this.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
       });

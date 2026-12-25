@@ -121,16 +121,34 @@ pub struct HostShell {
 }
 
 impl HostShell {
-    pub fn command(&self) -> Command {
-        let mut cmd = no_window(Command::new(&self.sh));
-        if let Some(p) = joined_path(&self.extra_path) {
-            cmd.env("PATH", p);
-        }
+    /// The shell with `args`, confined to `policy` when there is one.
+    pub fn command(&self, args: &[&str], policy: Option<&agent_sandbox::Policy>) -> std::io::Result<Command> {
+        let mut cmd = match policy {
+            #[cfg(windows)]
+            Some(p) if self.sh == confined_shell().sh => {
+                no_window(agent_sandbox::command(p, &self.sh, &agent_sandbox::busybox_args(&self.sh, args), &self.extra_path)?.into())
+            }
+            Some(p) => no_window(agent_sandbox::command(p, &self.sh, args, &self.extra_path)?.into()),
+            None => {
+                let mut cmd = no_window(Command::new(&self.sh));
+                if let Some(p) = joined_path(&self.extra_path) {
+                    cmd.env("PATH", p);
+                }
+                cmd.args(args);
+                cmd
+            }
+        };
         // Git for Windows' login profile would otherwise `cd $HOME`.
         cmd.env("CHERE_INVOKING", "1");
         cmd.env("MTRXAI_AGENT", "1");
-        cmd
+        Ok(cmd)
     }
+}
+
+/// Whether sessions that run directly on this device can be confined, or why not. Phones have
+/// their own rules (see [`containers_supported`]).
+pub fn protection() -> Result<agent_sandbox::Support, String> {
+    agent_sandbox::support()
 }
 
 fn joined_path(extra: &[PathBuf]) -> Option<OsString> {
@@ -592,6 +610,107 @@ pub fn find_host_shell(override_path: Option<&str>) -> Result<HostShell, String>
             })
             .ok_or_else(|| "no POSIX shell (sh) found on this computer".into())
     }
+}
+
+/// Shell for confined commands on Windows, where Git's own `sh.exe` (like every MSYS2 program)
+/// cannot start: busybox-w32, downloaded on first use. Not the busybox of Git for Windows: it closes
+/// the handles of its children twice, and Windows ends confined programs that do that.
+const CONFINED_SHELL_VERSION: &str = "busybox-w32-6354";
+
+fn confined_shell() -> HostShell {
+    let dir = super::config::data_dir().join("agent_shell").join(CONFINED_SHELL_VERSION);
+    HostShell { sh: dir.join("sh.exe"), extra_path: vec![dir] }
+}
+
+/// Also right for Windows on ARM, which runs it by emulation.
+fn confined_shell_download() -> super::vision::catalog::Download {
+    use super::vision::catalog::{ArchiveKind, Download, Member};
+    Download {
+        url: "https://community.chocolatey.org/api/v2/package/busybox/6354.0.0",
+        sha256: "726190fc9a919ca17c113c89234056c60249cc114073043d05e4e349bb463293",
+        bytes: 1_000_000,
+        kind: ArchiveKind::Zip,
+        members: &[Member { path: "tools/busybox64.exe", dest: "sh.exe" }],
+    }
+}
+
+/// Whether commands need [`confined_shell`]: a shell chosen by the user wins.
+fn uses_confined_shell(override_path: Option<&str>, confined: bool) -> bool {
+    cfg!(windows) && confined && override_path.map_or(true, |p| p.trim().is_empty())
+}
+
+/// Fails when no shell can be had for host sessions. Downloads nothing.
+pub fn check_host_shell(override_path: Option<&str>, confined: bool) -> Result<(), String> {
+    if uses_confined_shell(override_path, confined) {
+        return Ok(());
+    }
+    find_host_shell(override_path).map(|_| ())
+}
+
+/// The shell for a host session, downloaded first when it has to be.
+pub async fn ready_host_shell(override_path: Option<&str>, confined: bool) -> Result<HostShell, String> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if !uses_confined_shell(override_path, confined) {
+        return find_host_shell(override_path);
+    }
+    let shell = confined_shell();
+    let _guard = ONE_AT_A_TIME.lock().await;
+    if !shell.sh.is_file() {
+        let dir = &shell.extra_path[0];
+        super::vision::fetch::fetch_archive(&confined_shell_download(), dir, "the agents' shell")
+            .await
+            .map_err(|e| format!("the shell for agents could not be downloaded (needed once): {e}"))?;
+    }
+    Ok(shell)
+}
+
+/// Git for confined commands on a Windows computer without it.
+#[cfg(any(windows, test))]
+const OWN_GIT_VERSION: &str = "2.56.0.windows.4";
+
+#[cfg(any(windows, test))]
+fn own_git() -> PathBuf {
+    super::config::data_dir().join("agent_shell").join(format!("git-{OWN_GIT_VERSION}"))
+}
+
+/// Folder with `git.exe`, downloaded first when it has to be.
+#[cfg(windows)]
+pub async fn ready_git() -> Result<PathBuf, String> {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let (arch, sha256, bin) = if cfg!(target_arch = "aarch64") {
+        ("arm64", "90f882fd91398dc2bd00f91af32401425815dd2f049a95fee68c9e783c311c7a", "clangarm64")
+    } else {
+        ("64-bit", "c4f27d9356ef471dd9fea1f89e5c176cfff7c85b29912a00f3cc7fb59197a39f", "mingw64")
+    };
+    let root = own_git();
+    let dir = root.join(bin).join("bin");
+    let _guard = ONE_AT_A_TIME.lock().await;
+    if !dir.join("git.exe").is_file() {
+        let url = format!(
+            "https://github.com/git-for-windows/git/releases/download/v{OWN_GIT_VERSION}/MinGit-2.56.0.4-busybox-{arch}.zip"
+        );
+        super::vision::fetch::fetch_all(&url, sha256, &root, "Git for the agents")
+            .await
+            .map_err(|e| format!("Git could not be downloaded (needed once): {e}"))?;
+    }
+    Ok(dir)
+}
+
+#[cfg(not(windows))]
+pub async fn ready_git() -> Result<PathBuf, String> {
+    Err("Git is not installed".into())
+}
+
+/// Where Git for Windows keeps `ssh`, after Windows' own.
+pub fn git_program_dirs() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let system = env_path("SystemRoot", &["System32", "OpenSSH"]);
+        let git = git_roots().into_iter().chain([own_git()]).map(|r| r.join("usr").join("bin"));
+        system.into_iter().chain(git).collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
 }
 
 /// Strip Windows' verbatim prefix (`\\?\C:\…` → `C:\…`) that `canonicalize` adds; Docker,

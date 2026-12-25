@@ -36,6 +36,9 @@ pub struct SessionMeta {
     /// Container sandbox (default for sessions saved before host mode existed) or host.
     #[serde(default)]
     pub execution: super::runtime::ExecutionMode,
+    /// Host sessions: the user switched "Protect this computer" off for this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unprotected: bool,
     pub approval_mode: ApprovalMode,
     pub container: String,
     pub created_at: u64,
@@ -70,6 +73,7 @@ impl SessionMeta {
         self.approval_mode = new.approval_mode.clone();
         self.mcp_servers = new.mcp_servers.clone();
         self.execution = new.execution;
+        self.unprotected = new.unprotected;
         self.image = new.image.clone();
         self.network = new.network.clone();
         self.mounts = new.mounts.clone();
@@ -236,6 +240,8 @@ pub struct Session {
     seq_tx: watch::Sender<u64>,
     pub approvals: Mutex<HashMap<String, PendingApproval>>,
     pub task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Git repositories the user refused since their last message.
+    pub refused_repositories: Mutex<Vec<String>>,
     path: PathBuf,
 }
 
@@ -249,6 +255,7 @@ impl Session {
             seq_tx,
             approvals: Mutex::new(HashMap::new()),
             task: Mutex::new(None),
+            refused_repositories: Mutex::default(),
             runtime: Mutex::new(None),
         }
     }
@@ -457,7 +464,7 @@ mod tests {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
             saved_image: None,
-            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(),
+            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,

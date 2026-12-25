@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 peer = { path = "../peer" }
+agent-sandbox = { path = "../peer/agent-sandbox" }
 mtrxai-attestation = { path = "../../mtrxAI-common/mtrxai-attestation" }
 mtrxai-sealed = { path = "../../mtrxAI-common/mtrxai-sealed" }
 mtrxai-icell-api = { path = "../../mtrxAI-common/mtrxai-icell-api" }
@@ -20,6 +21,7 @@ wiremock = "0.6"
 libp2p = { version = "0.54", features = ["tcp", "noise", "yamux", "relay", "identify", "ping", "macros", "tokio"] }
 uuid = { version = "1.23.3", features = ["v4"] }
 base64 = "0.22"
+rcgen = "0.13"
 chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

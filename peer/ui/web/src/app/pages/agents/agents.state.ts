@@ -19,11 +19,13 @@ export interface AgentInfo {
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
   /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
-  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null };
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
   updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
+  /** Runs on the computer without "Protect this computer". */
+  unprotected?: boolean;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
@@ -57,6 +59,10 @@ export class AgentsState {
   readonly infoError = signal('');
   /** The target has no containers (a phone): container options are hidden and folders live in the app's own folder. */
   readonly onDevice = computed(() => this.info()?.execution?.container_supported === false);
+  /** Sessions that run directly on the target computer are confined to their folders. */
+  readonly hostProtected = computed(() => !!this.info()?.execution?.host_protection);
+  /** Sessions can go without the protection one by one; only on the computer itself. */
+  readonly mayUnprotect = computed(() => this.hostProtected() && !this.isRemote());
   private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
@@ -305,6 +311,11 @@ export class AgentsState {
     await this.api('POST', '/api/client/agent/sessions/' + cur.id + '/messages', { text: t, via_voice: viaVoice });
     this.status.set('running');
     if (this.isRemote()) this.startPolling(false);
+  }
+
+  async setProtection(on: boolean) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + this.current()!.id + '/protection', { protected: on });
+    this.current.set(d.session);
   }
 
   /** An approval that needs this device's PIN, because the agent runs on another peer. */

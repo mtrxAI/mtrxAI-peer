@@ -1,7 +1,7 @@
 //! Sandbox lifecycle: one long-lived container per agent session (Docker, Podman or nerdctl),
 //! tools run through `<cli> exec` with arguments passed as argv (never through a host shell).
 //! Sessions in host mode skip the container and run the same POSIX scripts with the host's `sh`
-//! in the session's working directory.
+//! in the session's working directory, confined by the `agent-sandbox` crate.
 
 use super::mounts::{MountMode, MountSpec};
 use super::runtime::{ContainerCli, Flavor, HostShell};
@@ -43,6 +43,11 @@ pub struct SandboxSpec {
     /// Devices without containers: the agents' own folder. File tools are kept inside the
     /// session's folders and commands get their home and temp folders here.
     pub workspace: Option<PathBuf>,
+    /// Host sessions: what commands may use. `None` when the protection is off or, on phones,
+    /// does not exist.
+    pub confine: Option<agent_sandbox::Policy>,
+    /// Host sessions: variables added to every command.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -302,6 +307,9 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
             if let Some(w) = &spec.workspace {
                 std::fs::create_dir_all(w.join(DEVICE_TMP)).map_err(|e| format!("temp folder: {e}"))?;
             }
+            if let Some(p) = &spec.confine {
+                p.prepare().map_err(|e| format!("agents' home folder: {e}"))?;
+            }
             return std::fs::create_dir_all(&spec.workdir)
                 .map_err(|e| format!("working directory '{}' is not usable: {e}", spec.workdir));
         }
@@ -389,7 +397,7 @@ pub async fn stop(cli: &ContainerCli, container: &str) -> Result<(), String> {
 
 /// Command that runs `argv` in the session: `<cli> exec -i -w <workdir> <container> argv…`, or
 /// on the host with `sh` from [`HostShell`] when `argv[0]` is `sh`.
-pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &[(String, String)]) -> Command {
+pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &[(String, String)]) -> Result<Command, String> {
     match &spec.backend {
         Backend::Container(cli) => {
             let mut cmd = cli.command();
@@ -403,33 +411,28 @@ pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &
             }
             cmd.arg(&spec.container_name);
             cmd.args(argv);
-            cmd
+            Ok(cmd)
         }
         Backend::Host(shell) => {
-            let mut cmd = match argv.first() {
-                Some(&"sh") | None => {
-                    let mut c = shell.command();
-                    c.args(argv.iter().skip(1));
-                    c
-                }
+            let args: Vec<&str> = match argv.split_first() {
+                Some((&"sh", rest)) => rest.to_vec(),
+                None => Vec::new(),
                 // Anything else goes through the shell too, so PATH lookup (and `.cmd`
                 // wrappers on Windows) behave like in a terminal.
-                Some(_) => {
-                    let mut c = shell.command();
-                    c.args(["-c", r#"exec "$@""#, "sh"]);
-                    c.args(argv);
-                    c
-                }
+                Some(_) => ["-c", r#"exec "$@""#, "sh"].iter().chain(argv).copied().collect(),
             };
+            let mut cmd = shell
+                .command(&args, spec.confine.as_ref())
+                .map_err(|e| format!("the command could not be confined, so it was not started: {e}"))?;
             cmd.current_dir(&spec.workdir);
             if let Some(w) = &spec.workspace {
                 // Apps get neither on Android, and its shell needs a temp folder for heredocs.
                 cmd.env("HOME", w).env("TMPDIR", w.join(DEVICE_TMP));
             }
-            for (k, v) in env {
+            for (k, v) in spec.env.iter().chain(env) {
                 cmd.env(k, v);
             }
-            cmd
+            Ok(cmd)
         }
     }
 }
@@ -441,7 +444,7 @@ pub async fn exec(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<ExecOutput, String> {
-    let cmd = exec_command(spec, argv, stdin.is_some(), &[]);
+    let cmd = exec_command(spec, argv, stdin.is_some(), &[])?;
     // docker exec itself gets a little extra headroom over the in-container `timeout`.
     run_command(cmd, stdin, timeout + Duration::from_secs(10)).await
 }
@@ -485,6 +488,8 @@ mod tests {
             pids_limit: 256,
             run_as_host_user: false,
             workspace: None,
+            confine: None,
+            env: Vec::new(),
         }
     }
 
