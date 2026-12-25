@@ -26,8 +26,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use mtrxai_icell_api::{AttestChallenge, AttestResponse, ATTEST_PATH};
 use mtrxai_protocol::cell_report::{
-    relay_signed_bytes, CellTamperReport, CellTamperReportAck, SignedAttestAnswer,
-    CELL_REPORT_PATH, SIGNED_ANSWER_FIELD,
+    cell_component_of, relay_signed_bytes, CellBuildsResponse, CellTamperReport,
+    CellTamperReportAck, SignedAttestAnswer, CELL_REPORT_PATH, SIGNED_ANSWER_FIELD,
 };
 use mtrxai_sealed::{attestation_report_data, decode_public_key_b64};
 use mtrxai_tpm::challenge::{verify_challenge, ChallengeEvidence, ChallengePolicy};
@@ -515,6 +515,61 @@ fn challenge_policy() -> ChallengePolicy {
     policy
 }
 
+/// Executables of official icell releases, as last fetched from the lobby.
+static OFFICIAL: Mutex<Option<CellBuildsResponse>> = Mutex::new(None);
+
+/// Replace the list of official icell builds (fetched from the lobby).
+pub fn set_official_builds(list: CellBuildsResponse) {
+    if let Ok(mut o) = OFFICIAL.lock() {
+        *o = Some(list);
+    }
+}
+
+fn official_builds() -> CellBuildsResponse {
+    OFFICIAL
+        .lock()
+        .ok()
+        .and_then(|o| o.clone())
+        .unwrap_or_default()
+}
+
+/// How the measured cell executables compare with the official icell releases.
+enum Official {
+    /// The lobby knows no official build yet: fall back to first-use pins.
+    Unknown,
+    /// Every executable is from an official release ("0.7.0 cuda amd64", …).
+    All(Vec<String>),
+    /// This executable is not from any official release.
+    Not { path: String, digest: String },
+}
+
+fn check_official(files: &[(String, String)], list: &CellBuildsResponse) -> Official {
+    if list.builds.is_empty() {
+        return Official::Unknown;
+    }
+    let mut versions = Vec::new();
+    for (path, digest) in files {
+        let Some(component) = cell_component_of(path) else {
+            continue;
+        };
+        match list.find(component, digest) {
+            Some(b) => {
+                let v = format!("{component} {} {} {}", b.version, b.variant, b.arch);
+                if !versions.contains(&v) {
+                    versions.push(v);
+                }
+            }
+            None => {
+                return Official::Not {
+                    path: path.clone(),
+                    digest: digest.clone(),
+                }
+            }
+        }
+    }
+    Official::All(versions)
+}
+
 fn allowed_digests() -> Vec<String> {
     std::env::var("MTRXAI_CELL_ALLOWED_DIGESTS")
         .unwrap_or_default()
@@ -579,7 +634,22 @@ fn verify_answer(
     }
 
     let observed: Vec<String> = verified.cell_files.iter().map(|(_, d)| d.clone()).collect();
-    let allowed = allowed_digests();
+    let mut allowed = allowed_digests();
+    let mut release = None;
+    match check_official(&verified.cell_files, &official_builds()) {
+        Official::Not { path, digest } if !allowed.contains(&digest) => {
+            return Err(Tampered(format!(
+                "{path} ({digest}) is not from any official icell release"
+            )));
+        }
+        // Official executables are accepted even when they differ from the first-use pin:
+        // that is an icell update, not tampering.
+        Official::All(v) => {
+            release = Some(v.join(", "));
+            allowed.extend(observed.iter().cloned());
+        }
+        _ => {}
+    }
     sealed_cell::update_pin(provider, |pin| {
         let Some(pin) = pin else {
             // First contact through a challenge: pin what we saw.
@@ -615,9 +685,22 @@ fn verify_answer(
             next.cell_digests = observed.clone();
             return Ok(Some(next));
         }
+        if unknown.is_empty() && observed.iter().any(|d| !pin.cell_digests.contains(d)) {
+            // Accepted update (official release or allowlisted): pin the new executables.
+            match &release {
+                Some(r) => {
+                    eprintln!("🔄 Provider {provider} cell updated to an official release: {r}")
+                }
+                None => eprintln!("🔄 Provider {provider} cell updated to an allowed build"),
+            }
+            let mut next = pin.clone();
+            next.cell_digests = observed.clone();
+            return Ok(Some(next));
+        }
         if let Some(bad) = unknown.first() {
             return Err(Tampered(format!(
                 "cell software changed: digest {bad} was never seen for this provider \
+                 and the lobby lists no official icell builds to check it against \
                  (if this is an icell upgrade, add it to MTRXAI_CELL_ALLOWED_DIGESTS)"
             )));
         }
@@ -880,6 +963,35 @@ mod tests {
             matches!(&err, ChallengeError::Tampered(r) if r.contains("cell software changed")),
             "{err}"
         );
+
+        // With the official icell builds known, a digest that is not one of them is refused…
+        let hexd = |b: u8| hex(&[b; 32]);
+        let build =
+            |component: &str, b: u8, version: &str| mtrxai_protocol::cell_report::CellBuild {
+                component: component.into(),
+                sha256: hexd(b),
+                version: version.into(),
+                variant: "cpu".into(),
+                arch: "amd64".into(),
+            };
+        let mut list = CellBuildsResponse {
+            builds: vec![
+                build("mtrxai-icell", 1, "0.7.0"),
+                build("llama-server", 2, "0.7.0"),
+            ],
+        };
+        set_official_builds(list.clone());
+        let err = verify_answer(SealPolicy::Attested, "prov", &ad, &n3, &a3).unwrap_err();
+        assert!(
+            matches!(&err, ChallengeError::Tampered(r) if r.contains("not from any official icell release")),
+            "{err}"
+        );
+        // …while an official newer release is an update: accepted and pinned.
+        list.builds.push(build("llama-server", 0xEE, "0.7.1"));
+        set_official_builds(list);
+        verify_answer(SealPolicy::Attested, "prov", &ad, &n3, &a3).unwrap();
+        set_official_builds(CellBuildsResponse::default());
+        verify_answer(SealPolicy::Attested, "prov", &ad, &n3, &a3).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

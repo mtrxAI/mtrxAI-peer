@@ -64,6 +64,8 @@ The answer is a TPM quote over the boot PCRs plus IMA PCR 10, bound to the nonce
 - the measured `mtrxai-icell` and `llama-server` digests: pinned on first use, or limited to `MTRXAI_CELL_ALLOWED_DIGESTS` (comma-separated SHA-256);
 - that no process-inspection tool ran on the host (gdb, strace, perf, …; extend with `MTRXAI_CELL_DENIED_EXECUTABLES`).
 
+**Official builds.** Every icell release registers the SHA-256 of `mtrxai-icell` and `llama-server` of each image (version, CPU/CUDA, architecture) with the lobby; peers fetch the list from `GET /api/public/cell-builds` every 5 minutes. Once the list is not empty, a measured executable that is not in it (and not in `MTRXAI_CELL_ALLOWED_DIGESTS`) is refused as not original, and a digest that differs from the first-use pin but is an official release is accepted as an update and pinned. Admins revoke a release, or add their own build, in Admin → Builds. Before the first registered release, peers fall back to first-use pins.
+
 Evidence that fails these checks puts the provider in **quarantine** (`sealed_cell_quarantine.json` next to the peer config, or `MTRXAI_CELL_QUARANTINE_PATH`): no request is sent to it and swarm routing skips it until the entry is removed. A legitimate icell upgrade also changes the digest: add the new digest to `MTRXAI_CELL_ALLOWED_DIGESTS` or remove the provider's pin.
 
 A cell that does not answer (old provider peer, no TPM access) is not quarantined: with `attested` the request fails, with `auto`/`require` it is sent with a warning. `attested` also requires the IMA log (`MTRXAI_CELL_REQUIRE_IMA`, default on for `attested`).

@@ -7,11 +7,13 @@
 //! as a provider and its requests are not served.
 //!
 //! Lobby blocks are stored with source `system`; blocks the user set by hand (`local`) are
-//! never changed here.
+//! never changed here. The same poll fetches the official icell builds
+//! ([`CELL_BUILDS_PATH`]) that provider cells are checked against.
 
 use crate::tx_db::TxStore;
 use mtrxai_protocol::cell_report::{
-    BlockedPeersResponse, BAN_REASON_CELL_TAMPERED, BLOCKED_PEERS_PATH,
+    BlockedPeersResponse, CellBuildsResponse, BAN_REASON_CELL_TAMPERED, BLOCKED_PEERS_PATH,
+    CELL_BUILDS_PATH,
 };
 use std::collections::HashSet;
 use std::time::Duration;
@@ -82,7 +84,18 @@ pub fn spawn_poller(http: reqwest::Client, lobby_host: String, tx_store: std::sy
     }
     tokio::spawn(async move {
         let url = crate::lobby_url::lobby_api_url(&lobby_host, BLOCKED_PEERS_PATH);
+        let builds_url = crate::lobby_url::lobby_api_url(&lobby_host, CELL_BUILDS_PATH);
         loop {
+            if let Ok(resp) = http.get(&builds_url).send().await {
+                if resp.status().is_success() {
+                    match resp.json::<CellBuildsResponse>().await {
+                        Ok(list) => crate::cell_attest::set_official_builds(list),
+                        Err(e) => {
+                            eprintln!("⚠️ Unreadable official icell builds from the lobby: {e}")
+                        }
+                    }
+                }
+            }
             match http.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     match resp.json::<BlockedPeersResponse>().await {
