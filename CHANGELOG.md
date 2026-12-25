@@ -32,5 +32,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dashboard status path refreshes service credits at most once per minute and skips swarm-only mode.
 
 ### Fixed
+- Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
 - Removed the extra empty band above the first card on every dashboard tab (hidden `x-show` siblings no longer add a top margin).
 - Pause status polling while the browser tab is hidden to reduce idle lobby load.
