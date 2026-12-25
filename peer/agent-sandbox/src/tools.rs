@@ -11,7 +11,6 @@ const HOME_TOOLS: &[&str] = &[
     ".deno/bin", ".bun/bin", ".local/bin", ".local/lib", ".local/pipx", ".local/share/pipx", ".local/share/uv",
     ".local/share/mise", ".local/share/fnm", ".local/share/pnpm", ".local/share/rtx", ".dotnet", ".nix-profile", ".ghcup",
     ".poetry/bin", ".juliaup", ".opam", ".foundry/bin", "go/bin", "go/pkg", "miniconda3", "anaconda3", "miniforge3", "mambaforge",
-    ".gitconfig", ".config/git/config", ".config/git/ignore",
     // macOS
     "Library/pnpm", "Library/Python", "Library/Application Support/fnm",
     // Windows
@@ -38,7 +37,6 @@ const HOME_VARS: &[(&str, &str)] = &[
     ("PYENV_ROOT", ".pyenv"),
     ("RBENV_ROOT", ".rbenv"),
     ("SDKMAN_DIR", ".sdkman"),
-    ("GIT_CONFIG_GLOBAL", ".gitconfig"),
 ];
 
 /// Variables that point into the user's real home for things commands want to write.
@@ -53,7 +51,7 @@ const DROPPED_VARS: &[&str] = &[
 pub fn is_private_var(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     DROPPED_VARS.iter().any(|d| d.eq_ignore_ascii_case(name))
-        || ["MTRXAI_", "SSH_", "GPG_", "DBUS_", "AWS_", "VSCODE_"].iter().any(|p| n.starts_with(p))
+        || ["MTRXAI_", "SSH_", "GPG_", "GIT_CONFIG", "GIT_SSH", "DBUS_", "AWS_", "VSCODE_"].iter().any(|p| n.starts_with(p))
         || [
             "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "API_KEY", "APIKEY", "ACCESS_KEY", "PRIVATE_KEY",
             "DATABASE_URL", "ASKPASS",
@@ -158,7 +156,7 @@ mod tests {
 
     #[test]
     fn secrets_stay_out_of_the_environment() {
-        for v in ["MTRXAI_PROXY_TOKEN", "OPENAI_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "AWS_PROFILE", "Db_Password", "DISPLAY"] {
+        for v in ["MTRXAI_PROXY_TOKEN", "OPENAI_API_KEY", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "GIT_CONFIG_VALUE_0", "AWS_PROFILE", "Db_Password", "DISPLAY"] {
             assert!(is_private_var(v), "{v}");
         }
         for v in ["PATH", "LANG", "JAVA_HOME", "EDITOR", "KEYBOARD"] {

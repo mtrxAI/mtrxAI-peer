@@ -9,7 +9,7 @@ description = "Confines the commands agents run directly on the user's computer,
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # Microsoft Execution Containers. See .cargo/config.toml for how its telemetry is left out.

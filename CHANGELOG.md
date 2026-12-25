@@ -34,7 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dashboard status path refreshes service credits at most once per minute and skips swarm-only mode.
 
 ### Security
-- **Protect this computer**: agents that run without a container are confined by the operating system (Landlock on Linux, Seatbelt on macOS, Microsoft Execution Containers on Windows 11 24H2 and later). They reach only their folders and the installed programs, so they can no longer read the peer's settings or approve their own requests. On by default, nothing to set up; where the system cannot do it, these sessions do not start. See `docs/AGENT_HARNESS.md`.
+- **Protect this computer**: agents that run without a container are confined by the operating system (Landlock on Linux, Seatbelt on macOS, Microsoft Execution Containers on Windows 11 24H2 and later). They reach only their folders and the installed programs, so they can no longer read the peer's settings or approve their own requests. On by default, nothing to set up; where the system cannot do it, these sessions do not start. It can be switched off for everything, or for a single session, project or scheduled task. See `docs/AGENT_HARNESS.md`.
+- **Git for protected agents**: clone, pull and push work with private repositories too, over HTTPS and SSH, with your own access. The agent never sees your keys or passwords, and you approve each private repository once.
 - Approvals from paired devices must name the exact request they answer; update the app on the phone together with the computer.
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 

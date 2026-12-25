@@ -16,6 +16,7 @@ pub mod multi_model;
 pub mod policy;
 pub mod remote;
 pub mod runtime;
+pub mod git_access;
 pub mod sandbox;
 pub mod schedule;
 pub mod self_config;
@@ -79,6 +80,20 @@ pub fn run_sandbox_helper_if_requested() {
 pub fn host_protection(cfg: &AgentHarnessConfig) -> Option<Result<agent_sandbox::Support, String>> {
     let phone = cfg!(any(target_os = "android", target_os = "ios"));
     (cfg.protect_computer && !phone).then(runtime::protection)
+}
+
+/// `cfg` as it applies to a session, which can go without the protection of this computer.
+fn for_session(mut cfg: AgentHarnessConfig, unprotected: bool) -> AgentHarnessConfig {
+    cfg.protect_computer &= !unprotected;
+    cfg
+}
+
+/// Only the computer itself may take the protection off a session or a scheduled task.
+fn may_unprotect(cfg: &AgentHarnessConfig, unprotected: bool, remote: bool) -> Result<(), String> {
+    if unprotected && remote && cfg.protect_computer {
+        return Err("the protection of this computer can only be switched off on the computer itself".into());
+    }
+    Ok(())
 }
 
 /// Fails when sessions on this computer should be confined and cannot be.
@@ -155,6 +170,9 @@ pub struct CreateSessionRequest {
     /// `container` (default from settings) or `host` (directly on this computer).
     #[serde(default)]
     pub execution: Option<runtime::ExecutionMode>,
+    /// Without "Protect this computer", when the session runs on it.
+    #[serde(default)]
+    pub unprotected: bool,
     /// Optional first prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -292,7 +310,7 @@ impl AgentHarness {
     pub async fn sandbox_spec(&self, meta: &SessionMeta) -> Result<SandboxSpec, String> {
         let backend = match meta.execution {
             runtime::ExecutionMode::Host => {
-                let cfg = self.config.read().await.clone();
+                let cfg = for_session(self.config.read().await.clone(), meta.unprotected);
                 if !Self::host_allowed(&cfg, meta.origin_device.is_some()) {
                     return Err("running agents directly on this computer is not allowed for paired devices \
 (enable it in Agent settings on the desktop)"
@@ -304,7 +322,7 @@ impl AgentHarness {
             runtime::ExecutionMode::Container => sandbox::Backend::Container(self.container_cli().await?),
         };
         let workspace = device_workspace()?;
-        let cfg = self.config.read().await;
+        let cfg = for_session(self.config.read().await.clone(), meta.unprotected);
         let mut mounts = meta.mounts.clone();
         let skills = cfg.effective_skills_dir();
         if skills.is_dir() && !mounts.iter().any(|m| m.container == context::SKILLS_MOUNT) {
@@ -331,6 +349,7 @@ impl AgentHarness {
         };
         Ok(SandboxSpec {
             confine,
+            env: Vec::new(),
             backend,
             runtime: cfg.docker_runtime.clone(),
             container_name: meta.container.clone(),
@@ -371,6 +390,8 @@ impl AgentHarness {
         if !cfg.enabled {
             return Err("the agent harness is disabled on this peer".into());
         }
+        may_unprotect(&cfg, req.unprotected, remote_device.is_some())?;
+        let cfg = for_session(cfg, req.unprotected);
         let model = req
             .model
             .clone()
@@ -456,6 +477,7 @@ use a container session or enable it in Agent settings on the desktop"
             mounts,
             workdir,
             execution,
+            unprotected: req.unprotected && execution == runtime::ExecutionMode::Host,
             approval_mode: req.approval_mode.clone().unwrap_or(cfg.default_approval.clone()),
             created_at: now,
             updated_at: now,
@@ -489,6 +511,7 @@ use a container session or enable it in Agent settings on the desktop"
             let mut d = session.data.lock().await;
             d.messages.push(json!({"role": "user", "content": text}));
         }
+        session.refused_repositories.lock().await.clear();
         session.emit(EventKind::UserMessage { text, via_voice }).await;
         let mut task = session.task.lock().await;
         let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
@@ -560,6 +583,23 @@ use a container session or enable it in Agent settings on the desktop"
         Ok(())
     }
 
+    /// Put a session that runs on this computer under its protection, or take it off. Refused while
+    /// it works, since commands already running would keep what they had.
+    pub async fn set_protection(&self, id: &str, protected: bool) -> Result<SessionMeta, String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let old = session.meta().await;
+        if old.execution != runtime::ExecutionMode::Host {
+            return Err("this session runs in a container".into());
+        }
+        if session.task.lock().await.as_ref().is_some_and(|t| !t.is_finished()) {
+            return Err("the agent is working: stop it first".into());
+        }
+        let new = SessionMeta { unprotected: !protected, ..old.clone() };
+        require_host_protection(&for_session(self.config.read().await.clone(), new.unprotected))?;
+        self.apply_session(&session, &old, &new).await?;
+        Ok(session.meta().await)
+    }
+
     pub async fn stop_container(&self, id: &str) -> Result<(), String> {
         let session = self.get(id).await.ok_or("session not found")?;
         let meta = session.meta().await;
@@ -621,7 +661,9 @@ Changes are real and immediate.\n\
                     "Your tools run directly on this computer ({os}), confined by the system: every change is real and immediate, but commands can only \
 use the folders below, the installed programs, and a home and temporary folder of their own ($HOME and $TMPDIR; do not use /tmp). \
 \"Permission denied\" anywhere else, on local sockets, on Docker or on this peer's own address is that protection: never try to get around it. \
-If the task needs another folder, ask for it."
+If the task needs another folder, ask for it. \
+Git works, also with private repositories: the peer signs in for you, without showing you any key or password. The first time a repository needs \
+that, the command fails, the user is asked, and you run it again. Commits cannot be signed, and gh and other programs are not signed in."
                 )
             } else {
                 format!(
@@ -803,6 +845,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 req.image = Some(meta.image.clone());
                 req.network = Some(meta.network.clone());
                 req.execution = Some(meta.execution);
+                req.unprotected = Some(meta.unprotected);
                 req.mounts = Some(
                     meta.mounts
                         .iter()
@@ -1071,7 +1114,9 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     } else {
                         true
                     };
-                    if approved {
+                    if approved && name == "bash" {
+                        self.run_bash(session, &call_id, &spec, &args, timeout_secs, task_id).await
+                    } else if approved {
                         self.dispatch_tool(session, &rt, &spec, &name, &args, timeout_secs).await
                     } else {
                         tools::ToolOutcome { ok: false, output: "The user denied this tool call.".into() }

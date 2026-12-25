@@ -55,16 +55,17 @@ import { Notify } from '../../core/notify';
         <div class="two">
           @if (state.info()?.execution) {
             <mat-form-field><mat-label>Run in</mat-label>
-              <mat-select [(ngModel)]="p.execution">
+              <mat-select [(ngModel)]="runIn">
                 <mat-option value="container">Isolated container</mat-option>
                 <mat-option value="host" [disabled]="!state.info()?.execution?.host_available">Directly on the computer ({{ state.hostProtected() ? 'protected' : 'no sandbox' }})</mat-option>
+                @if (state.mayUnprotect()) { <mat-option value="unprotected">Directly on the computer, without protection</mat-option> }
               </mat-select></mat-form-field>
           }
           <mat-form-field><mat-label>Image</mat-label>
             <input matInput class="mono" [(ngModel)]="p.image" [disabled]="p.execution === 'host'" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
         </div>
-        @if (p.execution === 'host' && state.hostProtected()) {
-          <div class="infobox">Agents can only use the folders of this project and the installed programs. Your other files stay out of their reach.</div>
+        @if (p.execution === 'host' && state.hostProtected() && !p.unprotected) {
+          <div class="infobox">Agents can only use the folders of this project and the installed programs. Your other files stay out of their reach. Git works too: you approve each private repository once.</div>
         } @else if (p.execution === 'host') {
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
@@ -157,6 +158,12 @@ export class ProjectDialog {
   setMode(m: string) {
     this.p.multi_model = m === 'multi' ? this.state.profiles()[0]?.id ?? '' : '';
     this.mode.set(m);
+  }
+
+  get runIn() { return this.p.execution === 'host' && this.p.unprotected && this.state.mayUnprotect() ? 'unprotected' : this.p.execution; }
+  set runIn(v: string | undefined) {
+    this.p.unprotected = v === 'unprotected' || undefined;
+    this.p.execution = v === 'container' ? 'container' : 'host';
   }
 
   save() {

@@ -46,6 +46,8 @@ pub struct SandboxSpec {
     /// Host sessions: what commands may use. `None` when the protection is off or, on phones,
     /// does not exist.
     pub confine: Option<agent_sandbox::Policy>,
+    /// Host sessions: variables added to every command.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -427,7 +429,7 @@ pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &
                 // Apps get neither on Android, and its shell needs a temp folder for heredocs.
                 cmd.env("HOME", w).env("TMPDIR", w.join(DEVICE_TMP));
             }
-            for (k, v) in env {
+            for (k, v) in spec.env.iter().chain(env) {
                 cmd.env(k, v);
             }
             Ok(cmd)
@@ -487,6 +489,7 @@ mod tests {
             run_as_host_user: false,
             workspace: None,
             confine: None,
+            env: Vec::new(),
         }
     }
 

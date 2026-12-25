@@ -19,6 +19,8 @@ export interface AgentProject {
   image?: string;
   network: 'bridge' | 'none';
   execution?: 'container' | 'host';
+  /** On the computer without its protection. */
+  unprotected?: boolean;
   approval_mode: string;
   model?: string;
   multi_model?: string;
@@ -158,6 +160,7 @@ export class ProjectsStore {
       image: p.image || undefined,
       network: p.execution === 'host' ? undefined : p.network,
       execution: p.execution,
+      unprotected: (p.execution === 'host' && p.unprotected && this.state.mayUnprotect()) || undefined,
       mounts: p.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
     };
   }

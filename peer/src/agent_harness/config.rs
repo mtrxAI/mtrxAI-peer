@@ -46,6 +46,10 @@ pub struct AgentHarnessConfig {
     /// the user's other files or this peer's approvals and settings. No effect on phones.
     #[serde(default = "default_true")]
     pub protect_computer: bool,
+    /// Repositories that confined agents may use with the user's own Git access, like
+    /// `github.com/owner/name` or `github.com/owner/*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_repositories: Vec<String>,
     /// Let paired devices (phones) start sessions that run directly on this computer.
     #[serde(default)]
     pub allow_host_for_remote: bool,

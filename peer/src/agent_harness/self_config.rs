@@ -36,7 +36,7 @@ const CHANGE_TOOLS: &[&str] = &[
 /// Settings `update_settings` accepts. MCP servers and profiles have their own tools.
 const SETTINGS_KEYS: &[&str] = &[
     "enabled", "self_configuration", "docker_bin", "docker_runtime", "container_engine",
-    "default_execution", "protect_computer", "allow_host_for_remote", "host_shell", "default_image", "default_network",
+    "default_execution", "protect_computer", "git_repositories", "allow_host_for_remote", "host_shell", "default_image", "default_network",
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
     "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs",
@@ -77,11 +77,11 @@ pub struct ChangeRequest {
 }
 
 impl ChangeRequest {
-    fn new(title: impl Into<String>) -> Self {
+    pub(super) fn new(title: impl Into<String>) -> Self {
         Self { title: title.into(), changes: Vec::new(), warnings: Vec::new(), owner_only: false }
     }
 
-    fn for_owner(mut self) -> Self {
+    pub(super) fn for_owner(mut self) -> Self {
         self.owner_only = true;
         self
     }
@@ -92,11 +92,11 @@ impl ChangeRequest {
         }
     }
 
-    fn set(&mut self, label: &str, to: impl Into<String>) {
+    pub(super) fn set(&mut self, label: &str, to: impl Into<String>) {
         self.row(label, None, Some(to.into()));
     }
 
-    fn warn(&mut self, text: &str) {
+    pub(super) fn warn(&mut self, text: &str) {
         self.warnings.push(text.into());
     }
 }
@@ -155,7 +155,8 @@ pub fn definitions(containers: bool) -> Vec<Value> {
         "mcp_servers": {"type": "array", "items": {"type": "string"}, "description": "Only these MCP servers"},
     });
     if containers {
-        session["execution"] = json!({"type": "string", "enum": ["container", "host"], "description": "host = directly on the computer, no isolation"});
+        session["execution"] = json!({"type": "string", "enum": ["container", "host"], "description": "host = directly on the computer"});
+        session["protected"] = json!({"type": "boolean", "description": "Host sessions: false = without the protection that keeps commands inside the folders"});
         session["image"] = json!({"type": "string", "description": "Container image"});
         session["network"] = json!({"type": "string", "enum": ["bridge", "none"]});
     }
@@ -422,8 +423,12 @@ fn skill_folder(name: &str) -> Result<&str, String> {
     ok.then_some(name).ok_or_else(|| "skill names use lowercase letters, digits and dashes".into())
 }
 
+pub(super) const WARN_GIT: &str =
+    "Agents will be able to read and change these repositories with your own Git access. They never see your keys or passwords.";
 const WARN_AUTO: &str = "Agents will change files and run commands without asking you.";
 const WARN_HOST: &str = "Commands will run directly on this computer, with no isolation.";
+const WARN_UNPROTECTED: &str =
+    "Agents on this computer will be able to read and change all your files, and to approve their own requests.";
 
 // ------------------------------------------------------------------ running the tools
 
@@ -501,6 +506,7 @@ impl AgentHarness {
                     "multi_model": meta.multi_model.as_ref().map(|p| &p.id),
                     "approval_mode": meta.approval_mode,
                     "execution": meta.execution,
+                    "protected": host.then(|| super::host_protection(&super::for_session(cfg.clone(), meta.unprotected)).is_some()),
                     "image": (!host).then_some(&meta.image),
                     "network": meta.network,
                     "folders": meta.mounts.iter().map(|m| json!({
@@ -647,13 +653,24 @@ impl AgentHarness {
             }
             new.execution = e;
         }
+        if let Some(p) = args.get("protected").and_then(Value::as_bool) {
+            if p && !cfg.protect_computer {
+                return Err("the protection is switched off for the whole computer: change protect_computer in the settings".into());
+            }
+            new.unprotected = !p;
+        }
+        new.unprotected &= new.execution == ExecutionMode::Host;
+        super::may_unprotect(cfg, new.unprotected && !old.unprotected, remote)?;
+        let of_session = super::for_session(cfg.clone(), new.unprotected);
+        let confined = super::host_protection(&of_session).is_some();
         let network = text(args, "network").filter(|n| !n.is_empty());
         if new.execution == ExecutionMode::Host {
             if old.execution != ExecutionMode::Host {
                 if !Self::host_allowed(cfg, remote) {
                     return Err("paired devices may not run agents directly on this computer".into());
                 }
-                runtime::check_host_shell(cfg.host_shell.as_deref(), super::host_protection(&cfg).is_some())?;
+                super::require_host_protection(&of_session)?;
+                runtime::check_host_shell(cfg.host_shell.as_deref(), confined)?;
             }
             if network.is_some() || text(args, "image").is_some_and(|i| !i.is_empty()) {
                 return Err("image and network only apply to container sessions".into());
@@ -681,6 +698,10 @@ impl AgentHarness {
         rq.row("Model profile", profile(&old), profile(&new));
         rq.row("Approvals", show_of(&old.approval_mode), show_of(&new.approval_mode));
         rq.row("Runs in", show_of(&old.execution), show_of(&new.execution));
+        let protection = |m: &SessionMeta| (m.execution == ExecutionMode::Host).then(|| if m.unprotected { "off" } else { "on" }.to_string());
+        if new.unprotected != old.unprotected {
+            rq.row("Protection of this computer", protection(&old), protection(&new));
+        }
         if new.execution == ExecutionMode::Container {
             rq.row("Image", Some(old.image.clone()), Some(new.image.clone()));
         }
@@ -691,7 +712,10 @@ impl AgentHarness {
         if new.approval_mode == ApprovalMode::Auto && old.approval_mode != ApprovalMode::Auto {
             rq.warn(WARN_AUTO);
         }
-        if new.execution == ExecutionMode::Host && old.execution != ExecutionMode::Host {
+        if new.unprotected && !old.unprotected {
+            rq.owner_only = true;
+            rq.warn(WARN_UNPROTECTED);
+        } else if new.execution == ExecutionMode::Host && old.execution != ExecutionMode::Host && !confined {
             rq.warn(WARN_HOST);
         }
         if old.execution == ExecutionMode::Container && (new.execution != old.execution || new.image != old.image) {
@@ -845,9 +869,10 @@ impl AgentHarness {
         }
     }
 
-    async fn apply_session(&self, session: &Arc<Session>, old: &SessionMeta, new: &SessionMeta) -> Result<(), String> {
+    pub(super) async fn apply_session(&self, session: &Arc<Session>, old: &SessionMeta, new: &SessionMeta) -> Result<(), String> {
         let sandbox_changed = old.mounts != new.mounts
             || old.execution != new.execution
+            || old.unprotected != new.unprotected
             || old.image != new.image
             || old.network != new.network;
         if sandbox_changed {
@@ -975,7 +1000,8 @@ fn plan_add_folder(
     if !rq.changes.is_empty() && container_session {
         rq.warn(WARN_RESTART);
     }
-    if !container_session && workspace.is_none() && mode == MountMode::Ro && !rq.changes.is_empty() {
+    let confined = super::host_protection(&super::for_session(cfg.clone(), meta.unprotected)).is_some();
+    if !container_session && !confined && workspace.is_none() && mode == MountMode::Ro && !rq.changes.is_empty() {
         rq.warn("This session runs directly on the computer, so read-only is not enforced for commands.");
     }
     if args.get("make_workdir").and_then(Value::as_bool) == Some(true) && meta.workdir != container {
@@ -1083,7 +1109,10 @@ fn plan_settings(old: &AgentHarnessConfig, new: AgentHarnessConfig) -> Plan {
         rq.warn(WARN_HOST);
     }
     if !new.protect_computer && old.protect_computer {
-        rq.warn("Agents on this computer will be able to read and change all your files, and to approve their own requests.");
+        rq.warn(WARN_UNPROTECTED);
+    }
+    if new.git_repositories.iter().any(|r| !old.git_repositories.contains(r)) {
+        rq.warn(WARN_GIT);
     }
     if new.allow_host_for_remote && !old.allow_host_for_remote {
         rq.warn("Paired devices will be able to run commands directly on this computer.");
@@ -1326,6 +1355,10 @@ fn plan_schedule(all: &[ScheduledTask], args: &Value) -> Result<Plan, String> {
     if update.approval_mode == Some(ApprovalMode::Auto) {
         rq.warn(WARN_AUTO);
     }
+    if old.unprotected {
+        rq.owner_only = true;
+        rq.warn("This task runs without the protection of this computer.");
+    }
     Ok(Plan { request: rq, action: Action::UpdateSchedule { id: id.to_string(), update: Box::new(update), run_now } })
 }
 
@@ -1361,6 +1394,8 @@ fn plan_start(cfg: &AgentHarnessConfig, meta: &SessionMeta, args: &Value) -> Res
         workdir: Some(meta.workdir.clone()),
         approval_mode: Some(meta.approval_mode.clone()),
         execution: Some(meta.execution),
+        // Never handed on: the user chose it for this session alone.
+        unprotected: false,
         prompt: Some(prompt.to_string()),
         mcp_servers: meta.mcp_servers.clone(),
         schedule_id: None,

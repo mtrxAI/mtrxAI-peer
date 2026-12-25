@@ -19,7 +19,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+pub mod git;
 mod tools;
+pub mod tunnel;
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -123,6 +125,7 @@ pub fn set_helper(path: impl Into<PathBuf>) {
 /// Entry point of the helper process some systems need. Programs using this crate call it first
 /// thing in `main`; it returns when the process was started normally.
 pub fn run_helper_if_requested() {
+    git::run_if_requested();
     imp::run_helper_if_requested();
 }
 

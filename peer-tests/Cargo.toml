@@ -21,4 +21,5 @@ wiremock = "0.6"
 libp2p = { version = "0.54", features = ["tcp", "noise", "yamux", "relay", "identify", "ping", "macros", "tokio"] }
 uuid = { version = "1.23.3", features = ["v4"] }
 base64 = "0.22"
+rcgen = "0.13"
 chrono = { version = "0.4", features = ["serde"] }

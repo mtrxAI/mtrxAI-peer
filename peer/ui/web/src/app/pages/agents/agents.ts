@@ -319,6 +319,16 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.notify.run(() => this.state.deleteSchedule(t));
   }
 
+  async toggleProtection() {
+    const off = !this.state.current()?.unprotected;
+    if (off && !(await this.notify.confirm({
+      title: 'Switch the protection off for this session?',
+      message: 'Its commands will be able to read and change all your files, and to approve their own requests. Other sessions stay protected.',
+      confirm: 'Switch off', danger: true,
+    }))) return;
+    await this.notify.run(() => this.state.setProtection(!off), off ? 'This session runs without protection' : 'This session is protected again');
+  }
+
   async runSchedule(t: Schedule) {
     await this.notify.run(() => this.state.runSchedule(t));
   }

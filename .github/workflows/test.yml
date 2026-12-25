@@ -126,6 +126,7 @@ jobs:
       matrix:
         test:
           - agent_compat
+          - agent_git
           - agent_harness_device
           - agent_harness_host
           - agent_host_protection

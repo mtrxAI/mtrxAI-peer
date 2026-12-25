@@ -1,12 +1,14 @@
 name: Agent sandbox
 
 # The sandbox for agents that run without a container uses a different system feature on each
-# platform, so it is tested on real ones. Only this small crate is built.
+# platform, so it is tested on real ones: the small crate alone, and a whole agent session.
 on:
   push:
     branches: [main, "version/**"]
     paths: &paths
       - peer/agent-sandbox/**
+      - peer/src/agent_harness/**
+      - peer-tests/tests/agent_git*
       - .cargo/config.toml
       - .github/workflows/agent-sandbox.yml
   pull_request:
@@ -50,3 +52,49 @@ jobs:
           cmd //c ver
       - name: cargo test
         run: cargo test -p agent-sandbox -- --nocapture --test-threads 1
+
+  session:
+    # Linux runs this with the other integration tests (test.yml).
+    name: Agent session with Git (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-11-arm]
+    defaults:
+      run:
+        shell: bash
+        working-directory: mtrxAI-peer
+    env:
+      MTRXAI_TEST_REQUIRE_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mtrxAI-peer
+      - name: Resolve mtrxAI-common ref
+        id: common_ref
+        env:
+          GH_TOKEN: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
+          # As in test.yml.
+          CANDIDATES: ${{ vars.MTRXAI_COMMON_REF }} ${{ github.head_ref }} ${{ github.ref_name }} ${{ github.base_ref }} main
+        run: |
+          repo="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository_owner }}/mtrxAI-common.git"
+          for ref in $CANDIDATES; do
+            if git ls-remote --exit-code "$repo" "refs/heads/$ref" "refs/tags/$ref" >/dev/null 2>&1; then
+              echo "ref=$ref" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "ref=main" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ format('{0}/mtrxAI-common', github.repository_owner) }}
+          path: mtrxAI-common
+          ref: ${{ steps.common_ref.outputs.ref }}
+          token: ${{ secrets.MTRXAI_COMMON_READ_TOKEN || github.token }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mtrxAI-peer
+      - run: cargo test -p peer-tests --test agent_git -- --nocapture

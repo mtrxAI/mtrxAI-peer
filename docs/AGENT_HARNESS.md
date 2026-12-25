@@ -74,8 +74,34 @@ A confined command can use:
 - the network, except the peer's own port (on Windows: except every service of this computer).
 
 It cannot use the peer's data, the user's other files, credentials kept next to toolchains, secrets in
-the peer's environment, other processes, or local sockets such as Docker's and the SSH agent's. So
-`git push` over SSH does not work from a confined session.
+the peer's environment, other processes, or local sockets such as Docker's and the SSH agent's.
+
+To switch it off:
+
+- for everything: Settings, Agents, "Protect this computer";
+- for one session: "Run in" when it is created, or the shield button in its header later
+  (`PUT /api/client/agent/sessions/{id}/protection` with `{"protected": false}`);
+- for a project or a scheduled task: "Run in" of the project (`unprotected` in the API).
+
+Paired devices cannot do any of these. An agent can only ask, and the owner of the computer decides.
+
+#### Git
+
+Git works in confined sessions, public and private repositories, HTTPS and SSH. The agent never gets a
+key, password or token: Git's conversation with the server passes through the peer, which signs in as Git
+does outside (your SSH keys and agent, your credential helper). Your name, email and usual preferences
+apply too. Code: `agent_harness/git_access.rs`, `peer/agent-sandbox/src/git.rs`.
+
+- A repository that needs your sign-in needs your approval once, also in sessions that run without asking.
+  The first command fails, you are asked, and the agent runs it again. Approved repositories are in
+  `git_repositories` (Settings, Agents), where `github.com/me/*` allows a whole account.
+- Approving a repository allows reading **and** pushing with your access.
+- You must be signed in to the server already: use Git there once yourself. SSH keys with a passphrase
+  must be loaded in the SSH agent.
+- Only Git's own fetch and push pass. `gh`, private Git LFS files, and signed commits do not work in a
+  confined session.
+- On a Windows computer without Git, the peer downloads MinGit on first use (checksum verified).
+- Container sessions do not have this: Git there has no access to private repositories.
 
 Where the system cannot confine commands, host sessions **do not start** and the message says why. The
 choices are a container, or switching the protection off, which gives agents everything the user can

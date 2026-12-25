@@ -180,10 +180,15 @@
                     } @else if (protectionError(); as e) {
                       <div class="small error-text">Agents cannot run without a container here: {{ e }}.</div>
                     } @else {
-                      <div class="small muted">Agents that run without a container only reach their folders and the installed programs. Nothing to install or set up.</div>
+                      <div class="small muted">Agents that run without a container only reach their folders and the installed programs. Nothing to install or set up. You can also switch it off for a single session or project.</div>
                     }</div>
                   <mat-slide-toggle name="pc" [ngModel]="a.protect_computer !== false" (ngModelChange)="a.protect_computer = $event" aria-label="Protect this computer" />
                 </div>
+                @if (a.protect_computer !== false) {
+                <mat-form-field><mat-label>Git repositories agents may use as you</mat-label>
+                  <textarea matInput rows="3" name="gitr" class="mono" [(ngModel)]="gitRepos" placeholder="github.com/me/*"></textarea>
+                  <mat-hint>One per line, or a whole account with /*. Agents ask when they need another one, and never see your keys or passwords. Public ones always work.</mat-hint></mat-form-field>
+                }
                 }
                 <div class="row two">
                   <mat-form-field><mat-label>Container CLI</mat-label><input matInput name="db" class="mono" [(ngModel)]="a.docker_bin" placeholder="docker" /></mat-form-field>

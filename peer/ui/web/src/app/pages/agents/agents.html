@@ -8,10 +8,14 @@
         <div class="s-meta">
           <app-pill [tone]="statusTone(state.status())">{{ statusLabel(state.status()) }}</app-pill>
           <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span>
-          @if (cur.execution === 'host' && !state.onDevice() && !state.hostProtected()) { <app-pill tone="warn" icon="warning">on host</app-pill> }
+          @if (cur.execution === 'host' && !state.onDevice() && (!state.hostProtected() || cur.unprotected)) { <app-pill tone="warn" icon="warning">without protection</app-pill> }
           <span class="mono subtle ellipsis">{{ mountText(cur) }}</span>
         </div>
       </div>
+      @if (cur.execution === 'host' && state.mayUnprotect()) {
+        <button mat-icon-button (click)="toggleProtection()" [disabled]="state.busy()" [matTooltip]="cur.unprotected ? 'Protect this computer from this session' : 'Protected. Click to switch the protection off for this session'"
+          [attr.aria-label]="cur.unprotected ? 'Switch protection on' : 'Switch protection off'"><mat-icon [svgIcon]="cur.unprotected ? 'shield_question' : 'shield_lock'" /></button>
+      }
       <button mat-icon-button (click)="state.toggleSpeak()" [matTooltip]="state.speak() ? 'Stop reading replies aloud' : 'Read replies aloud'">
         <mat-icon [svgIcon]="state.speak() ? 'volume_up' : 'volume_off'" /></button>
       @if (state.busy()) { <button mat-stroked-button (click)="state.cancel()"><mat-icon svgIcon="stop" /> Stop</button> }
@@ -201,7 +205,7 @@
                   <app-pill [tone]="p.approval_mode === 'auto' ? 'warn' : 'neutral'" [icon]="p.approval_mode === 'read_only' ? 'visibility' : p.approval_mode === 'auto' ? 'bolt' : 'front_hand'">{{ approvalLabel(p.approval_mode) }}</app-pill>
                   <app-pill tone="neutral" icon="neurology">{{ modelLabel(p) }}</app-pill>
                   @if (p.network === 'none' && !state.onDevice()) { <app-pill tone="neutral" icon="wifi_off">No network</app-pill> }
-                  @if (p.execution === 'host' && !state.onDevice() && !state.hostProtected()) { <app-pill tone="warn" icon="warning">On host</app-pill> }
+                  @if (p.execution === 'host' && !state.onDevice() && (!state.hostProtected() || p.unprotected)) { <app-pill tone="warn" icon="warning">Without protection</app-pill> }
                 </div>
                 <div class="row stats">
                   <span class="small">{{ st.sessions }} session(s)</span>
@@ -330,7 +334,7 @@
           @for (m of p.mounts; track $index) { <div class="mono small">{{ state.folderLabel(m.host) }} <span class="muted">@if (!state.onDevice()) {→ {{ m.container || '/workspace' }} }· {{ m.mode === 'ro' ? 'read-only' : 'read-write' }}</span></div> }
           @empty { <div class="small muted">None</div> }</div>
         <div><span class="label">Permissions</span><div class="small">{{ approvalLabel(p.approval_mode) }} · {{ p.network === 'none' && !state.onDevice() ? 'no network' : 'internet access' }}</div></div>
-        @if (!state.onDevice()) { <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? (state.hostProtected() ? 'on the computer, protected' : 'on host (no sandbox)') : (p.image || state.info()?.default_image || 'default image') }}</div></div> }
+        @if (!state.onDevice()) { <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? (state.hostProtected() && !p.unprotected ? 'on the computer, protected' : 'on the computer, without protection') : (p.image || state.info()?.default_image || 'default image') }}</div></div> }
         <div><span class="label">Models</span><div class="small">{{ modelLabel(p) }}</div>
           @if (profileOf(p); as pr) { <div class="small muted">{{ pr.routes.length }} task route(s){{ p.model ? ', fallback ' + p.model : '' }}</div> }</div>
       </div>

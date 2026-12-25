@@ -59,6 +59,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/messages", post(post_message))
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
+        .route("/api/client/agent/sessions/:id/protection", put(put_protection))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -293,6 +294,23 @@ async fn get_session(State(state): State<ProxyState>, Path(id): Path<String>) ->
         "pending_approvals": pending,
         "plans": d.plans,
     })))
+}
+
+#[derive(Deserialize)]
+struct Protection {
+    protected: bool,
+}
+
+/// Switch the protection of this computer for one session. Applies from its next command batch.
+async fn put_protection(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Protection>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_protection(&id, p.protected).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
 }
 
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
