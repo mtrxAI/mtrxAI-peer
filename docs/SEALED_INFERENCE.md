@@ -64,9 +64,23 @@ The answer is a TPM quote over the boot PCRs plus IMA PCR 10, bound to the nonce
 - the measured `mtrxai-icell` and `llama-server` digests: pinned on first use, or limited to `MTRXAI_CELL_ALLOWED_DIGESTS` (comma-separated SHA-256);
 - that no process-inspection tool ran on the host (gdb, strace, perf, …; extend with `MTRXAI_CELL_DENIED_EXECUTABLES`).
 
+**Official builds.** Every icell release registers the SHA-256 of `mtrxai-icell` and `llama-server` of each image (version, CPU/CUDA, architecture) with the lobby; peers fetch the list from `GET /api/public/cell-builds` every 5 minutes. Once the list is not empty, a measured executable that is not in it (and not in `MTRXAI_CELL_ALLOWED_DIGESTS`) is refused as not original, and a digest that differs from the first-use pin but is an official release is accepted as an update and pinned. Admins revoke a release, or add their own build, in Admin → Builds. Before the first registered release, peers fall back to first-use pins.
+
 Evidence that fails these checks puts the provider in **quarantine** (`sealed_cell_quarantine.json` next to the peer config, or `MTRXAI_CELL_QUARANTINE_PATH`): no request is sent to it and swarm routing skips it until the entry is removed. A legitimate icell upgrade also changes the digest: add the new digest to `MTRXAI_CELL_ALLOWED_DIGESTS` or remove the provider's pin.
 
 A cell that does not answer (old provider peer, no TPM access) is not quarantined: with `attested` the request fails, with `auto`/`require` it is sent with a warning. `attested` also requires the IMA log (`MTRXAI_CELL_REQUIRE_IMA`, default on for `attested`).
+
+## Blocking a tampered cell for the whole network
+
+The provider signs every attestation answer it relays with its own peer key (`{"mtrxai_attest_answer": {provider_peer_id, answer_b64, signature}}`). When the answer proves tampering, the consumer quarantines the provider and sends the signed answer to the lobby (`POST /api/peers/cell-tamper-reports`). The lobby does not take the reporter's word:
+
+- a report without the provider's signature is refused, so a peer cannot accuse another with made-up evidence;
+- the lobby checks the TPM evidence itself. Forged or replayed evidence, evidence bound to another key, an IMA log that does not match the quote, a denied tool that ran on the host, or a digest outside the lobby's `MTRXAI_CELL_ALLOWED_DIGESTS` blocks the provider at once;
+- anything it cannot confirm by itself (for example a digest that only differs from the reporter's first-use pin) waits for an admin on the **Security** page of the admin console.
+
+A blocked peer is disconnected from every lobby and refused in both directions: it can neither send requests nor serve them, in clusters and swarms. Peers learn about blocks from the lobby at once (`PeerBanned` with reason `cell_tampered`) and also poll `GET /api/public/peers/blocked` every 5 minutes; they store them as `system` blocks and leave blocks the user set by hand alone. Admins get an email (`MTRXAI_ADMIN_ALERT_EMAILS` on the server). When an admin unblocks the peer (after the host reinstalled the official image), peers lift the block and challenge the cell again before using it.
+
+Older providers relay the answer unsigned: the consumer still quarantines them, but cannot report them.
 
 ## Limits (be explicit with users)
 

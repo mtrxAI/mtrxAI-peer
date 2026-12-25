@@ -2250,16 +2250,25 @@ impl WebRTCManager {
             ProtocolMessage::PeerBanned {
                 peer_id,
                 report_count,
+                reason,
             } => {
-                println!(
-                    "🚫 Peer {peer_id} banned by lobby after {report_count} reports — blocking locally"
-                );
-                let _ = self
-                    .proxy_state
-                    .tx_store
-                    .block_peer(&peer_id, "system", Some("banned by lobby"))
-                    .await;
+                match reason.as_deref() {
+                    Some(r) => println!("🚫 Peer {peer_id} blocked by lobby ({r}) — blocking locally"),
+                    None => println!(
+                        "🚫 Peer {peer_id} banned by lobby after {report_count} reports — blocking locally"
+                    ),
+                }
+                crate::lobby_blocklist::apply_ban(
+                    &self.proxy_state.tx_store,
+                    &peer_id,
+                    reason.as_deref(),
+                )
+                .await;
                 self.close_peer_connection(&peer_id).await;
+            }
+            ProtocolMessage::PeerUnbanned { peer_id } => {
+                println!("✅ Peer {peer_id} unblocked by lobby");
+                crate::lobby_blocklist::apply_unban(&self.proxy_state.tx_store, &peer_id).await;
             }
             ProtocolMessage::ReportPeer { .. } => {}
             ProtocolMessage::Route {

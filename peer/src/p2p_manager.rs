@@ -36,6 +36,8 @@ use tokio::sync::{mpsc, Mutex};
 
 const MAX_CHUNK_BYTES: usize = 3000;
 const MAX_PROXY_BODY_BYTES: usize = 512 * 1024;
+/// Answer to a request from a peer this one blocks (locally or by the lobby).
+const BLOCKED_CONSUMER_ERROR: &str = "This provider does not serve your peer: it is blocked";
 /// How long requests for a model keep preferring the peer that served it last.
 const PROVIDER_AFFINITY_TTL: Duration = Duration::from_secs(10 * 60);
 /// LLM inference can take minutes; libp2p default is 10s.
@@ -1505,6 +1507,17 @@ impl P2pManager {
                         .send_response(channel, StreamMessage::Pong);
                 }
                 StreamMessage::ProxyRequest { req_id, path, body } => {
+                    if self.is_peer_blocked(&consumer_mtrxai).await {
+                        let _ = swarm.behaviour_mut().proxy.send_response(
+                            channel,
+                            StreamMessage::ProxyResponse {
+                                req_id,
+                                body: String::new(),
+                                error: Some(BLOCKED_CONSUMER_ERROR.to_string()),
+                            },
+                        );
+                        return Ok(());
+                    }
                     if e2ee_enabled() {
                         let _ = swarm.behaviour_mut().proxy.send_response(
                             channel,
@@ -1540,6 +1553,25 @@ impl P2pManager {
                     aad_version,
                     auth,
                 } => {
+                    let blocked = self.is_peer_blocked(&consumer_mtrxai).await
+                        || match &auth {
+                            Some(proof) => self.is_peer_blocked(&proof.peer_id).await,
+                            None => false,
+                        };
+                    if blocked {
+                        let _ = swarm.behaviour_mut().proxy.send_response(
+                            channel,
+                            StreamMessage::EncryptedProxyResponse {
+                                req_id,
+                                nonce: vec![],
+                                ciphertext: vec![],
+                                aad_version,
+                                error: Some(BLOCKED_CONSUMER_ERROR.to_string()),
+                                stream: None,
+                            },
+                        );
+                        return Ok(());
+                    }
                     if auth.is_none() {
                         let _ = swarm.behaviour_mut().proxy.send_response(
                             channel,
