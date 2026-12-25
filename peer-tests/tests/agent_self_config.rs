@@ -13,7 +13,7 @@ use peer::agent_harness::remote::{handle_control, ControlEnvelope, Transport};
 use peer::client_config::{ClientConfig, LlmServerEntry};
 use peer::llm_proxy::{proxy_router, ProxyState};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use wiremock::matchers::{method, path};
@@ -62,6 +62,10 @@ fn proxy_state(server_uri: &str, port: u16) -> ProxyState {
     )
 }
 
+/// Prompt of the session an agent starts by itself. It runs alongside the scripted one, so it
+/// gets its own answer: otherwise it could take a step meant for the other.
+const HELPER_PROMPT: &str = "count files";
+
 /// Answers with the next scripted message and keeps the requests.
 #[derive(Clone, Default)]
 struct Script {
@@ -71,13 +75,17 @@ struct Script {
 
 impl Respond for Script {
     fn respond(&self, req: &Request) -> ResponseTemplate {
-        self.seen.lock().unwrap().push(serde_json::from_slice(&req.body).unwrap());
-        let message = self
-            .steps
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| json!({"role": "assistant", "content": "script is over"}));
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        let helper = body["messages"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|m| m["role"] == "user" && m["content"].to_string().contains(HELPER_PROMPT)));
+        let message = if helper {
+            json!({"role": "assistant", "content": "helper done"})
+        } else {
+            self.seen.lock().unwrap().push(body);
+            let next = self.steps.lock().unwrap().pop_front();
+            next.unwrap_or_else(|| json!({"role": "assistant", "content": "script is over"}))
+        };
         ResponseTemplate::new(200).set_body_json(json!({
             "id": "x", "object": "chat.completion", "model": "llama3",
             "choices": [{"index": 0, "finish_reason": "stop", "message": message}]
@@ -110,6 +118,12 @@ struct Client {
     http: reqwest::Client,
     script: Script,
     calls: std::sync::atomic::AtomicUsize,
+    /// Event number of the last approval request `asked` returned, per session.
+    last_asked: std::sync::Mutex<HashMap<String, u64>>,
+}
+
+fn seq(event: &Value) -> u64 {
+    event["seq"].as_u64().unwrap()
 }
 
 impl Client {
@@ -172,12 +186,15 @@ impl Client {
         v["events"].as_array().unwrap().clone()
     }
 
-    /// Wait for the next approval request that is still open.
+    /// Wait for the next approval request, until the session waits for its answer. An answered
+    /// request stays the latest one for a moment, so requests already returned are skipped.
     async fn asked(&self, id: &str) -> Value {
+        let seen = self.last_asked.lock().unwrap().get(id).copied().unwrap_or(0);
         for _ in 0..600 {
             let ev = self.events(id).await;
-            if let Some(a) = ev.iter().rev().find(|e| e["type"] == "approval_required") {
-                if !ev.iter().any(|e| e["type"] == "approval_resolved" && e["seq"].as_u64() > a["seq"].as_u64()) {
+            if let Some(a) = ev.iter().rev().find(|e| e["type"] == "approval_required" && seq(e) > seen) {
+                if ev.iter().any(|e| e["status"] == "waiting_approval" && seq(e) > seq(a)) {
+                    self.last_asked.lock().unwrap().insert(id.to_string(), seq(a));
                     return a.clone();
                 }
             }
@@ -194,8 +211,10 @@ impl Client {
     /// Wait until the run is over; returns the results of its `n` last tool calls.
     async fn results(&self, id: &str, n: usize) -> Vec<Value> {
         for _ in 0..1800 {
-            if self.session(id).await["status"] == "idle" {
-                let ev = self.events(id).await;
+            // Still idle right after a message: the run counts once it went idle after it.
+            let ev = self.events(id).await;
+            let sent = ev.iter().rev().find(|e| e["type"] == "user_message").map(seq).unwrap_or(0);
+            if ev.iter().any(|e| e["status"] == "idle" && seq(e) > sent) {
                 let r: Vec<Value> = ev.iter().filter(|e| e["type"] == "tool_result").cloned().collect();
                 assert!(r.len() >= n, "{ev:#?}");
                 return r[r.len() - n..].to_vec();
@@ -263,6 +282,7 @@ async fn agents_change_their_configuration_with_approval() {
         http: reqwest::Client::new(),
         script: script.clone(),
         calls: Default::default(),
+        last_asked: Default::default(),
     };
     let h = harness(&state);
     let yes = json!({"approve": true});
@@ -350,7 +370,7 @@ async fn agents_change_their_configuration_with_approval() {
     assert_eq!((&s["title"], &s["approval_mode"]), (&json!("Renamed"), &json!("read_only")));
 
     // Another session, started and then deleted by this one.
-    c.next_calls(&[("mcp__mtrxai__start_session", json!({"prompt": "count files", "title": "Helper"}))]);
+    c.next_calls(&[("mcp__mtrxai__start_session", json!({"prompt": HELPER_PROMPT, "title": "Helper"}))]);
     let (status, _) = c.post(&format!("/sessions/{id}/messages"), json!({"text": "go"}), false).await;
     assert_eq!(status, 200);
     let ask = c.asked(&id).await;
@@ -358,7 +378,6 @@ async fn agents_change_their_configuration_with_approval() {
     assert!(c.results(&id, 1).await[0]["ok"].as_bool().unwrap());
     let helper = h.list_sessions().await.into_iter().find(|s| s.title == "Helper").expect("helper session");
     assert_eq!(helper.mounts.len(), 2);
-    script.steps.lock().unwrap().clear();
     c.say(&id, &[("mcp__mtrxai__remove", json!({"kind": "session", "id": helper.id}))]).await;
     let ask = c.asked(&id).await;
     c.answer(&id, &ask, yes.clone(), false).await;
