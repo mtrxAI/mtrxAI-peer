@@ -30,6 +30,10 @@ pub struct AgentHarnessConfig {
     /// changes (add a folder, switch model, ...), each one approved by the user.
     #[serde(default = "default_true")]
     pub self_configuration: bool,
+    /// Find saved preferences by meaning, with an embedding model of an attached server (see
+    /// [`super::preferences`]). Off: they are plain text, matched by their words.
+    #[serde(default)]
+    pub preference_embeddings: bool,
     /// Container engine to use: `auto` (Docker, then Podman, then nerdctl), or a specific one.
     #[serde(default)]
     pub container_engine: Engine,

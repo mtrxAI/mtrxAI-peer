@@ -169,6 +169,40 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   session or posts into an existing one. Managed in the UI or by the agent with
   `schedule_task`. Stored in `agent_schedules.json`.
 
+## User preferences
+
+Agents remember what the user wants in a project ("answer in Italian", "never touch the lockfile") and get
+it back in every later session on the same folder, also from a phone or a scheduled task.
+
+| Tool | What it does |
+| --- | --- |
+| `read_preferences` | All preferences, or with `query` the closest ones, best first. No approval. |
+| `save_preference` | Add one, or replace the one with `id`. Answers with the closest ones already saved, so that the agent can remove one that is contradicted. |
+| `delete_preference` | Forget one. |
+
+Saving and deleting need approval in `ask_writes` sessions and are not offered in `read_only` sessions or
+when the folder is read-only. Sessions without a folder have none of these tools.
+
+They are kept in the folder the session works in (else its first one):
+
+- `.mtrxai/preferences.json`: the texts, which can be edited by hand (`{"preferences": [{"text": "..."}]}`
+  is enough). At most 200, of 500 characters each.
+- `.mtrxai/.gitignore`: keeps the folder out of commits, because preferences are personal. Empty it to
+  share them with everybody who works on the repository.
+
+A query compares words and their parts, in memory: it finds similar words, but not synonyms or other
+languages. With many preferences, `preference_embeddings: true` (Settings, Agents, "Find saved preferences by
+meaning"; **off by default**) compares meaning instead. It uses an embedding model on a server attached to this
+peer, for example `nomic-embed-text` or `bge-m3` in Ollama, within the limits of "Where it runs" for text. The
+peer downloads nothing: it picks the first such model it finds (recognised by its capabilities in Ollama,
+elsewhere by its name) and keeps using it, or goes on with words when there is none or it fails. The vectors
+are kept in `.mtrxai/preferences.vectors.json`, 8 bits per dimension. It is only an index: texts that changed
+get a new vector at the next search, and deleting the file is harmless. The model that runs the agent never
+sees vectors, only text. The answer of `read_preferences` says which of the two was used.
+
+Up to 4000 characters of preferences go into the system prompt. When there are more, the ones closest to the
+user's last message do, and the agent looks up the others with `read_preferences`.
+
 ## Agents changing their own configuration
 
 Agents have a built-in MCP server, `mtrxai`, to read their configuration and ask for what they miss,
@@ -359,6 +393,7 @@ for object detection, OCR and image questions, or to private networks the user a
   `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
+- User preferences, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`
 - Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):
   `cargo test -p peer-tests --test agent_keep_awake`
 - End to end with real Docker (skipped when Docker is unavailable):

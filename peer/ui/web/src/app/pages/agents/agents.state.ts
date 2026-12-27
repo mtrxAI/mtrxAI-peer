@@ -517,6 +517,9 @@ export function toolSummary(it: Item): string {
     case 'todo_write': return 'Update task list';
     case 'load_skill': return 'Use skill ' + (a['name'] || '');
     case 'schedule_task': return 'Schedule "' + (a['name'] || a['prompt'] || '') + '"';
+    case 'read_preferences': return a['query'] ? 'Look up preferences for "' + a['query'] + '"' : 'Read your preferences';
+    case 'save_preference': return 'Remember "' + (a['text'] || '') + '"';
+    case 'delete_preference': return 'Forget preference ' + (a['id'] || '');
     default: {
       if (it.name?.startsWith(SELF_TOOLS)) return selfToolSummary(it);
       if (!it.name?.startsWith('mcp__')) return it.name || '';
@@ -544,6 +547,7 @@ export function toolIcon(name?: string): string {
     case 'web_fetch': return 'language';
     case 'todo_write': return 'checklist';
     case 'schedule_task': return 'schedule';
+    case 'read_preferences': case 'save_preference': case 'delete_preference': return 'tune';
     default: return 'build';
   }
 }

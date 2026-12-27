@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mounts;
 pub mod multi_model;
 pub mod policy;
+pub mod preferences;
 pub mod remote;
 pub mod runtime;
 pub mod git_access;
@@ -767,8 +768,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         Ok((spec, rt))
     }
 
-    fn tool_list(mode: &ApprovalMode, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
+    fn tool_list(mode: &ApprovalMode, spec: &SandboxSpec, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
         let mut defs = tools::tool_definitions(mode);
+        if let Some(folder) = preferences::project_folder(spec) {
+            defs.extend(preferences::definitions(mode, &folder));
+        }
         if self_config {
             defs.extend(self_config::definitions(runtime::containers_supported()));
         }
@@ -882,6 +886,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     Err(e) => tools::ToolOutcome { ok: false, output: e },
                 }
             }
+            n if preferences::is_tool(n) => self.run_preference_tool(spec, n, args).await,
             n if n.starts_with("mcp__") => {
                 let hit = rt
                     .mcp
@@ -1022,6 +1027,15 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             Ok(e) => e,
             Err(e) => return StepOutcome::Failed(e),
         };
+        let (mode, request) = {
+            let d = session.data.lock().await;
+            let messages = match transcript {
+                Transcript::Main => &d.messages,
+                Transcript::Sub(v) => v,
+            };
+            (d.meta.approval_mode.clone(), last_user_text(messages))
+        };
+        let preferences = self.preferences_prompt(&spec, &mode, &request).await;
         let mut steps = 0u32;
         let mut last_text = String::new();
         loop {
@@ -1036,6 +1050,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             let (mode, messages, session_model) = {
                 let mut d = session.data.lock().await;
                 let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
+                system.push_str(&preferences);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");
                     system.push_str(x);
@@ -1056,7 +1071,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             };
             // A subtask keeps the model it was routed to.
             let model = if matches!(transcript, Transcript::Main) { session_model.as_str() } else { model };
-            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, &rt, self_config))).await {
+            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, &spec, &rt, self_config))).await {
                 Ok(m) => m,
                 Err(e) => return StepOutcome::Failed(e),
             };
@@ -1214,6 +1229,12 @@ pub(crate) enum StepOutcome {
     /// `max_steps` reached (last assistant text so far).
     StepLimit(String),
     Failed(String),
+}
+
+/// What the user asked last in a conversation.
+fn last_user_text(messages: &[Value]) -> String {
+    let last = messages.iter().rev().find(|m| m["role"] == "user");
+    last.and_then(|m| m["content"].as_str()).unwrap_or("").to_string()
 }
 
 /// `(id, name, arguments)` from an OpenAI `tool_calls` array (arguments may be a JSON string).
