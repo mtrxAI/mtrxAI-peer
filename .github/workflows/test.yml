@@ -132,6 +132,7 @@ jobs:
           - agent_keep_awake
           - agent_host_protection
           - agent_proxy_http
+          - agent_preferences
           - agent_self_config
           - attestation
           - e2ee_security

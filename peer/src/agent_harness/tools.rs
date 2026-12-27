@@ -11,8 +11,11 @@ const MAX_EDIT_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const READ_TOOLS: &[&str] = &[
     "read_file", "list_dir", "find_files", "grep", "web_fetch", "load_skill", "todo_write",
+    "read_preferences",
 ];
-pub const WRITE_TOOLS: &[&str] = &["write_file", "edit_file", "bash", "schedule_task"];
+pub const WRITE_TOOLS: &[&str] = &[
+    "write_file", "edit_file", "bash", "schedule_task", "save_preference", "delete_preference",
+];
 
 pub fn tool_needs_approval(mode: &ApprovalMode, name: &str) -> bool {
     if name.starts_with("mcp__") {
