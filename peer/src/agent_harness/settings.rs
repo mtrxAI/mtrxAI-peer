@@ -43,6 +43,7 @@ pub fn redacted_config(cfg: &AgentHarnessConfig) -> Value {
 pub struct ConfigUpdate {
     pub enabled: Option<bool>,
     pub self_configuration: Option<bool>,
+    pub preference_embeddings: Option<bool>,
     pub docker_bin: Option<String>,
     pub docker_runtime: Option<String>,
     pub container_engine: Option<super::runtime::Engine>,
@@ -80,6 +81,9 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     }
     if let Some(v) = u.self_configuration {
         cfg.self_configuration = v;
+    }
+    if let Some(v) = u.preference_embeddings {
+        cfg.preference_embeddings = v;
     }
     if let Some(v) = u.docker_bin.filter(|s| !s.trim().is_empty()) {
         // Quotes are common when a path is copied from Explorer or `where.exe`.

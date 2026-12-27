@@ -1,5 +1,5 @@
 //! User preferences kept in the project folder: what the tools write there, who may use them, and
-//! that later sessions get them, with and without an embedding model. A scripted model drives
+//! that later sessions get them, as plain text or with embeddings. A scripted model drives
 //! sessions on this machine and, when Docker is available, in a container.
 
 #![cfg(unix)]
@@ -245,21 +245,32 @@ async fn preferences_stay_in_the_project() {
         save("Answer in Italian"),
         save("One commit per fix"),
         save("indent with TABS"),
+        find("tab indentation"),
         find("whitespace style"),
     ], true).await;
     assert!(r.iter().all(|r| r["ok"] == true), "{r:#?}");
     assert!(out(&r[3]).contains("Already saved"), "{r:#?}");
-    assert!(out(&r[4]).contains("by meaning"), "{r:#?}");
+    // Embeddings are off by default: words are compared and no vectors are made or stored.
+    assert!(out(&r[4]).contains("similar words"), "{r:#?}");
     assert!(out(&r[4]).lines().nth(1).unwrap().ends_with("Indent with tabs"), "{r:#?}");
     let saved = read(&texts);
     assert_eq!(saved["preferences"].as_array().unwrap().len(), 3, "{saved:#}");
+    assert!(!vectors.exists() && embedder.texts.lock().unwrap().is_empty());
+
+    // Switched on: the same texts are found by meaning.
+    let url = format!("{}/config", c.base);
+    let set = |on: bool| c.http.put(&url).json(&json!({"preference_embeddings": on})).send();
+    assert!(set(true).await.unwrap().status().is_success());
+    let r = c.run(&id, &[find("whitespace style"), find("whitespace style")], true).await;
+    assert!(out(&r[1]).contains("(by meaning)"), "{r:#?}");
+    assert!(out(&r[1]).lines().nth(1).unwrap().ends_with("Indent with tabs"), "{r:#?}");
     let index = read(&vectors);
     assert_eq!(index["model"], "nomic-embed-text");
     assert_eq!(index["vectors"].as_object().unwrap().len(), 3, "{index:#}");
     assert_eq!(std::fs::read_to_string(app.join(".mtrxai/.gitignore")).unwrap(), "*\n");
-    // Each text is turned into a vector once for its own search and once to be stored.
+    // Stored vectors are used again.
     let sent = embedder.texts.lock().unwrap().iter().filter(|t| *t == "Answer in Italian").count();
-    assert!(sent <= 2, "{sent}");
+    assert_eq!(sent, 1);
 
     // A new session of the project knows them; one of another project does not.
     let next = c.create(json!({"mounts": [app], "approval_mode": "auto"})).await;
@@ -291,16 +302,16 @@ async fn preferences_stay_in_the_project() {
     embedder.broken.store(true, Ordering::SeqCst);
     let before = read(&vectors);
     let r = c.run(&next, &[find("indentation")], true).await;
-    assert!(out(&r[0]).contains("similar words only"), "{r:#?}");
+    assert!(out(&r[0]).contains("similar words"), "{r:#?}");
     assert!(out(&r[0]).lines().nth(1).unwrap().contains("2 spaces"), "{r:#?}");
     assert_eq!(read(&vectors), before);
 
-    // No embedding model at all: the peer's own vectors are stored.
+    // No embedding model at all: the same.
     state.shared_state.lock().await.local_models_full.retain(|m| m["name"] == "llama3");
-    c.run(&next, &[find("indentation")], true).await;
-    let index = read(&vectors);
-    assert!(index["model"].as_str().unwrap().starts_with("builtin"), "{index:#}");
-    assert_eq!(index["vectors"].as_object().unwrap().len(), 3);
+    let r = c.run(&next, &[find("indentation")], true).await;
+    assert!(out(&r[0]).contains("similar words"), "{r:#?}");
+    assert_eq!(read(&vectors), before);
+    assert!(set(false).await.unwrap().status().is_success());
 
     // Many preferences: only those close to the request are given up front.
     let many: Vec<Value> = (0..200)

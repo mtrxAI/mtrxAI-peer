@@ -187,16 +187,18 @@ They are kept in the folder the session works in (else its first one):
 
 - `.mtrxai/preferences.json`: the texts, which can be edited by hand (`{"preferences": [{"text": "..."}]}`
   is enough). At most 200, of 500 characters each.
-- `.mtrxai/preferences.vectors.json`: one vector per text, 8 bits per dimension. It is only an index:
-  texts that changed get a new vector at the next search, and deleting the file is harmless.
 - `.mtrxai/.gitignore`: keeps the folder out of commits, because preferences are personal. Empty it to
   share them with everybody who works on the repository.
 
-Vectors come from an embedding model on a server attached to this peer, for example `nomic-embed-text` or
-`bge-m3` in Ollama, within the limits of "Where it runs" for text. Nothing has to be set up: the peer picks
-the first one it finds (recognised by its capabilities in Ollama, elsewhere by its name) and keeps using it.
-Without one the peer computes vectors from the words and their parts, which finds similar words but not
-synonyms or other languages. The answer of `read_preferences` says which of the two was used.
+A query compares words and their parts, in memory: it finds similar words, but not synonyms or other
+languages. With many preferences, `preference_embeddings: true` (Settings, Agents, "Find saved preferences by
+meaning"; **off by default**) compares meaning instead. It uses an embedding model on a server attached to this
+peer, for example `nomic-embed-text` or `bge-m3` in Ollama, within the limits of "Where it runs" for text. The
+peer downloads nothing: it picks the first such model it finds (recognised by its capabilities in Ollama,
+elsewhere by its name) and keeps using it, or goes on with words when there is none or it fails. The vectors
+are kept in `.mtrxai/preferences.vectors.json`, 8 bits per dimension. It is only an index: texts that changed
+get a new vector at the next search, and deleting the file is harmless. The model that runs the agent never
+sees vectors, only text. The answer of `read_preferences` says which of the two was used.
 
 Up to 4000 characters of preferences go into the system prompt. When there are more, the ones closest to the
 user's last message do, and the agent looks up the others with `read_preferences`.

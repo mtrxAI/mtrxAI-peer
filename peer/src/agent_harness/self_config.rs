@@ -35,7 +35,7 @@ const CHANGE_TOOLS: &[&str] = &[
 
 /// Settings `update_settings` accepts. MCP servers and profiles have their own tools.
 const SETTINGS_KEYS: &[&str] = &[
-    "enabled", "self_configuration", "docker_bin", "docker_runtime", "container_engine",
+    "enabled", "self_configuration", "preference_embeddings", "docker_bin", "docker_runtime", "container_engine",
     "default_execution", "protect_computer", "git_repositories", "allow_host_for_remote", "host_shell", "default_image", "default_network",
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
