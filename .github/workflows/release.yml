@@ -656,6 +656,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', needs.resolve-version.outputs.version) }}
+          # Without this a new tag lands on the default branch, not on the code that was built.
+          target_commitish: ${{ github.sha }}
           name: mtrxAI peer v${{ needs.resolve-version.outputs.version }}
           generate_release_notes: true
           body: |
