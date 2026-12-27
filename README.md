@@ -1,281 +1,157 @@
 # mtrxAI peer
 
-The peer is the mtrxAI client: a local dashboard plus an HTTP proxy that speaks the Ollama and OpenAI APIs. Attach a local LLM, join a cluster, and point other tools at this process. Prompts stay on the peer-to-peer path; the lobby is only the directory.
+**Run open LLMs on your own computer, or on the computers of people who share theirs.**
 
-Dashboard and proxy (default): [http://127.0.0.1:11345/](http://127.0.0.1:11345/)
+mtrxAI connects computers ("peers") into networks that share AI models. This app is what you install to take part. It gives you a dashboard to chat with models, and a local address that other AI tools can use as if it were Ollama or OpenAI.
 
-Build layout, module map, and coding standards: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+You don't need a powerful computer: without a GPU, you can use the models that other peers offer.
 
-| You want to… | Start here |
-|--------------|------------|
-| Run the app and use models | This page |
-| Ship a node with Docker and a sealed inference cell | [mtrxAI-infra peer deploy guide](../mtrxAI-infra/deploy/production/peer/README.md) |
-| Package the desktop or Android app | [desktop/README.md](desktop/README.md) |
-| Change the code | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
+![The mtrxAI dashboard, open on a chat](docs/images/chat.png)
 
-## What has to be running
+## Get started
 
-| Piece | Required to launch? | What it is |
-|-------|---------------------|------------|
-| **This client** | Yes | Dashboard, proxy, and cluster connection. |
-| **Lobby** | For registration and clusters | Directory of peers, clusters, and model routing. Managed lobby: `api.mtrxai.net`. A local lobby is usually `127.0.0.1:8080`. |
-| **LLM backend** | Only if this machine should serve models | Ollama, an inference cell, vLLM, llama.cpp, LM Studio, or another OpenAI-compatible server. A phone or a chat-only desktop can join a cluster and use other people's models. |
+### 1. Install the app
 
-The client always boots. An amber banner means the lobby or the LLM is not reachable yet.
+Download the file for your system from the **[latest release](https://github.com/mtrxAI/mtrxAI-peer/releases/latest)**, unzip it and open the installer inside.
 
-## 1. Start the client
+| Your system | Download | Open |
+|-------------|----------|------|
+| Windows (most PCs) | [desktop-windows-amd64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/desktop-windows-amd64.zip) | `*-setup.exe` or `.msi` |
+| Windows on ARM | [desktop-windows-arm64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/desktop-windows-arm64.zip) | `*-setup.exe` or `.msi` |
+| Mac with Apple silicon (M1 or later) | [desktop-macos-arm64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/desktop-macos-arm64.zip) | `.dmg` |
+| Linux (Intel/AMD) | [desktop-linux-amd64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/desktop-linux-amd64.zip) | `.AppImage` or `.deb` |
+| Linux on ARM | [desktop-linux-arm64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/desktop-linux-arm64.zip) | `.AppImage` or `.deb` |
+| Android | [android-aarch64.zip](https://github.com/mtrxAI/mtrxAI-peer/releases/latest/download/android-aarch64.zip) | `.apk` (allow installs from unknown sources) |
 
-Pick one of these. All three run the same `peer` binary and the same UI.
+There is no ready-made app for Intel Macs; you can [build it from source](#build-from-source). For a server, see [Docker](#run-with-docker).
 
-### Desktop app
+### 2. Follow the setup
 
-Needs Rust 1.77+, Node.js 18+, and `npm install` inside `desktop/`.
+The first time you open the app, keep the suggested lobby, `api.mtrxai.net`. Then the setup guides you:
 
-```bash
-cd desktop
-npm install
-npm run dev
-```
+1. **Account.** Create a *service*: a name and a password that identify you. Save them, because you need them to add your other devices. If registration is closed, you can request beta access from the same screen or use the credentials you were given.
+2. **Clusters.** Choose the public cluster of your continent, or join a private one.
+3. **Local models** (optional, not on phones). Connect a model server that runs on this computer, or skip this step.
 
-The first window defaults to the managed lobby `api.mtrxai.net`. For a lobby on this machine, enter `127.0.0.1:8080` in the setup form, or start with:
+### 3. Chat
 
-```bash
-# macOS / Linux
-export MTRXAI_LOBBY_HOST=127.0.0.1:8080
-npm run dev
-```
+Open **Chat**, pick a model from the list and write. The list shows the models on your computer and those shared by your networks. If it is empty, no peer in your clusters is offering a model right now: join another cluster or [add a model of your own](#use-your-own-models).
 
-```powershell
-# Windows PowerShell
-$env:MTRXAI_LOBBY_HOST = "127.0.0.1:8080"
-npm run dev
-```
+## Words you will meet
 
-The window opens at `http://127.0.0.1:11345` after `/health` answers. Installers and the Android chat APK are in [desktop/README.md](desktop/README.md).
+| Word | Meaning |
+|------|---------|
+| **Peer** | A device running this app. It can use models, share them, or both. |
+| **Lobby** | The server that registers peers and helps them find each other. It is a directory: prompts and answers travel between peers, not through it. |
+| **Cluster** | A group of peers that share models, organised by the lobby. It can be public or private, and usage is counted in credits. |
+| **Swarm** | A private group without credits. Anyone who has its token can join, so treat the token like a password. |
+| **LLM server** | The program that actually runs a model, such as Ollama or LM Studio. mtrxAI connects to it. |
+| **Inference cell** ([icell](https://github.com/mtrxAI/mtrxAI-icell)) | A locked-down LLM server that lets a peer serve prompts it cannot read. |
 
-### Command line
+## Use your own models
 
-Checkout `mtrxAI-common` as a sibling of this repo (the peer crate path-depends on it), then from this repository:
+mtrxAI does not run models by itself: it uses an LLM server on your computer. If you have none, [Ollama](https://ollama.com/download) is an easy start. Install it, then download a model, for example:
 
 ```bash
-cargo run -p peer
+ollama pull llama3.2
 ```
 
-Arguments, in order, override the port, the lobby, and a local Ollama-compatible URL:
+In mtrxAI, open **Servers** and choose **Add server**. The app scans your computer and lists what it finds. You can also enter an address by hand. It works with Ollama, LM Studio, llama.cpp, vLLM, SGLang, LocalAI, TGI, TensorRT-LLM, inference cells and any OpenAI-compatible service.
 
-```bash
-cargo run -p peer -- 11345 127.0.0.1:8080 http://127.0.0.1:11434
-```
+> **Your models are shared by default** with the clusters and swarms you join. To keep a server to yourself, turn off **Share models with my clusters and swarms** on its card in **Servers**.
 
-`api.mtrxai.net` is treated as HTTPS on port 443. A bare `host:8080` stays HTTP. Force TLS with `MTRXAI_LOBBY_TLS=1` when the lobby is HTTPS on another port.
+## Use it from other apps
 
-Open [http://127.0.0.1:11345/](http://127.0.0.1:11345/). `GET /health` is the process check and does not require a token.
+Once you have finished the setup, and while mtrxAI is running, point any tool that supports Ollama or OpenAI at it:
 
-### Docker
+| The tool asks for | Enter |
+|-------------------|-------|
+| An OpenAI-compatible base URL (Continue, coding agents, SDKs) | `http://127.0.0.1:11345/v1` |
+| An Ollama URL (Open WebUI and others) | `http://127.0.0.1:11345` |
+| An API key | Any text, unless you set `MTRXAI_PROXY_TOKEN` |
 
-Official images, the inference cell, GPU notes, and first-boot registration are in the [production peer guide](../mtrxAI-infra/deploy/production/peer/README.md). From `mtrxAI-infra/deploy/production/peer`:
+If the tool runs in a Docker container, use `host.docker.internal` instead of `127.0.0.1` (Docker Desktop).
 
-```bash
-cp .env.example .env
-docker compose up -d
-```
-
-Set `MTRXAI_LOBBY_HOST` and `MTRXAI_P2P_ANNOUNCE_HOST` in `.env` before the first start. The dashboard is the same URL, `http://localhost:11345/`.
-
-### First screen
-
-The wizard stays up until this device is registered and has joined at least one cluster or swarm.
-
-1. **Register.** Create a service (name + password) or join one you already have. Save the password; every later device on that service needs it. Invitation-only lobbies ask for credentials or a beta signup instead of open registration.
-2. **Join a network.** Pick a public cluster, join a private one, or create a private cluster. Swarm membership counts as well.
-3. **Attach an LLM**, or finish without one if this device only consumes remote models (`POST /api/client/setup/complete`).
-
-Settings are written to `client_config.json` in the working directory, or to `MTRXAI_CONFIG_PATH`. API keys for backends are stored in the local transaction database, not in that JSON file.
-
-Unattended registration (containers, scripts): set both `MTRXAI_SERVICE_NAME` and `MTRXAI_SERVICE_PASSWORD`. The password is used once and is not written into the config file. A pre-issued identity can be passed as `MTRXAI_PEER_ID`.
-
-## 2. Attach an LLM
-
-An attached server is a backend this peer will call for local inference and, unless you turn advertisement off, publish to clusters you have joined.
-
-### In the dashboard
-
-Use **LLM servers**:
-
-- **Scan** probes this machine and lists anything already listening.
-- **Add** takes a kind and a base URL. The peer health-checks the URL before it saves the server. Attach it if the add step left it detached.
-
-Scan looks at:
-
-| URL | Treated as |
-|-----|------------|
-| `http://127.0.0.1:11434` | Ollama (`/api/tags`) |
-| `http://127.0.0.1:8000` | vLLM or TensorRT-LLM (`/v1/models`) |
-| `http://127.0.0.1:8080` | llama.cpp, LocalAI, or TGI |
-| `http://127.0.0.1:1234` | LM Studio |
-| `http://127.0.0.1:80` | TGI |
-
-Kinds you can type yourself: `ollama`, `vllm`, `llamacpp`, `lmstudio`, `localai`, `tgi`, `openai`, `tensorrt`, `inference-cell`, `custom`.
-
-- **Ollama** and **inference-cell** (when the cell reports an Ollama engine) use the Ollama HTTP API.
-- **vLLM, llama.cpp, LM Studio, TGI, TensorRT-LLM, OpenAI** use `/v1/chat/completions`.
-- **custom** is an OpenAI-compatible endpoint you describe yourself. It needs `apiType: "chat-completions"` and at least one model `id`. Put the provider key in `api_key`; it is encrypted in the local database.
-- **inference-cell** is the sealed engine used by the Docker stack. From inside that compose network the URL is `https://ollama:8443`, not `127.0.0.1`. If the cell admin API is protected, set the admin token on that server in the UI (or `CELL_ADMIN_TOKEN` in the deploy `.env`).
-
-`advertise_to_cluster` defaults to on. Turn it off on a server whose models must stay on this machine.
-
-Passing an Ollama-compatible URL at startup attaches it for you:
-
-```bash
-cargo run -p peer -- 11345 127.0.0.1:8080 http://127.0.0.1:11434
-```
-
-The same value is `MTRXAI_OLLAMA_HOST`.
-
-### With the local API
-
-These routes are on the peer itself (`/api/client/...`). They are not the model proxy, and they are not covered by `MTRXAI_PROXY_TOKEN`.
-
-```bash
-# What is listening on the usual local ports
-curl http://127.0.0.1:11345/api/client/llm/scan
-
-# Health-check, save, and attach in one call
-curl -X POST http://127.0.0.1:11345/api/client/llm/select \
-  -H "Content-Type: application/json" \
-  -d "{\"kind\":\"ollama\",\"url\":\"http://127.0.0.1:11434\"}"
-
-# Save without attaching
-curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
-  -H "Content-Type: application/json" \
-  -d "{\"kind\":\"ollama\",\"url\":\"http://127.0.0.1:11434\",\"label\":\"local\"}"
-
-# Attach a saved server (id comes back from the list above)
-curl -X POST http://127.0.0.1:11345/api/client/llm/servers/SERVER_ID/attach
-```
-
-Custom endpoint:
-
-```bash
-curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
-  -H "Content-Type: application/json" \
-  -d "{\"kind\":\"custom\",\"url\":\"https://api.example.com/v1\",\"api_key\":\"SECRET\",\"api_type\":\"chat-completions\",\"models\":[{\"id\":\"gpt-4o\",\"name\":\"GPT-4o\"}]}"
-```
-
-`GET /api/client/llm/servers` lists servers. `POST .../detach` and `DELETE .../SERVER_ID` remove one from use. `PATCH` with `{"advertise_to_cluster": false}` keeps that server's models off the cluster catalog.
-
-## 3. Join clusters
-
-A cluster is the group of peers that can see each other's advertised models and route inference to each other. You can belong to more than one. Public clusters are created by the lobby operator (continent rooms such as `europe`). This client can create **private** clusters only.
-
-### In the dashboard
-
-After registration, join a public cluster by name, join a private cluster with its id and name, or create a private cluster and set a password. Connected clusters are remembered in `client_config.json` and rejoined on the next start.
-
-To enter a public cluster before the UI is up, set `MTRXAI_CLUSTER_NAME` (for example `europe`). `MTRXAI_ROOM_NAME` is the older name of the same variable.
-
-### With the local API
-
-```bash
-# Public clusters the lobby is advertising
-curl http://127.0.0.1:11345/api/client/clusters/public
-
-# Join a public cluster by name
-curl -X POST http://127.0.0.1:11345/api/client/clusters/join \
-  -H "Content-Type: application/json" \
-  -d "{\"name\":\"europe\"}"
-
-# Join a private cluster (id and name together)
-curl -X POST http://127.0.0.1:11345/api/client/clusters/join \
-  -H "Content-Type: application/json" \
-  -d "{\"cluster_id\":\"CLUSTER_UUID\",\"name\":\"lab\",\"password\":\"secret\"}"
-
-# Create a private cluster and join it
-curl -X POST http://127.0.0.1:11345/api/client/clusters/create \
-  -H "Content-Type: application/json" \
-  -d "{\"name\":\"lab\",\"password\":\"secret\"}"
-```
-
-Membership you already have:
-
-| Action | Call |
-|--------|------|
-| List | `GET /api/client/clusters` |
-| Connect again | `POST /api/client/clusters/CLUSTER_ID/connect` |
-| Stay joined but stop the session | `POST /api/client/clusters/CLUSTER_ID/disconnect` |
-| Stop accepting other people's jobs | `POST /api/client/clusters/CLUSTER_ID/maintenance` with `{"enabled": true}` |
-| Forget the cluster | `DELETE /api/client/clusters/CLUSTER_ID` |
-
-A model that is not loaded on this machine is sent to another peer in a shared cluster. The lobby ranks candidates; the prompt and the completion travel on a WebRTC data channel between the two peers.
-
-**Swarms** are the other network mode (libp2p instead of lobby WebRTC). The same wizard accepts a swarm in place of a cluster. Day-to-day setup on the managed lobby is a cluster. `p2p_mode` in the client config is `cluster` (default), `swarm`, or `both`.
-
-## 4. Connect the API to other tools
-
-Point any Ollama or OpenAI client at this peer. The base URL is `http://127.0.0.1:11345` with no `/v1` suffix for Ollama clients, and `http://127.0.0.1:11345/v1` for OpenAI clients. Use another host or `MTRXAI_PROXY_PORT` if you changed them.
-
-If `MTRXAI_PROXY_TOKEN` is set, send `Authorization: Bearer <token>` on proxy calls. `/health` and `/api/client/*` stay open so the dashboard on the same machine keeps working. Set the token whenever the proxy port is reachable beyond localhost.
-
-### Ollama-compatible
-
-```bash
-curl http://127.0.0.1:11345/api/tags
-
-curl http://127.0.0.1:11345/api/chat \
-  -H "Content-Type: application/json" \
-  -d "{\"model\":\"llama3\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"
-```
-
-Also implemented: `/api/generate`, `/api/embed`, `/api/embeddings`, `/api/show`, `/api/pull`, `/api/push`, `/api/create`, `/api/delete`, `/api/version`.
-
-In Open WebUI, set the Ollama base URL to `http://127.0.0.1:11345` from the host, or `http://host.docker.internal:11345` from another container on Docker Desktop.
-
-### OpenAI-compatible
+Try it from a terminal. First list the models, then use one of those names exactly as shown, including the part after the colon:
 
 ```bash
 curl http://127.0.0.1:11345/v1/models
 
 curl http://127.0.0.1:11345/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d "{\"model\":\"llama3\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"
+  -d '{"model": "llama3.2:latest", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-`/v1/embeddings` and `/v1/responses` are on the same host. The model id must be one returned by `/v1/models` or `/api/tags` (a local model, or a model advertised by a peer in a cluster you have joined).
+All routes and settings are in [Local API and settings](docs/LOCAL_API.md).
 
-### Cursor, VS Code, and other agents
+## Who can read my prompts?
 
-Set the OpenAI-compatible base URL to `http://127.0.0.1:11345/v1` and pick a model from `/v1/models`. The proxy rewrites Responses-style and tool-calling payloads onto chat completions before they hit the backend, and it streams them back in the shape those agents expect. `GET /debug/agent` shows the last normalized agent request if a call is not landing.
+- **Model on your computer:** the prompt stays there.
+- **Model on another peer:** the connection is encrypted, but the person who runs that computer could read the prompt, unless the peer uses an inference cell. In that case the app encrypts the prompt for the cell automatically. You can also [require a cell every time](docs/SEALED_INFERENCE.md).
+- **Cloud service you connected** (for example OpenAI): the prompt goes to that company.
 
-Typical client settings:
+Don't send sensitive data to peers you don't trust. **Settings > Where it runs** controls [where each kind of data may go](docs/WHERE_IT_RUNS.md).
 
-| Client | Base URL | API style |
-|--------|----------|-----------|
-| Cursor / Continue / other OpenAI agents | `http://127.0.0.1:11345/v1` | OpenAI |
-| Anything that expects Ollama | `http://127.0.0.1:11345` | Ollama |
-| Open WebUI | `http://127.0.0.1:11345` | Ollama connection |
+## What else it can do
 
-A request for a model this peer does not have locally is routed inside your clusters. If nothing in those clusters advertises it, the proxy returns an error rather than calling a peer outside them.
+- **[Agents](docs/AGENT_HARNESS.md):** coding assistants that work on folders you choose, in a sandbox, and ask before making changes. You can follow and approve them from your phone.
+- **[Camera](docs/CAMERA_VISION.md):** recognise objects, read text, and ask questions about what the camera sees.
+- **[Voice](docs/AGENT_HARNESS.md):** speak to a model and hear the answer, with a speech server you connect.
 
-## Settings you will actually change
+## Run with Docker
 
-| Variable | Default | Effect |
-|----------|---------|--------|
-| `MTRXAI_PROXY_PORT` | `11345` | Dashboard and proxy port. First CLI argument. |
-| `MTRXAI_LOBBY_HOST` | `127.0.0.1:8080` (CLI). Desktop defaults to `api.mtrxai.net`. | Lobby address. `*.mtrxai.net` uses HTTPS. Second CLI argument. |
-| `MTRXAI_LOBBY_TLS` | off, except port 443 and `*.mtrxai.net` | Set to `1` to force HTTPS. |
-| `MTRXAI_OLLAMA_HOST` | unset | Ollama-compatible URL to attach at startup. Third CLI argument. |
-| `MTRXAI_CLUSTER_NAME` | unset | Public cluster name to join at startup. |
-| `MTRXAI_SERVICE_NAME` and `MTRXAI_SERVICE_PASSWORD` | unset | Register on boot when both are set. |
-| `MTRXAI_PROXY_TOKEN` | unset | Bearer token required on the model proxy. |
-| `MTRXAI_CONFIG_PATH` | `client_config.json` | Where identity, clusters, and LLM servers are stored. |
+The image is [mtrxai/mtrx-peer](https://hub.docker.com/r/mtrxai/mtrx-peer), for Intel/AMD and ARM:
 
-## Further reading
+```bash
+docker run -d --name mtrxai-peer \
+  -p 127.0.0.1:11345:11345 \
+  -v mtrxai_peer_data:/data \
+  -e MTRXAI_CONFIG_PATH=/data/client_config.json \
+  -e MTRXAI_LOBBY_HOST=api.mtrxai.net \
+  --add-host host.docker.internal:host-gateway \
+  mtrxai/mtrx-peer:latest
+```
 
-| Doc | Topic |
-|-----|--------|
-| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, repository layout, coding standards |
-| [desktop/README.md](desktop/README.md) | Desktop shell and Android APK |
-| [peer/README.md](peer/README.md) | Proxy routes, ICE/TURN, runtime environment |
-| [docs/ATTESTATION.md](docs/ATTESTATION.md) | What an official build proves |
-| [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) | Lobby, cluster, and payload paths |
-| [SECURITY.md](SECURITY.md) | How to report a vulnerability |
+Open [http://127.0.0.1:11345](http://127.0.0.1:11345) and follow the same setup. The volume keeps your identity and settings.
+
+To use Ollama on the same machine, add it in **Servers** as `http://host.docker.internal:11434`, because scanning from inside the container does not find it. On Linux, Ollama must also [listen on more than localhost](https://docs.ollama.com/faq).
+
+> Keep the `127.0.0.1:` in front of the port. The dashboard has no password, so anyone who can reach the port controls your peer.
+
+## If something doesn't work
+
+| Problem | What to check |
+|---------|---------------|
+| "Trying to reach the lobby" | Your connection, and that the lobby is `api.mtrxai.net`. Models on your own computer keep working. |
+| No models in the list | You are connected to a cluster or swarm (**Clusters**, **Swarms**), or have a server attached (**Servers**). |
+| My LLM server is not found | It is running, and its address opens from this computer. Then add it by hand in **Servers**. |
+| Another tool can't connect | mtrxAI is running: [http://127.0.0.1:11345/health](http://127.0.0.1:11345/health) should answer. If it says "Setup not complete", finish the setup in the app. |
+
+Still stuck? [Open an issue](https://github.com/mtrxAI/mtrxAI-peer/issues).
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (stable), Git and, for the desktop app, Node.js. The code needs [mtrxAI-common](https://github.com/mtrxAI/mtrxAI-common) in the folder next to it:
+
+```bash
+git clone https://github.com/mtrxAI/mtrxAI-common.git
+git clone https://github.com/mtrxAI/mtrxAI-peer.git
+cd mtrxAI-peer
+MTRXAI_LOBBY_HOST=api.mtrxai.net cargo run -p peer
+```
+
+Then open [http://127.0.0.1:11345](http://127.0.0.1:11345). In Windows PowerShell, set the variable first with `$env:MTRXAI_LOBBY_HOST = "api.mtrxai.net"`. Without it, the peer looks for a lobby on your own computer.
+
+## More documentation
+
+| Topic | Document |
+|-------|----------|
+| Local API, scripts and settings | [docs/LOCAL_API.md](docs/LOCAL_API.md) |
+| Desktop and Android builds | [desktop/README.md](desktop/README.md) |
+| Working on the code | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
+| Encrypted requests to inference cells | [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md) |
+| Security design | [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) |
+| What changed in each version | [CHANGELOG.md](CHANGELOG.md) |
+| Reporting a vulnerability | [SECURITY.md](SECURITY.md) |
+
+Website: [mtrxai.net](https://mtrxai.net) · [Terms and privacy](https://mtrxai.net/terms.html) · License: [Apache 2.0](LICENSE)
