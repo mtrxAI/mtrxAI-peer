@@ -329,6 +329,24 @@ async fn every_openai_compat_kind_serves_v1_chat_completions() {
     }
 }
 
+#[tokio::test]
+async fn cell_model_listed_by_path_and_by_name_is_shown_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [
+            { "id": "/models/gemma.gguf", "_status": { "loaded": true } },
+            { "id": "gemma.gguf", "_status": { "loaded": true } },
+            { "id": "other.gguf", "_status": { "loaded": false } },
+        ] })))
+        .mount(&server)
+        .await;
+    let state = proxy_for(entry("inference-cell", &server.uri())).await;
+    let app = state.shared_state.lock().await;
+    assert_eq!(app.local_models, ["gemma.gguf", "other.gguf"]);
+    assert_eq!(app.local_models_full[0]["_status"]["loaded"], true);
+}
+
 /// llama.cpp's router names models without `.gguf`, while a cell lists the file names. Agents
 /// send the listed name to `/v1/chat/completions`.
 #[tokio::test]
