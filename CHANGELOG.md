@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **My devices** in Settings, Where it runs, also on the phone: choose whether camera and voice may use your paired computer, and pick the computer that analyzes camera images. The Camera page has the same choice. See [docs/WHERE_IT_RUNS.md](docs/WHERE_IT_RUNS.md#my-devices).
 - **Genuine TPMs**: where attested icells are required, the TPM that signs an icell's evidence must be certified by its manufacturer. The peer registers its icell's TPM at the lobby by itself and shows the result under LLM servers. Needs the next icell version on the provider. See [docs/ATTESTATION.md](docs/ATTESTATION.md#genuine-tpms).
 - **Attestation per cluster and swarm**: when you create one you can require attested peers, and attested icells to serve models. A requirement wins over your own "Allow unattested peers" setting, which decides everywhere else and stays off by default. The service that created a cluster can change its rule later. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
 - Swarm peers prove who they are and that they run an official build. Before, swarms accepted every holder of the token; now unattested peers are refused unless you allow them, including peers older than this version.

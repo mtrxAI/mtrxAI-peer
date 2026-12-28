@@ -459,7 +459,12 @@ pub async fn add_remote(state: &ProxyState, code: &str, name: Option<String>) ->
         created_at: now_secs(),
     };
     let mut cfg = h.config.read().await.clone();
-    cfg.remotes.retain(|r| r.link_peer_id != remote.link_peer_id);
+    // Pairing the same computer again gives it a new id: keep it as the camera's chosen device.
+    let same = |r: &RemotePeer| r.link_peer_id == remote.link_peer_id;
+    if cfg.remotes.iter().any(|r| same(r) && cfg.vision.run_on_remote.as_ref() == Some(&r.remote_id)) {
+        cfg.vision.run_on_remote = Some(remote.remote_id.clone());
+    }
+    cfg.remotes.retain(|r| !same(r));
     cfg.remotes.push(remote.clone());
     h.save_config(cfg).await?;
     // Claim the code right away so it cannot be reused by anyone else.

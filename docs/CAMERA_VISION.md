@@ -24,7 +24,8 @@ Never in the page. Each request goes to the peer's own API, which resolves it li
    the built-in ONNX engines when this peer can run them.
 2. Otherwise the **paired remotes** over the device link (`use_paired_remotes`, default on): the
    phone uses the desktop. `analyze` is forwarded whole when this peer lacks the OCR engine or a
-   suitable chat model.
+   suitable chat model. With `vision.run_on_remote` the user picks one paired computer for
+   everything: steps 1 and 3 are skipped.
 
 3. If the user allows it for the camera (off by default): members of the **private** clusters and
    swarms they ticked that offer detection or OCR. Never public clusters. For `analyze`, OCR and

@@ -8,6 +8,9 @@
 //! 3. If the user allows it for camera images: members of their private clusters and swarms that
 //!    offer detection or OCR ([`super::policy`]). Never public clusters.
 //!
+//! The user can also pick one paired remote for everything (`vision.run_on_remote`): then nothing
+//! else is tried, this peer included.
+//!
 //! Requests from a network member are served by this peer's own engines only (no re-forwarding,
 //! no cloud endpoint). `analyze` is for the user's own devices.
 //!
@@ -43,6 +46,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Instant;
 
+const ANALYZE_PATH: &str = "/api/client/vision/analyze";
 const MAX_PROMPT_CHARS: usize = 4000;
 const MAX_OCR_CONTEXT_CHARS: usize = 6000;
 
@@ -83,6 +87,39 @@ fn paired(cfg: &VisionConfig, remotes: &[RemotePeer], caller: Caller) -> Vec<Rem
     } else {
         Vec::new()
     }
+}
+
+/// The paired device the user chose for all camera requests. Only for this peer's own requests: a
+/// device that serves another one uses its own engines.
+fn chosen(cfg: &VisionConfig, remotes: &[RemotePeer], caller: Caller) -> Option<RemotePeer> {
+    let id = cfg.run_on_remote.as_deref()?;
+    paired(cfg, remotes, caller).into_iter().find(|r| r.remote_id == id)
+}
+
+/// Run a request on the chosen device and nowhere else.
+async fn call_chosen<Req: Serialize, Res: DeserializeOwned>(
+    state: &ProxyState,
+    device: RemotePeer,
+    path: &str,
+    req: &Req,
+    image_len: usize,
+    scope: &Scope,
+    what: &str,
+) -> Result<(Res, String), String> {
+    if image_len > MAX_REMOTE_IMAGE_B64 {
+        return Err(format!("{what} failed: image too large to send to {}", device.name));
+    }
+    let body = serde_json::to_value(req).map_err(|e| e.to_string())?;
+    let mut errors = Vec::new();
+    let name = device.name.clone();
+    call_paired(state, &[device], path, &body, scope, &mut errors)
+        .await
+        .ok_or_else(|| {
+            format!(
+                "{} (the camera is set to run only on {name}: Settings > Where it runs)",
+                fail(what, errors)
+            )
+        })
 }
 
 async fn call_endpoint<Req: Serialize, Res: DeserializeOwned>(
@@ -173,6 +210,13 @@ pub async fn detect(state: &ProxyState, req: DetectRequest, caller: Caller) -> R
         (c.vision.clone(), c.remotes.clone())
     };
     let scope = caller.scope(state, DataKind::Camera).await;
+    if let Some(device) = chosen(&cfg, &remotes, caller) {
+        let (path, len) = (Task::Detect.path(), req.image_b64.len());
+        let (mut r, label): (DetectResponse, _) =
+            call_chosen(state, device, path, &req, len, &scope, "object detection").await?;
+        r.source = format!("{label} ({})", r.source);
+        return Ok(r);
+    }
     let mut errors = Vec::new();
     if cloud_endpoint(&cfg) && !scope.cloud {
         errors.push(scope.cloud_blocked(ENDPOINT));
@@ -244,6 +288,13 @@ pub async fn ocr(state: &ProxyState, req: OcrRequest, caller: Caller) -> Result<
         (c.vision.clone(), c.remotes.clone())
     };
     let scope = caller.scope(state, DataKind::Camera).await;
+    if let Some(device) = chosen(&cfg, &remotes, caller) {
+        let (path, len) = (Task::Ocr.path(), req.image_b64.len());
+        let (mut r, label): (OcrResponse, _) =
+            call_chosen(state, device, path, &req, len, &scope, "text recognition").await?;
+        r.source = format!("{label} ({})", r.source);
+        return Ok(r);
+    }
     let mut errors = Vec::new();
     if local_engines(&cfg) {
         match ocr_here(&h, &cfg, &scope, &req).await {
@@ -500,6 +551,13 @@ pub async fn analyze(state: &ProxyState, req: AnalyzeRequest, caller: Caller) ->
         (c.vision.clone(), c.remotes.clone())
     };
     let scope = caller.scope(state, DataKind::Camera).await;
+    if let Some(device) = chosen(&cfg, &remotes, caller) {
+        let len = req.image_b64.len();
+        let (mut r, label): (AnalyzeResponse, _) =
+            call_chosen(state, device, ANALYZE_PATH, &req, len, &scope, WHAT).await?;
+        r.source = format!("{label} ({})", r.source);
+        return Ok(r);
+    }
     let mode = req.mode;
     let need_vision = mode.needs_vision_llm();
     let mut errors = Vec::new();
@@ -581,9 +639,8 @@ pub async fn analyze(state: &ProxyState, req: AnalyzeRequest, caller: Caller) ->
     let paired = paired(&cfg, &remotes, caller);
     if fits && !paired.is_empty() {
         let body = serde_json::to_value(&req).map_err(|e| e.to_string())?;
-        let path = "/api/client/vision/analyze";
         if let Some((mut r, label)) =
-            call_paired::<AnalyzeResponse>(state, &paired, path, &body, &scope, &mut errors).await
+            call_paired::<AnalyzeResponse>(state, &paired, ANALYZE_PATH, &body, &scope, &mut errors).await
         {
             r.source = format!("{label} ({})", r.source);
             return Ok(r);
@@ -643,6 +700,7 @@ pub async fn status(state: &ProxyState) -> Value {
         "local_available": local_engines(&cfg),
         "engine": engine::status(&cfg).await,
         "use_paired_remotes": cfg.use_paired_remotes,
+        "run_on_remote": chosen(&cfg, &remotes, Caller::Local).map(|r| r.remote_id),
         "where": json!({"private_peers": scope.private_peers, "cloud": scope.cloud, "networks": networks}),
         "paired_remotes": remotes.iter().map(|r| json!({"remote_id": r.remote_id, "name": r.name})).collect::<Vec<_>>(),
         "chat_model": cfg.chat_model,

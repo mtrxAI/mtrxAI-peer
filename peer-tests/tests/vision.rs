@@ -365,6 +365,60 @@ async fn phone_uses_desktop_for_detection_ocr_and_llm() {
     assert_eq!(st, 200, "{r}");
     assert!(r["answer"].as_str().unwrap().starts_with("model=llama3 image=true"));
 
+    // The phone can be told to use one device only.
+    let get = |url: String| {
+        let http = http.clone();
+        async move { http.get(url).send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let set_vision = |change: Value| {
+        let http = http.clone();
+        let url = format!("{phone}/api/client/agent/config");
+        async move {
+            let mut cfg: Value = http.get(&url).send().await.unwrap().json().await.unwrap();
+            let vision = cfg["vision"].as_object_mut().unwrap();
+            vision.extend(change.as_object().unwrap().clone());
+            let r = http.put(&url).json(&json!({"vision": vision})).send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+        }
+    };
+    let status_url = format!("{phone}/api/client/vision/status");
+    let desk_id = get(status_url.clone()).await["paired_remotes"][0]["remote_id"].clone();
+    // A vision server of the phone that must not be used once the desktop is chosen.
+    let own = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/detect"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "detections": [], "width": 1, "height": 1, "model": "phone", "source": "x", "elapsed_ms": 1
+        })))
+        .mount(&own)
+        .await;
+    set_vision(json!({"endpoint": {"url": own.uri()}})).await;
+    let detect = || post(&http, format!("{phone}/api/client/vision/detect"), img(json!({})));
+    let (_, r) = detect().await;
+    assert_eq!(r["source"], "endpoint", "{r}");
+    set_vision(json!({"run_on_remote": desk_id})).await;
+    assert_eq!(get(status_url.clone()).await["run_on_remote"], desk_id);
+    let (st, r) = detect().await;
+    assert_eq!(st, 200, "{r}");
+    assert!(r["source"].as_str().unwrap().starts_with("peer:"), "{r}");
+    let (st, r) = analyze("ocr_llm", json!({})).await;
+    assert_eq!(st, 200, "{r}");
+    assert!(r["source"].as_str().unwrap().starts_with("peer:"), "{r}");
+    // Paired devices off wins over the choice; an unknown device is dropped.
+    set_vision(json!({"use_paired_remotes": false})).await;
+    assert_eq!(detect().await.1["source"], "endpoint");
+    set_vision(json!({"use_paired_remotes": true, "run_on_remote": "gone"})).await;
+    assert!(get(status_url.clone()).await["run_on_remote"].is_null());
+    // The chosen device does not answer: an error that names the setting, no fallback.
+    set_vision(json!({"run_on_remote": desk_id})).await;
+    let devices = get(format!("{desk}/api/client/agent/config")).await["paired_devices"].clone();
+    let device_id = devices[0]["device_id"].as_str().unwrap();
+    let r = http.delete(format!("{desk}/api/client/agent/devices/{device_id}")).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let (st, r) = detect().await;
+    assert_ne!(st, 200, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("Where it runs"), "{r}");
+
     // Oversized images are refused before any inference.
     let big = "A".repeat(2 * 1024 * 1024 + 10);
     let (st, r) = post(
