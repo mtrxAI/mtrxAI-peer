@@ -168,7 +168,7 @@ curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
 
 A cluster is the group of peers that can see each other's advertised models and route inference to each other. You can belong to more than one. The lobby has one default public cluster, **Public**; this client can create **private** clusters only. The dashboard shows which service created each cluster.
 
-**Who is accepted.** A cluster or swarm can require attested peers (official mtrxAI builds) and attested icells to serve models. Where it does, nobody else is accepted, whatever your settings are. Where it does not, your own **Allow unattested peers** setting decides; it is off by default. The Public cluster requires both. The service that created a cluster can change its rule at any time; a swarm's rule is part of its token and is fixed at creation. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
+**Who is accepted.** A cluster or swarm can require attested peers (official mtrxAI builds) and attested icells to serve models. Where it does, nobody else is accepted, whatever your settings are. Where it does not, your own **Allow unattested peers** setting decides; it is off by default. During the beta, the Public cluster requires attested peers only, so Windows and macOS computers can serve there too. Later it will require attested icells as well. The service that created a cluster can change its rule at any time; a swarm's rule is part of its token and is fixed at creation. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
 
 ### In the dashboard
 
