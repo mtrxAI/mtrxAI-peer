@@ -383,6 +383,9 @@ pub struct ClientConfig {
     pub llm_url: Option<String>,
     #[serde(default)]
     pub llm_servers: Vec<LlmServerEntry>,
+    /// The inference cell this peer runs in a container (see [`crate::managed_cell`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_cell: Option<crate::managed_cell::ManagedCell>,
     /// Model names excluded from `/api/tags`, `/v1/models`, and cluster/swarm advertisement.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_models: Vec<String>,
@@ -476,6 +479,7 @@ impl Default for ClientConfig {
             llm_backend: None,
             llm_url: None,
             llm_servers: Vec::new(),
+            managed_cell: None,
             hidden_models: Vec::new(),
             auto_approve_run_model_request: default_auto_approve_run_model_request(),
             auto_approve_inference_connections: default_auto_approve_inference_connections(),
@@ -601,6 +605,7 @@ pub fn load_client_config() -> ClientConfig {
                 llm_backend: Some("ollama".to_string()),
                 llm_url: Some("http://127.0.0.1:11434".to_string()),
                 llm_servers: Vec::new(),
+                managed_cell: None,
                 hidden_models: Vec::new(),
                 auto_approve_run_model_request: default_auto_approve_run_model_request(),
                 auto_approve_inference_connections: default_auto_approve_inference_connections(),

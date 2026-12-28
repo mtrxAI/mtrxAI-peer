@@ -28,7 +28,8 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
 
 `container_engine` picks the engine: `auto` (default: Docker, then Podman, then nerdctl, first
 one that answers), `docker`, `podman` or `nerdctl`. `docker_bin` (or `MTRXAI_AGENT_DOCKER_BIN`)
-can name a specific CLI or full path; the plain default `docker` means "detect".
+can name a specific CLI or full path; the plain default `docker` means "detect". Both are set in
+Settings, General, "Container runtime", and also apply to the icell started from LLM servers.
 
 Detection searches `PATH` and the standard install folders (Docker Desktop, Podman Desktop,
 Rancher Desktop, Homebrew, `~/.docker/bin`, …), so a peer started before the engine was

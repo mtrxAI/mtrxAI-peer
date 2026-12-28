@@ -20,5 +20,6 @@
 .model .mono { font-size: 13px; }
 .pad { padding: 12px 4px; }
 .warnbox { display: flex; gap: 10px; align-items: flex-start; color: var(--app-warn); padding: 10px 14px; border-radius: 10px; background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); }
+.log { font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
 .collide { padding-left: 46px; }
 @media (max-width: 720px) { .pills { display: none; } }

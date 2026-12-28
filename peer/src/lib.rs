@@ -25,6 +25,7 @@ pub mod llm_registry;
 pub mod lobby_blocklist;
 pub mod lobby_monitor;
 pub mod lobby_url;
+pub mod managed_cell;
 pub mod model_run;
 pub mod network_actions;
 pub mod network_catalog;
