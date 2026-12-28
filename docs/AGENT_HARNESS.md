@@ -50,10 +50,12 @@ Settings, General, "Container runtime", and also apply to the icell started from
 Detection searches `PATH` and the standard install folders (Docker Desktop, Podman Desktop,
 Rancher Desktop, Homebrew, `~/.docker/bin`, …), so a peer started before the engine was
 installed, or from a shortcut with a short `PATH`, still finds it. The CLI's folder and the
-engine's helper folders are prepended to the child `PATH`: Docker Desktop's `docker.exe` on
-Windows re-executes `com.docker.cli.exe` and otherwise fails with
-`exec: "com.docker.cli.exe": executable file not found in %PATH%`. As a last resort the
-Docker Desktop CLI `com.docker.cli.exe` itself is used. Podman is probed with `podman info`
+engine's helper folders are prepended to the child `PATH`: old versions of
+Docker Desktop have a `docker.exe` that runs `com.docker.cli.exe` from `PATH`. Since 4.32 `docker.exe`
+is the real CLI. An update can leave the old one behind without its other half: it then fails with
+`exec: "com.docker.cli.exe": executable file not found in %PATH%`, in a terminal too, and Docker
+Desktop needs a repair. On Windows the peer also reads the current `PATH` and Docker Desktop's
+folder from the registry, and tries every `docker.exe` it finds. Podman is probed with `podman info`
 (so a stopped Podman machine is reported) and gets `--userns=keep-id` with `run_as_host_user`.
 The result is cached and probed again when settings change, when `/info` is called, or when a
 container fails to start.

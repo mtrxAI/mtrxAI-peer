@@ -56,6 +56,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Phone app layout: the top bar and the menu no longer sit under the status bar, and a chat reply with a table or code no longer pushes the page wider than the screen (cut-off text and Send/Stop button). Wide tables scroll sideways on their own.
+- A vision model loaded in an icell is no longer listed twice, by file name and by its path inside the container (`/models/…`).
+- Agents, and any client of `/v1/chat/completions` or `/v1/embeddings`, can use an icell's models: requests with the listed name (`x.gguf`) no longer fail with "model not found".
+- Windows: Docker Desktop is found also when it is installed only for the current user, in a folder of your choice, or after the peer started, even if an update left an old `docker.exe` behind. When the installation itself is broken (`com.docker.cli.exe` not found), the message says to repair it and names the current setting, Container runtime.
 - Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
 - Agents on Android no longer look for Docker or Podman, which cannot exist there: sessions run directly on the phone, only inside the agents' own folder, and the container, image and network options are hidden. File tools refuse paths outside the session's folders.
 - Removed the extra empty band above the first card on every dashboard tab (hidden `x-show` siblings no longer add a top margin).
