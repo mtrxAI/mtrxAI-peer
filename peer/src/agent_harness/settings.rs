@@ -201,6 +201,8 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
         for m in [&mut vi.chat_model, &mut vi.text_model] {
             *m = m.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         }
+        // Forget a device that is no longer paired.
+        vi.run_on_remote = vi.run_on_remote.filter(|id| cfg.remotes.iter().any(|r| &r.remote_id == id));
         cfg.vision = vi;
     }
     if let Some(inf) = u.inference {

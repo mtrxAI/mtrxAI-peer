@@ -6,8 +6,8 @@ this peer offers to others. Code: `peer/src/agent_harness/policy.rs`; stored in
 
 | Data | This peer and paired devices | Private clusters and swarms | Public clusters | Cloud services |
 | --- | --- | --- | --- | --- |
-| Camera (detection, OCR, image questions) | always | off, opt-in + ticked networks | never | off, opt-in |
-| Voice (STT, TTS) | always | off, opt-in + ticked networks | never | off, opt-in |
+| Camera (detection, OCR, image questions) | always; paired devices can be turned off | off, opt-in + ticked networks | never | off, opt-in |
+| Voice (STT, TTS) | always; paired devices can be turned off | off, opt-in + ticked networks | never | off, opt-in |
 | Text (chat, agents, embeddings) | always | on | on | on |
 
 - Peers and cloud are independent choices. Nothing widens silently: when the allowed places cannot
@@ -21,6 +21,17 @@ this peer offers to others. Code: `peer/src/agent_harness/policy.rs`; stored in
 - A phone sends its limits with each call to the paired desktop, which applies the stricter of the
   two. Older desktops ignore them.
 - Text of a voice message, once transcribed, is a normal chat message and follows the text row.
+
+## My devices
+
+"Use my devices" (`vision.use_paired_remotes`, `speech.use_paired_remotes`; on by default) lets camera
+and voice requests go to paired computers. For the camera, "Analyze images on" picks one of them
+(`vision.run_on_remote`, a `remote_id`): every detection, OCR and image question then runs there and
+nowhere else, and fails with an error that names this setting when that computer cannot be reached.
+**Automatic** (empty) tries this device first, then the paired ones. The Camera page has the same
+choice. The chosen computer still applies the phone's limits to anything it would pass on.
+
+Chat has no such option: it does not use the models of a paired computer directly.
 
 ## Offering engines
 

@@ -267,6 +267,10 @@ pub struct VisionConfig {
     /// Fall back to paired remotes (e.g. the desktop) when this peer cannot serve a request.
     #[serde(default = "default_true")]
     pub use_paired_remotes: bool,
+    /// `remote_id` of the paired remote that handles every camera request of this device, with no
+    /// fallback. Empty: this peer first, then any paired remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on_remote: Option<String>,
 }
 
 impl Default for VisionConfig {
