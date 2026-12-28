@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod gpu_history;
 pub mod gpu_thermal_guard;
 pub mod hf_catalog;
+pub mod genuine_tpm;
 pub mod inference_cell_run;
 pub mod inference_ipc;
 pub mod inference_sidecar;
@@ -385,6 +386,7 @@ pub async fn run() -> anyhow::Result<()> {
         incoming_connection_offers: Vec::new(),
         local_model_runs: Vec::new(),
         local_model_collisions: Vec::new(),
+        cell_tpm: None,
         peer_info,
         last_advertised_hash: None,
         show_info_cache: HashMap::new(),
@@ -418,6 +420,7 @@ pub async fn run() -> anyhow::Result<()> {
         &client_config,
     ));
     cell_attest::install_reporter(proxy_state.clone());
+    genuine_tpm::spawn_registration(proxy_state.clone());
     lobby_blocklist::spawn_poller(
         http_client.clone(),
         client_config.lobby_host.clone(),

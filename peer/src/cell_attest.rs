@@ -13,6 +13,8 @@
 //! 3. The consumer verifies the quote, replays the log, checks the pinned TPM identity and
 //!    boot state, the measured `mtrxai-icell` / `llama-server` digests (pinned on first use
 //!    or `MTRXAI_CELL_ALLOWED_DIGESTS`), and that no debugger ran on the host.
+//!    Where attestation is required, the TPM must also be registered as genuine at the lobby
+//!    (`genuine_tpm`): a software TPM signs whatever its owner wants.
 //! 4. Evidence that proves tampering puts the provider in quarantine (persisted in
 //!    `sealed_cell_quarantine.json`): no request is sent to it until the entry is removed.
 //! 5. The provider signs the answer it relays with its own peer key, so the consumer can hand
@@ -393,6 +395,14 @@ pub async fn complete_challenge(
     })
     .await
     .map_err(|e| ChallengeError::Unavailable(e.to_string()))?;
+    // Any software can sign evidence like a TPM does: where attestation is required, the lobby
+    // must know the key as one of a manufacturer-certified TPM.
+    let result = match (result, policy) {
+        (Ok(Some(ak)), SealPolicy::Attested) => crate::genuine_tpm::require_genuine(&ak)
+            .await
+            .map_err(ChallengeError::Unavailable),
+        (other, _) => other.map(|_| ()),
+    };
     match result {
         Ok(()) => {
             mark_fresh(policy, provider, &advert.e2ee.key_id);
@@ -456,6 +466,10 @@ fn parse_answer(
 
 /// What a consumer needs to report to the lobby: set once at startup.
 static REPORTER: OnceLock<Arc<ProxyState>> = OnceLock::new();
+
+pub(crate) fn lobby_client() -> Option<Arc<ProxyState>> {
+    REPORTER.get().cloned()
+}
 
 /// Let this peer report tampered cells to its lobby.
 pub fn install_reporter(state: Arc<ProxyState>) {
@@ -603,13 +617,14 @@ fn require_ima(policy: SealPolicy) -> bool {
     }
 }
 
+/// Returns the fingerprint of the TPM key that signed the evidence, if a TPM did.
 fn verify_answer(
     policy: SealPolicy,
     provider: &str,
     advert: &SealedCellAdvert,
     nonce: &[u8; 32],
     answer: &AttestResponse,
-) -> Result<(), ChallengeError> {
+) -> Result<Option<String>, ChallengeError> {
     use ChallengeError::{Tampered, Unavailable};
 
     if answer.key_id != advert.e2ee.key_id || answer.public_key != advert.e2ee.public_key {
@@ -631,7 +646,7 @@ fn verify_answer(
                 answer.attestation.provider
             )));
         }
-        return Ok(());
+        return Ok(None);
     }
     let raw = B64
         .decode(&answer.attestation.evidence)
@@ -725,7 +740,8 @@ fn verify_answer(
     .map_err(|e| match e {
         sealed_cell::PinUpdateError::Rejected(c) => c,
         sealed_cell::PinUpdateError::Store(s) => Unavailable(s),
-    })
+    })?;
+    Ok(Some(verified.ak_fingerprint))
 }
 
 /// Per-provider lock so concurrent requests share one challenge.

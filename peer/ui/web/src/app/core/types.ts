@@ -191,6 +191,8 @@ export interface PeerStatus {
   setup_complete: boolean;
   llm_servers: LlmServer[];
   attached_server_count: number;
+  /** Whether the lobby knows the TPM of this computer's icell as genuine. */
+  cell_tpm?: { genuine: boolean; detail: string };
   local_model_collisions: { name: string; skipped_server: string }[];
   local_models: ModelEntry[];
   network_models: ModelEntry[];

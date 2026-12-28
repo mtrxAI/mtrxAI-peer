@@ -1605,6 +1605,8 @@ struct StatusResponse {
     llm_servers: Vec<LlmServerView>,
     attached_server_count: usize,
     local_model_collisions: Vec<ModelCollision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell_tpm: Option<crate::genuine_tpm::CellTpmStatus>,
     local_models: Vec<Value>,
     network_models: Vec<Value>,
     hidden_models: Vec<String>,
@@ -1711,6 +1713,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         incoming_connection_offers,
         local_model_runs,
         local_model_collisions,
+        cell_tpm,
         gpu_thermal_guard,
     ) = {
         let app = state.shared_state.lock().await;
@@ -1731,6 +1734,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
             app.incoming_connection_offers.clone(),
             app.local_model_runs.clone(),
             app.local_model_collisions.clone(),
+            app.cell_tpm.clone(),
             app.gpu_thermal_guard.clone(),
         )
     };
@@ -1761,6 +1765,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         llm_servers,
         attached_server_count,
         local_model_collisions,
+        cell_tpm,
         local_models,
         network_models,
         hidden_models: cfg.hidden_models.clone(),

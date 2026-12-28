@@ -252,6 +252,8 @@ pub struct AppState {
     pub incoming_connection_offers: Vec<IncomingConnectionOfferState>,
     pub local_model_runs: Vec<LocalModelRunState>,
     pub local_model_collisions: Vec<crate::llm_registry::ModelCollision>,
+    /// Whether the lobby knows this computer's icell TPM as genuine; `None` without such a cell.
+    pub cell_tpm: Option<crate::genuine_tpm::CellTpmStatus>,
     pub peer_info: Option<PeerInfo>,
     pub last_advertised_hash: Option<String>,
     pub show_info_cache: HashMap<String, serde_json::Value>,

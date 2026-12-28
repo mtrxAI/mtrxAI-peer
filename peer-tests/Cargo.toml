@@ -10,6 +10,7 @@ agent-sandbox = { path = "../peer/agent-sandbox" }
 mtrxai-attestation = { path = "../../mtrxAI-common/mtrxai-attestation" }
 mtrxai-sealed = { path = "../../mtrxAI-common/mtrxai-sealed" }
 mtrxai-icell-api = { path = "../../mtrxAI-common/mtrxai-icell-api" }
+mtrxai-tpm = { path = "../../mtrxAI-common/mtrxai-tpm", features = ["ek-verify"] }
 futures-util = "0.3"
 axum = "0.7"
 reqwest = { version = "0.11", features = ["json"] }

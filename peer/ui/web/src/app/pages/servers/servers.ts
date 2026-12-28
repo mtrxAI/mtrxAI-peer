@@ -49,6 +49,8 @@ export class ServersPage {
   constructor() { void this.cell.refresh(); }
 
   /** The container of this server, when this peer runs it. */
+  isCell(srv: LlmServer) { return ['inference-cell', 'inference_cell', 'cell', 'icell'].includes(srv.kind.toLowerCase()); }
+
   cellOf(srv: LlmServer) {
     const c = this.cell.info()?.cell;
     return c?.server_id === srv.id ? c : null;
