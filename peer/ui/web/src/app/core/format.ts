@@ -1,7 +1,7 @@
 // Small pure formatters shared by the pages (kept in line with mtrxAI-common/ui/formatters.js).
 
 export function displayClusterName(name?: string | null): string {
-  if (!name || name === '/') return 'Planet Heart';
+  if (!name || name === '/') return 'Public';
   return name;
 }
 
@@ -74,11 +74,21 @@ export function formatRelative(unix?: number | null): string {
   return new Date(unix * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** What a cluster or swarm asks of its peers (`required_attestation_flags`). */
+export function attestationRule(flags?: number | null): string {
+  const parts = [(flags ?? 0) & 1 && 'peers', (flags ?? 0) & 2 && 'icells'].filter(Boolean);
+  return parts.length ? `Attested ${parts.join(' and ')} only` : 'Attestation: your setting';
+}
+
+export function clusterCreator(c: { visibility?: string | null; created_by?: { service_name: string } }): string {
+  return c.created_by?.service_name || (c.visibility === 'public' ? 'the lobby operator' : 'unknown');
+}
+
 export function attestationLabel(flags?: number | null): string {
   const f = flags ?? 0;
   const parts: string[] = [];
   if (f & 1) parts.push('Attested build');
-  if (f & 2) parts.push('LLM server attested');
+  if (f & 2) parts.push('Attested icell');
   if (f & 4) parts.push('TEE attested');
   return parts.length ? parts.join(', ') : 'Unattested';
 }

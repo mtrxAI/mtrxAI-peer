@@ -149,6 +149,8 @@ jobs:
           - ollama_client
           - sealed_inference
           - swarm_mode
+          - swarm_attestation
+          - genuine_tpm
           - token_usage
           - tx_db
     steps:
@@ -191,5 +193,11 @@ jobs:
           workspaces: mtrxAI-peer
           shared-key: peer-tests
 
+      - name: Install software TPM
+        if: matrix.test == 'genuine_tpm'
+        run: sudo apt-get update -q && sudo apt-get install -y -q swtpm
+
       - name: cargo test -p peer-tests --test ${{ matrix.test }}
+        env:
+          MTRXAI_REQUIRE_SWTPM: "1"
         run: cargo test -p peer-tests --test ${{ matrix.test }} -- --nocapture

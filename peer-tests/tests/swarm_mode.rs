@@ -61,6 +61,7 @@ fn p2p_protocol_gossip_roundtrip() {
         trust_level: None,
         provider_static_pk: None,
         cell_e2ee: None,
+        identity: None,
     };
     let bytes = encode_gossip(&msg).unwrap();
     let decoded = decode_gossip(&bytes).unwrap();
@@ -96,6 +97,7 @@ fn compact_models_for_gossip_strips_heavy_fields() {
             trust_level: None,
             provider_static_pk: None,
             cell_e2ee: None,
+            identity: None,
         })
         .unwrap();
     assert!(bytes.len() < peer::p2p_protocol::GOSSIP_CATALOG_MAX_BYTES);

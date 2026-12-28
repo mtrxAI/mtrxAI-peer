@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Genuine TPMs**: where attested icells are required, the TPM that signs an icell's evidence must be certified by its manufacturer. The peer registers its icell's TPM at the lobby by itself and shows the result under LLM servers. Needs the next icell version on the provider. See [docs/ATTESTATION.md](docs/ATTESTATION.md#genuine-tpms).
+- **Attestation per cluster and swarm**: when you create one you can require attested peers, and attested icells to serve models. A requirement wins over your own "Allow unattested peers" setting, which decides everywhere else and stays off by default. The service that created a cluster can change its rule later. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
+- Swarm peers prove who they are and that they run an official build. Before, swarms accepted every holder of the token; now unattested peers are refused unless you allow them, including peers older than this version.
+- Clusters show which service created them, and why the lobby refused the connection.
 - **Run an icell from the dashboard**: LLM servers has a "Run icell" button that downloads the mtrxAI inference cell, starts it in a container on this computer and attaches it, with its access tokens made and stored for you. It can be stopped, started and removed from the same page. With more than one container runtime (Docker, Podman, nerdctl) you choose which one to use. See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md#running-a-cell-from-the-dashboard).
 - Settings, General: the default container runtime, among those found on this computer or a custom program. It applies to the icell and to agents in containers, and replaces "Container CLI" in the Agents tab.
 - Usage reports to the lobby carry a receipt signed with the peer's device key, for both consumer and provider (clusters only).
@@ -31,6 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- One default public cluster, **Public**, replaces the continent clusters. Memberships move to it at the next start.
+- Swarm peers stay connected between requests, so the first request after a pause no longer has to dial.
 - Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.
 - Swarm peer selection sums load, measured latency and requests in flight instead of comparing latency first, so a busy nearby peer no longer wins over an idle one slightly farther away. Consecutive requests for a model stay on the same peer unless a clearly better one exists; peers that disconnected no longer rank by their old latency.
 - Camera on phones: the running camera fills the whole screen, with the actions (mode, live detection, analyze, flip) over the video and the other options (fill or fit, confidence, AI model) in a panel on top of it. Analyze sends only the part of the picture that is on screen.

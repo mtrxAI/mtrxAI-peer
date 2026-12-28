@@ -79,9 +79,9 @@
           @if (!controlled() ? hasService !== null : registered === true) {
             <mat-form-field class="full"><mat-label>Default public cluster</mat-label>
               <mat-select [(ngModel)]="clusterName">
-                @for (c of publicClusters(); track c.name) { <mat-option [value]="c.name">{{ label(c.continent || c.name) }} ({{ label(c.name) }})</mat-option> }
+                @for (c of publicClusters(); track c.name) { <mat-option [value]="c.name">{{ label(c.name) }}</mat-option> }
               </mat-select>
-              <mat-hint>Pick the continent closest to you. You can join more clusters later.</mat-hint>
+              <mat-hint>You can join more clusters later.</mat-hint>
             </mat-form-field>
           }
         }
@@ -104,7 +104,7 @@
             <div class="member">
               <mat-icon svgIcon="hub" />
               <div class="grow min0"><div>{{ label(c.name) }}</div><div class="mono small subtle ellipsis">{{ c.cluster_id }}</div></div>
-              @if ((c.required_attestation_flags ?? 0) > 0) { <span class="small muted">attested builds only</span> }
+              @if ((c.required_attestation_flags ?? 0) > 0) { <span class="small muted">{{ rule(c.required_attestation_flags) }}</span> }
               <button mat-icon-button (click)="leave(c.cluster_id)" aria-label="Leave cluster"><mat-icon svgIcon="close" /></button>
             </div>
           } @empty { <p class="subtle small">You haven't joined a cluster yet.</p> }

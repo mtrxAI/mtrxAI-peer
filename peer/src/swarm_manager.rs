@@ -362,6 +362,7 @@ impl SwarmManager {
                     schedule_next_transition_at: schedule.schedule_next_transition_at,
                     schedule_inside_window: schedule.schedule_inside_window,
                     thermal_paused: thermal_active && !swarm_accepts_jobs(&s),
+                    required_attestation_flags: crate::attestation_rules::swarm_required_flags(&s),
                 }
             })
             .collect();
@@ -410,6 +411,9 @@ pub fn build_swarm_statuses(
                         schedule_next_transition_at: schedule.schedule_next_transition_at,
                         schedule_inside_window: schedule.schedule_inside_window,
                         thermal_paused: false,
+                        required_attestation_flags: crate::attestation_rules::swarm_required_flags(
+                            s,
+                        ),
                     }
                 })
         })

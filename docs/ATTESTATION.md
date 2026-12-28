@@ -37,15 +37,14 @@ Defined in [`mtrxai-attestation`](../../mtrxAI-common/mtrxai-attestation/src/lib
 | Bit | Constant | Value | Meaning | Status |
 |-----|----------|-------|---------|--------|
 | 0 | `ATTESTATION_MTRXAI_BUILD` | `1 << 0` (`1`) | Official **peer** binary: SHA-256 matches the lobby allowlist; Ed25519 proof over a one-time challenge | **Implemented** |
-| 1 | `ATTESTATION_LLM_SERVER` | `1 << 1` (`2`) | Official **inference backend** (intended: sealed **icell** image / measurement) | **Reserved** — constant exists; lobby does not set this bit yet |
+| 1 | `ATTESTATION_LLM_SERVER` | `1 << 1` (`2`) | Official **inference backend** (intended: sealed **icell** image / measurement) | **Implemented as a network rule**: consumers verify the cell's TPM evidence themselves. The lobby never sets this bit on a peer |
 | 2 | `ATTESTATION_TEE` | `1 << 2` (`4`) | GPU (and optional CPU) **confidential computing** evidence | **Reserved** on the lobby bitmask; client-side TEE ranking exists |
 
 `has_required_flags(peer, required)` is true when **every** bit in `required` is set on the peer. `required == 0` means “no policy” (any peer may join).
 
 ### UI and public clusters
 
-- Creating a cluster with **“Require attested client builds”** sends `required_attestation_flags = 1` (bit 0 only). See `peer/ui/v2/index.html`.
-- Migration [`002_attestation_policy.sql`](../../mtrxAI-server/server/migrations/002_attestation_policy.sql) sets bit `1` on **public** named clusters.
+- A cluster or swarm can require bits 0 and 1; see [Cluster and swarm rules](#cluster-and-swarm-rules).
 
 Combining bits (when LLM-server and TEE verification ship) is additive, for example `1 | 2 | 4 = 7`.
 
@@ -62,6 +61,43 @@ Flag bits are **lobby policy** (who may register / join / be selected). Separate
 See [`mtrxai-tee-attestation` `TeeTrustLevel`](../../mtrxAI-common/mtrxai-tee-attestation/src/gpu.rs) and [CONFIDENTIAL_INFERENCE.md](CONFIDENTIAL_INFERENCE.md).
 
 These two systems are **not fully unified** yet: a peer can gossip `tee_gpu` without the lobby `ATTESTATION_TEE` bit being set.
+
+### Cluster and swarm rules
+
+Every cluster and swarm has a `required_attestation_flags` value:
+
+| Value | Meaning |
+|-------|---------|
+| `0` | Nothing required. Each user's **Allow unattested peers** setting decides (`allow_unattested_peers`, `false` by default) |
+| bit 0 (`1`) | Only attested peers are accepted. The personal setting cannot loosen it |
+| bit 1 (`2`) | Prompts only go to icells that prove their identity with a quote by a [genuine TPM](#genuine-tpms) and the Linux IMA log. This wins over `MTRXAI_SEALED_INFERENCE`. Peers without such an icell can use the network but not serve models |
+
+**Clusters.** The lobby stores the rule and the service that created the cluster. It refuses the WebSocket of peers that do not meet bit 0, treats an accepted connection without evidence from a genuine TPM as declined under bit 1, and applies a changed rule to connected peers at once. Only peers of the creating service can change it (`POST /api/clusters/:id/rules`, signed with the device key; locally `PUT /api/client/clusters/:id/rules`). The default **Public** cluster requires both bits. Peers check the rule again on their side.
+
+**Swarms.** There is no lobby record, so the rule is part of the token: `att3.<secret>` requires bits 0 and 1. Topics, authentication and encryption are derived from the whole token, so removing the prefix leads to a different, empty swarm. Every member checks the others itself:
+
+1. A peer signs its lobby id together with its libp2p id, using its device key (`swarm_identity.rs`). libp2p authenticates that id on every connection, so the statement cannot be reused by another member.
+2. The receiver asks the lobby for the key and the attestation of that peer (`GET /api/public/peers/attestation`). Answers are used for 5 minutes, and for up to an hour while the lobby cannot be reached.
+3. Peers that cannot prove an attested build are neither listed, asked nor served. Older versions do not send the proof, so they count as unattested.
+
+### Genuine TPMs
+
+A TPM can be software, which signs whatever its owner wants. So the lobby only accepts keys of TPMs certified by their manufacturer:
+
+1. The peer reads the TPM's endorsement certificate through its icell. Many Intel and AMD processors do not store it; the peer then downloads it from `ekop.intel.com` or `ftpm.amd.com`, which sends the manufacturer a hash of the TPM's public key.
+2. The lobby follows the certificate to a manufacturer's root (bundled in `mtrxAI-common/mtrxai-tpm/roots`) and encrypts a secret that only that TPM can decrypt, and only for the attestation key that signs the icell's evidence.
+3. The icell returns the secret and the lobby records the key. Consumers ask `GET /api/public/tpms?ak=` where attestation is required, and keep a positive answer for 24 hours.
+
+The dashboard shows the result next to the icell under LLM servers.
+
+| Computer | Can serve where attested icells are required |
+|----------|-----------|
+| Linux with TPM 2.0 (chip or processor) and IMA | Yes, if the manufacturer's certificate is found |
+| Docker Desktop or WSL on Windows, macOS | No: containers there cannot reach the TPM |
+| Google Cloud virtual machine with vTPM and IMA | Expected to work, not tested: Google certifies its virtual TPMs |
+| Other virtual TPMs (swtpm, Hyper-V, …) | No, unless the lobby operator adds their root with `MTRXAI_TPM_EXTRA_ROOTS` |
+
+Limits: only RSA 2048 and P-256 endorsement keys; revocation lists are not checked; and a genuine TPM does not prove an honest boot. Someone who controls the computer's boot can still make a genuine TPM sign false measurements. Only confidential computing closes that.
 
 ---
 

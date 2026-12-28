@@ -75,7 +75,7 @@ Introduce a wrapper type (new module `client/src/config_iac.rs`) separate from r
     "clusters": [
       {
         "clusterId": "…",
-        "name": "europe",
+        "name": "Public",
         "visibility": "public",
         "connected": false,
         "acceptingJobs": false
@@ -202,7 +202,7 @@ Response:
     "apiKeysSet": 1,
     "blockedPeersSet": 3
   },
-  "warnings": ["cluster europe: not connected (connected=false)"]
+  "warnings": ["cluster Public: not connected (connected=false)"]
 }
 ```
 

@@ -45,7 +45,7 @@
                 <mat-slide-toggle [checked]="s.auto_approve_inference_connections" (change)="toggle('auto_approve_inference_connections', $event.checked)" aria-label="Accept inference connections" />
               </div>
               <div class="setting">
-                <div><div>Allow unattested peers</div><div class="small muted">Serve peers whose build could not be verified. Clusters may still require attestation.</div></div>
+                <div><div>Allow unattested peers</div><div class="small muted">Use and serve peers whose build could not be verified. Only counts in clusters and swarms that do not require attestation themselves.</div></div>
                 <mat-slide-toggle [checked]="s.allow_unattested_peers" (change)="toggle('allow_unattested_peers', $event.checked)" aria-label="Allow unattested peers" />
               </div>
             </div>

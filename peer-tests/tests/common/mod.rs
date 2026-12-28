@@ -58,6 +58,7 @@ pub fn test_app_state(proxy_cmd_tx: mpsc::Sender<peer::shared::ProxyRequestComma
         incoming_connection_offers: Vec::new(),
         local_model_runs: Vec::new(),
         local_model_collisions: Vec::new(),
+        cell_tpm: None,
         peer_info: None,
         last_advertised_hash: None,
         show_info_cache: HashMap::new(),

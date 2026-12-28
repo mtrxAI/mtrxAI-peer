@@ -225,6 +225,7 @@ pub async fn dispatch_swarm_encrypted_proxy_request(
             ciphertext,
             aad_version,
             auth: None,
+            identity: None,
         };
         tokio::spawn(async move {
             let req_log = req_id.clone();

@@ -43,6 +43,10 @@
               @else if (!srv.attached) { <app-pill tone="neutral" icon="link_off">Not attached</app-pill> }
               @else if (srv.connected) { <app-pill tone="good" icon="check_circle">Online</app-pill> }
               @else { <app-pill tone="bad" icon="error" hint="Attached, but the server does not answer">Unreachable</app-pill> }
+              @if (srv.attached && isCell(srv) && store.status()?.cell_tpm; as tpm) {
+                @if (tpm.genuine) { <app-pill tone="good" icon="verified_user" [hint]="'The manufacturer certified this TPM: ' + tpm.detail">Genuine TPM</app-pill> }
+                @else { <app-pill tone="warn" icon="warning" [hint]="'This icell cannot serve where attested icells are required: ' + tpm.detail">TPM not verified</app-pill> }
+              }
               @if (srv.attached) {
                 @if (srv.advertise_to_cluster) { <app-pill tone="info" icon="share">Shared</app-pill> } @else { <app-pill tone="neutral" icon="lock">Local only</app-pill> }
               }
