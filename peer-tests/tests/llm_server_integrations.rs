@@ -329,6 +329,53 @@ async fn every_openai_compat_kind_serves_v1_chat_completions() {
     }
 }
 
+/// llama.cpp's router names models without `.gguf`, while a cell lists the file names. Agents
+/// send the listed name to `/v1/chat/completions`.
+#[tokio::test]
+async fn cell_models_listed_by_file_name_are_served() {
+    for (kind, served) in [
+        ("inference-cell", "test-model"),
+        ("llamacpp", "test-model"),
+        ("lmstudio", "test-model.gguf"),
+    ] {
+        let server = MockServer::start().await;
+        mount_models(
+            &server,
+            json!({ "id": "test-model.gguf", "object": "model" }),
+        )
+        .await;
+        for upstream in ["/v1/chat/completions", "/v1/embeddings"] {
+            Mock::given(method("POST"))
+                .and(path(upstream))
+                .and(body_partial_json(json!({ "model": served })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(chat_completion(kind)))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let state = proxy_for(entry(kind, &server.uri())).await;
+        for (uri, body) in [
+            (
+                "/v1/chat/completions",
+                json!({ "model": "test-model.gguf", "messages": [{ "role": "user", "content": "hi" }], "stream": false }),
+            ),
+            (
+                "/v1/embeddings",
+                json!({ "model": "test-model.gguf", "input": "hi" }),
+            ),
+        ] {
+            let (status, _, bytes) = post_json(state.clone(), uri, body).await;
+            assert_eq!(
+                status,
+                axum::http::StatusCode::OK,
+                "{kind} {uri}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_openai_compat_kind_serves_ollama_api_chat() {
     for (kind, model) in openai_compat_kinds() {
