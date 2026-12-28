@@ -77,7 +77,7 @@ These two systems are **not fully unified** yet: a peer can gossip `tee_gpu` wit
 
 | Property | Why it matters for attestation |
 |----------|--------------------------------|
-| Separate published image (`mtrxai/mtrx-icell-ollama`, `mtrxai/mtrx-icell-llamacpp`) | A second measurement target — same allowlist *idea* as the peer (`ATTESTATION_LLM_SERVER`) |
+| Separate published image (`mtrxai/mtrx-icell`) | A second measurement target — same allowlist *idea* as the peer (`ATTESTATION_LLM_SERVER`) |
 | Engine bound to loopback inside the cell | Host and other containers cannot speak raw Ollama/llama.cpp |
 | Read-only root, dropped capabilities, no shell in the image | Shrinks the attack surface of “official inference software” |
 | HTTPS `:8443` only (`/mtrxai/v1/...`) | Model pull/load goes through a small admin API (`CELL_ADMIN_TOKEN`), not an open engine |
@@ -371,7 +371,7 @@ Peer **device auth** (Ed25519 per `peer_id` on WebSocket) is a **different** pro
 ## 11. Operator checklist (production Docker)
 
 1. Install Docker: [Get Docker](https://docs.docker.com/get-docker/).
-2. Run [peer + icell compose](../../mtrxAI-infra/deploy/production/peer/README.md) with Hub images (`mtrxai/mtrx-peer`, `mtrxai/mtrx-icell-ollama`).
+2. Run [peer + icell compose](../../mtrxAI-infra/deploy/production/peer/README.md) with Hub images (`mtrxai/mtrx-peer`, `mtrxai/mtrx-icell`).
 3. Keep `MTRXAI_ATTESTATION_SKIP=0` on the peer.
 4. Confirm the lobby allowlist contains this image’s `build_id` (infra publish job after each release).
 5. Join clusters that require attested builds (public clusters typically require bit 0).
