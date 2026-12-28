@@ -71,6 +71,9 @@ had evidence stops presenting it. Confidential-VM evidence (`CELL_ATTESTATION=ts
 for key binding and pinned by provider name; verifying the vendor signature chain is planned in
 the lobby (phase 2).
 
+Where attested icells are required, the TPM must also be certified by its manufacturer and
+registered on the lobby, see [Genuine TPMs](ATTESTATION.md#genuine-tpms).
+
 ## Fresh challenges and quarantine
 
 A check that runs inside a cell cannot be trusted once the cell is modified, so the consumer decides. When a provider's cell advertises `attest_path`, the consumer first sends a random nonce through the provider (`{"mtrxai_attest": {nonce, key_id}}`, relayed to the cell's `POST /mtrxai/v1/attest`) and only sends the prompt after the answer verifies. The check is repeated after `MTRXAI_CELL_ATTEST_TTL_SECS` (default 300 s), in swarms and in clusters.
