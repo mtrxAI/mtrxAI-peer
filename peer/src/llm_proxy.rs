@@ -617,11 +617,16 @@ pub async fn run_proxy_server(host: &str, port: u16, state: ProxyState) -> Resul
         .map_err(|e| anyhow!("Server error: {}", e))
 }
 
+/// Chats carry pictures and the text of documents, with the whole conversation in every request.
+pub fn chat_body_limit() -> axum::extract::DefaultBodyLimit {
+    axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)
+}
+
 pub fn proxy_router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/tags", get(list_models))
         .route("/api/tags/", get(list_models))
-        .route("/api/chat", post(chat_completion))
+        .route("/api/chat", post(chat_completion).layer(chat_body_limit()))
         .route("/api/generate", post(generate))
         .route("/api/embed", post(embed))
         .route("/api/embeddings", post(embeddings))
@@ -633,7 +638,7 @@ pub fn proxy_router(state: ProxyState) -> Router {
         .route("/api/version", get(version_info))
         .route("/v1/models", get(v1_models))
         .route("/v1/embeddings", post(v1_embeddings))
-        .route("/v1/chat/completions", post(v1_chat_completions))
+        .route("/v1/chat/completions", post(v1_chat_completions).layer(chat_body_limit()))
         .route("/v1/responses", post(v1_responses))
         .route("/debug/agent", get(debug_agent))
         .route("/health", get(health_check))

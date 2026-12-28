@@ -56,7 +56,15 @@ impl OpenAiCompatBackend {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            if id.is_empty() {
+            // icell up to 0.7.0 lists a model on a dedicated llama-server (vision models) twice:
+            // by file name and by its path inside the container.
+            let id = match id.rsplit_once('/') {
+                Some((_, file)) if self.label == "inference-cell" && id.starts_with('/') => {
+                    file.to_string()
+                }
+                _ => id,
+            };
+            if id.is_empty() || (self.label == "inference-cell" && model_names.contains(&id)) {
                 continue;
             }
             model_names.push(id.clone());

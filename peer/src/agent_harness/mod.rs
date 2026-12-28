@@ -26,6 +26,7 @@ pub mod session;
 pub mod settings;
 pub mod speech;
 pub mod tools;
+pub mod uploads;
 pub mod vision;
 
 use crate::llm_proxy::ProxyState;
@@ -274,7 +275,7 @@ impl AgentHarness {
         let hit = meta
             .mounts
             .iter()
-            .filter(|m| m.container != context::SKILLS_MOUNT)
+            .filter(|m| !m.is_builtin())
             .filter_map(|m| {
                 let c = m.container.trim_end_matches('/');
                 let rest = if wd == c {
@@ -337,6 +338,15 @@ impl AgentHarness {
                     mode: mounts::MountMode::Ro,
                 });
             }
+        }
+        if matches!(backend, sandbox::Backend::Host(_)) {
+            let dir = uploads::session_dir(&meta.id);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("folder for attached files: {e}"))?;
+            mounts.push(mounts::MountSpec {
+                host: uploads::host_dir(&meta.id),
+                container: uploads::CONTAINER_DIR.to_string(),
+                mode: mounts::MountMode::Ro,
+            });
         }
         let workdir = match backend {
             sandbox::Backend::Host(_) => Self::host_workdir(meta),
@@ -501,22 +511,30 @@ use a container session or enable it in Agent settings on the desktop"
         session.persist().await;
         self.sessions.write().await.insert(id.clone(), session);
         if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
-            self.send_message(&id, prompt, false).await?;
+            self.send_message(&id, prompt, false, Vec::new()).await?;
         }
         Ok(self.get(&id).await.ok_or("session vanished")?.meta().await)
     }
 
-    pub async fn send_message(self: &Arc<Self>, id: &str, text: String, via_voice: bool) -> Result<(), String> {
+    pub async fn send_message(
+        self: &Arc<Self>,
+        id: &str,
+        text: String,
+        via_voice: bool,
+        attachments: Vec<uploads::Attachment>,
+    ) -> Result<(), String> {
         let session = self.get(id).await.ok_or("session not found")?;
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && attachments.is_empty() {
             return Err("message is empty".into());
         }
+        let attachments = uploads::check(&uploads::session_dir(id), attachments)?;
         {
             let mut d = session.data.lock().await;
-            d.messages.push(json!({"role": "user", "content": text}));
+            let dir = uploads::visible_dir(id, d.meta.execution == runtime::ExecutionMode::Host);
+            d.messages.push(uploads::user_message(&text, &attachments, &dir));
         }
         session.refused_repositories.lock().await.clear();
-        session.emit(EventKind::UserMessage { text, via_voice }).await;
+        session.emit(EventKind::UserMessage { text, via_voice, attachments }).await;
         let mut task = session.task.lock().await;
         let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
         if !running {
@@ -583,6 +601,7 @@ use a container session or enable it in Agent settings on the desktop"
             let scratch = config::workspaces_dir().join(&meta.id);
             let _ = tokio::fs::remove_dir_all(scratch).await;
         }
+        let _ = tokio::fs::remove_dir_all(uploads::session_dir(&meta.id)).await;
         session.delete_file().await;
         Ok(())
     }
@@ -695,6 +714,12 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 wd = meta.workdir,
             )
         };
+        if uploads::any(&meta.id) {
+            p.push_str(&format!(
+                "\nFiles the user attached are in {}. Copy one into the working directory before changing it or when it should stay in the project.",
+                uploads::visible_dir(&meta.id, host)
+            ));
+        }
         p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
         if self_config {
             p.push_str(self_config::PROMPT);
@@ -1036,6 +1061,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             (d.meta.approval_mode.clone(), last_user_text(messages))
         };
         let preferences = self.preferences_prompt(&spec, &mode, &request).await;
+        let uploads_dir = uploads::session_dir(&session.id);
+        let mut delivered = std::collections::HashSet::new();
+        let mut pictures = HashMap::new();
+        // Whether to try showing pictures to a model; off after it refused them.
+        let mut show_images = HashMap::<String, bool>::new();
         let mut steps = 0u32;
         let mut last_text = String::new();
         loop {
@@ -1071,7 +1101,30 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             };
             // A subtask keeps the model it was routed to.
             let model = if matches!(transcript, Transcript::Main) { session_model.as_str() } else { model };
-            let reply = match self.call_llm(model, messages, Some(Self::tool_list(&mode, &spec, &rt, self_config))).await {
+            if let Err(e) = uploads::deliver(&spec, &mut delivered).await {
+                return StepOutcome::Failed(e);
+            }
+            let has_images = uploads::has_images(&messages);
+            if has_images && !show_images.contains_key(model) {
+                let models = crate::api::chat_model_entries(&self.state).await;
+                let refuses = models.iter().any(|m| m.name == model && m.vision == Some(false));
+                show_images.insert(model.to_string(), !refuses);
+            }
+            let show = has_images && show_images[model];
+            let tools = Self::tool_list(&mode, &spec, &rt, self_config);
+            let mut request = messages.clone();
+            uploads::for_model(&mut request, &uploads_dir, show, &mut pictures).await;
+            let mut reply = self.call_llm(model, request, Some(tools.clone())).await;
+            if show && reply.as_ref().is_err_and(|e| e.starts_with("model returned") || e.starts_with("model error")) {
+                // Many servers do not say whether a model takes images: go on without them.
+                let mut request = messages;
+                uploads::for_model(&mut request, &uploads_dir, false, &mut pictures).await;
+                reply = self.call_llm(model, request, Some(tools)).await;
+                if reply.is_ok() {
+                    show_images.insert(model.to_string(), false);
+                }
+            }
+            let reply = match reply {
                 Ok(m) => m,
                 Err(e) => return StepOutcome::Failed(e),
             };
@@ -1123,6 +1176,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                         Ok(e) => e,
                         Err(e) => return StepOutcome::Failed(e),
                     };
+                    // The sandbox may be a new one.
+                    delivered.clear();
                     o
                 } else if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }

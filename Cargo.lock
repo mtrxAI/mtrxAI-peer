@@ -4866,6 +4866,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "http-body-util",
+ "image",
  "libp2p",
  "mtrxai-attestation",
  "mtrxai-icell-api",

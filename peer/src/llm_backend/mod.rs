@@ -232,6 +232,31 @@ impl LlmBackend {
         req.send().await
     }
 
+    /// An inference cell lists its models by file name (`x.gguf`), while llama.cpp's router
+    /// inside it only knows them without the extension and answers "model not found".
+    fn with_served_model_name(&self, body: String) -> String {
+        let routed = matches!(
+            self,
+            LlmBackend::OpenAiCompat(b) if b.label == "inference-cell" || b.label == "llamacpp"
+        );
+        if !routed {
+            return body;
+        }
+        let Ok(mut json) = serde_json::from_str::<Value>(&body) else {
+            return body;
+        };
+        let Some(served) = json
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(|m| m.strip_suffix(".gguf"))
+            .map(str::to_string)
+        else {
+            return body;
+        };
+        json["model"] = Value::String(served);
+        json.to_string()
+    }
+
     pub async fn forward_post_raw(
         &self,
         path: &str,
@@ -242,6 +267,7 @@ impl LlmBackend {
         } else {
             format!("{}{}", self.base_url(), path)
         };
+        let body = self.with_served_model_name(body);
         let mut req = self
             .client()
             .post(&url)

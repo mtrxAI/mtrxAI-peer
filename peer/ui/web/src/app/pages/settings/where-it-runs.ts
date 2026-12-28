@@ -1,10 +1,13 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
 import { MatCheckboxModule } from '@angular/material/checkbox';
+import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
+import { MatSelectModule } from '@angular/material/select';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { errMsg, get, put } from '../../core/api';
 import { Notify } from '../../core/notify';
@@ -20,7 +23,13 @@ interface Policy {
   trusted_networks: NetworkRef[];
   share: { vision_detect: boolean; vision_ocr: boolean; speech_stt: boolean; speech_tts: boolean; networks: NetworkRef[] };
 }
-interface Config { inference: Policy; speech: { share_with_swarm: boolean } & Record<string, unknown>; }
+interface Remote { remote_id: string; name: string; }
+interface Config {
+  inference: Policy;
+  speech: { share_with_swarm: boolean; use_paired_remotes: boolean } & Record<string, unknown>;
+  vision: { use_paired_remotes: boolean; run_on_remote?: string | null } & Record<string, unknown>;
+  remotes?: Remote[];
+}
 interface Overview {
   networks: Network[];
   offered: { task: string; peers?: number }[];
@@ -41,7 +50,8 @@ const SHARES: { key: ShareKey; task: string; label: string }[] = [
 /** Which places may process camera, voice and text, and which engines other peers may use. */
 @Component({
   selector: 'app-where-it-runs',
-  imports: [FormsModule, MatButtonModule, MatCardModule, MatCheckboxModule, MatIconModule, MatProgressBarModule, MatSlideToggleModule, Pill],
+  imports: [FormsModule, RouterLink, MatButtonModule, MatCardModule, MatCheckboxModule, MatFormFieldModule, MatIconModule, MatProgressBarModule, MatSelectModule,
+    MatSlideToggleModule, Pill],
   templateUrl: './where-it-runs.html',
   styleUrl: './settings.scss',
 })
@@ -53,7 +63,11 @@ export class WhereItRuns {
   readonly info = signal<Overview | null>(null);
   readonly error = signal('');
   readonly saving = signal(false);
-  private speech: Config['speech'] | null = null;
+  /** This device, as the page calls it. */
+  readonly here = this.store.mobile ? 'This phone' : 'This peer';
+  readonly remotes = signal<Remote[]>([]);
+  speech!: Config['speech'];
+  vision!: Config['vision'];
   /** Older switch (voice on every swarm); shown only while it is on. */
   legacyShare = false;
   readonly hadLegacyShare = signal(false);
@@ -73,6 +87,8 @@ export class WhereItRuns {
 
   private apply(cfg: Config) {
     this.speech = cfg.speech;
+    this.vision = { ...cfg.vision, run_on_remote: cfg.vision.run_on_remote ?? '' };
+    this.remotes.set(cfg.remotes ?? []);
     this.legacyShare = !!cfg.speech?.share_with_swarm;
     this.hadLegacyShare.set(this.legacyShare);
     this.policy.set(cfg.inference);
@@ -103,8 +119,8 @@ export class WhereItRuns {
   async save() {
     const inference = this.policy();
     if (!inference) return;
-    const body: Record<string, unknown> = { inference };
-    if (this.hadLegacyShare() && !this.legacyShare) body['speech'] = { ...this.speech, share_with_swarm: false };
+    const speech = this.hadLegacyShare() && !this.legacyShare ? { ...this.speech, share_with_swarm: false } : this.speech;
+    const body = { inference, speech, vision: this.vision };
     this.saving.set(true);
     await this.notify.run(async () => this.apply(await put<Config>('/api/client/agent/config', body)), 'Saved');
     this.saving.set(false);

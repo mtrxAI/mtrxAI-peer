@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Attach files in Chat and Agents**: with the paperclip, by dropping them on the page or by pasting. Chat reads text and code, PDF, Word, Excel, PowerPoint and images (images need a model that can see them). Agents take any file up to 50 MB, also from a paired phone; the files stay outside the project folder and are deleted with the session. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#attached-files).
+- **My devices** in Settings, Where it runs, also on the phone: choose whether camera and voice may use your paired computer, and pick the computer that analyzes camera images. The Camera page has the same choice. See [docs/WHERE_IT_RUNS.md](docs/WHERE_IT_RUNS.md#my-devices).
 - **Genuine TPMs**: where attested icells are required, the TPM that signs an icell's evidence must be certified by its manufacturer. The peer registers its icell's TPM at the lobby by itself and shows the result under LLM servers. Needs the next icell version on the provider. See [docs/ATTESTATION.md](docs/ATTESTATION.md#genuine-tpms).
 - **Attestation per cluster and swarm**: when you create one you can require attested peers, and attested icells to serve models. A requirement wins over your own "Allow unattested peers" setting, which decides everywhere else and stays off by default. The service that created a cluster can change its rule later. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
 - Swarm peers prove who they are and that they run an official build. Before, swarms accepted every holder of the token; now unattested peers are refused unless you allow them, including peers older than this version.
@@ -54,6 +56,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- Phone app layout: the top bar and the menu no longer sit under the status bar, and a chat reply with a table or code no longer pushes the page wider than the screen (cut-off text and Send/Stop button). Wide tables scroll sideways on their own.
+- A vision model loaded in an icell is no longer listed twice, by file name and by its path inside the container (`/models/…`).
+- Agents, and any client of `/v1/chat/completions` or `/v1/embeddings`, can use an icell's models: requests with the listed name (`x.gguf`) no longer fail with "model not found".
+- Windows: Docker Desktop is found also when it is installed only for the current user, in a folder of your choice, or after the peer started, even if an update left an old `docker.exe` behind. When the installation itself is broken (`com.docker.cli.exe` not found), the message says to repair it and names the current setting, Container runtime.
 - Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
 - Agents on Android no longer look for Docker or Podman, which cannot exist there: sessions run directly on the phone, only inside the agents' own folder, and the container, image and network options are hidden. File tools refuse paths outside the session's folders.
 - Removed the extra empty band above the first card on every dashboard tab (hidden `x-show` siblings no longer add a top margin).

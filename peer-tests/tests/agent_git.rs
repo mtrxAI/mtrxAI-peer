@@ -116,7 +116,7 @@ impl Agent {
     /// and what the user was asked.
     async fn run(&self, command: &str, approve: bool) -> (String, Vec<Value>) {
         self.script.0.lock().unwrap().push(command.to_string());
-        self.h.send_message(&self.id, "go".into(), false).await.unwrap();
+        self.h.send_message(&self.id, "go".into(), false, Vec::new()).await.unwrap();
         let (http, url) = (reqwest::Client::new(), format!("{}/sessions/{}", self.base, self.id));
         let session = self.h.get(&self.id).await.unwrap();
         let mut asked = Vec::new();

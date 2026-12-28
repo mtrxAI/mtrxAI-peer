@@ -32,7 +32,9 @@ import { ChatModel } from '../../core/types';
     </mat-menu>
   `,
   styles: `
+    :host { display: block; min-width: 0; }
     .trigger { max-width: 100%; justify-content: flex-start; }
+    .trigger ::ng-deep .mdc-button__label { min-width: 0; display: flex; }
     .trigger .ellipsis { max-width: 320px; }
     .filter { padding: 8px 12px; }
     .filter input { width: 100%; box-sizing: border-box; background: var(--mat-sys-surface-container-lowest); border: 1px solid var(--app-border); border-radius: 8px; padding: 8px 10px; color: inherit; outline: none; }

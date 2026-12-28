@@ -386,7 +386,7 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 if matches!(status, SessionStatus::Running | SessionStatus::Starting | SessionStatus::WaitingApproval) {
                     return Err("previous run is still in progress".into());
                 }
-                h.send_message(sid, format!("[Scheduled run {stamp}] {}", task.prompt), false).await?;
+                h.send_message(sid, format!("[Scheduled run {stamp}] {}", task.prompt), false, Vec::new()).await?;
                 return Ok(sid.to_string());
             }
         }

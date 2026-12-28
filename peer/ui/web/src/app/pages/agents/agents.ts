@@ -27,6 +27,7 @@ import { AgentProject, ProjectsStore, UNSORTED } from './projects';
 import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
 import { MarkdownPipe } from '../../shared/markdown';
+import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { EmptyState } from '../../shared/empty-state';
 import { Pill } from '../../shared/pill';
 import { PageHeader } from '../../shared/page-header';
@@ -37,7 +38,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, FileChips, FileDrop],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -52,7 +53,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   /** Top level: 0 = projects, 1 = devices. Inside a project: 0 = sessions, 1 = schedules. */
   readonly topTab = signal(0);
   readonly projTab = signal(0);
-  readonly input = signal('');
+  readonly input = this.state.input;
   readonly showTodos = signal(true);
   readonly showPlan = signal(true);
   readonly selectedTask = signal<string | null>(null);
@@ -233,9 +234,11 @@ export class AgentsPage implements OnInit, OnDestroy {
 
   async send() {
     const t = this.input().trim();
-    if (!t) return;
+    if ((!t && !this.state.files().length) || this.state.uploading()) return;
     if (await this.notify.run(() => this.state.send(t))) this.input.set('');
   }
+
+  attach(files: File[]) { void this.notify.run(async () => this.state.addFiles(files)); }
 
   onKey(ev: KeyboardEvent) {
     if (ev.key === 'Enter' && !ev.shiftKey && !this.state.mobile && !ev.isComposing) { ev.preventDefault(); void this.send(); }

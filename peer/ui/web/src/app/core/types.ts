@@ -1,4 +1,5 @@
 // Shapes returned by the peer's /api/client/* endpoints (see peer/src/api, peer/src/shared.rs).
+import type { ChatAttachment } from './files';
 // Unknown or optional fields are typed loosely on purpose: the UI must tolerate older peers.
 
 export type NetworkMode = 'cluster' | 'swarm' | 'both';
@@ -247,7 +248,7 @@ export interface TransactionStats {
 }
 
 export interface ChatModel { name: string; location?: 'local' | 'remote' | string; source_label?: string; source_kind?: string; vision?: boolean; }
-export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; }
+export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; }
 export interface ChatSessionSummary { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; message_count: number; }
 export interface ChatSession { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; messages: ChatMessage[]; }
 

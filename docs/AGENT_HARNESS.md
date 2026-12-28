@@ -24,6 +24,22 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
   approval) and `read_only` (only read tools are offered). "Always allow" switches the
   session to `auto`.
 
+## Attached files
+
+Files sent with a message (any type, up to 50 MB each) are kept in `<data_dir>/agent_uploads/<session>/`,
+never in the project, and are deleted with the session.
+
+- Host sessions read that folder directly, read-only. Container sessions get a copy in `/tmp/uploads`,
+  made again when the container is replaced.
+- The message tells the agent where the files are. For PDF, Word, Excel and PowerPoint files the
+  dashboard also sends the text (`report.pdf.txt`), since most images have no tool to extract it.
+- The latest 4 images (PNG, JPEG, WebP) are also shown to the model, resized to 1280 px. A model
+  known not to see images, or that refuses them, is told so instead.
+- API: `POST /api/client/agent/sessions/:id/uploads` with `{name, offset, data_b64, done}`. The first
+  chunk returns `upload_id`, to repeat in the next ones; the last returns `file.name`, to list in
+  `attachments: [{name}]` of the message. Keep chunks at 512 KB: calls over the device link are
+  limited to 1 MB. `max_upload_bytes` in `/agent/info` tells that a peer supports this.
+
 ## Container engines
 
 `container_engine` picks the engine: `auto` (default: Docker, then Podman, then nerdctl, first
@@ -34,10 +50,12 @@ Settings, General, "Container runtime", and also apply to the icell started from
 Detection searches `PATH` and the standard install folders (Docker Desktop, Podman Desktop,
 Rancher Desktop, Homebrew, `~/.docker/bin`, …), so a peer started before the engine was
 installed, or from a shortcut with a short `PATH`, still finds it. The CLI's folder and the
-engine's helper folders are prepended to the child `PATH`: Docker Desktop's `docker.exe` on
-Windows re-executes `com.docker.cli.exe` and otherwise fails with
-`exec: "com.docker.cli.exe": executable file not found in %PATH%`. As a last resort the
-Docker Desktop CLI `com.docker.cli.exe` itself is used. Podman is probed with `podman info`
+engine's helper folders are prepended to the child `PATH`: old versions of
+Docker Desktop have a `docker.exe` that runs `com.docker.cli.exe` from `PATH`. Since 4.32 `docker.exe`
+is the real CLI. An update can leave the old one behind without its other half: it then fails with
+`exec: "com.docker.cli.exe": executable file not found in %PATH%`, in a terminal too, and Docker
+Desktop needs a repair. On Windows the peer also reads the current `PATH` and Docker Desktop's
+folder from the registry, and tries every `docker.exe` it finds. Podman is probed with `podman info`
 (so a stopped Podman machine is reported) and gets `--userns=keep-id` with `run_as_host_user`.
 The result is cached and probed again when settings change, when `/info` is called, or when a
 container fails to start.
@@ -384,7 +402,7 @@ for object detection, OCR and image questions, or to private networks the user a
 
 `<data_dir>` = `MTRXAI_AGENT_DATA_DIR` or the folder of the client config.
 `agent_harness.json` (0600: config, paired devices, remotes), `agent_sessions/`,
-`agent_schedules.json`, `agent_link.key`, `skills/`.
+`agent_uploads/`, `agent_schedules.json`, `agent_link.key`, `skills/`.
 
 ## Tests
 
@@ -394,6 +412,7 @@ for object detection, OCR and image questions, or to private networks the user a
   `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
+- Attached files, on the host and in Docker when available: `cargo test -p peer-tests --test agent_uploads`
 - User preferences, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`
 - Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):
   `cargo test -p peer-tests --test agent_keep_awake`
