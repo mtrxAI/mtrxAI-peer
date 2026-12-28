@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- Phone app layout: the top bar and the menu no longer sit under the status bar, and a chat reply with a table or code no longer pushes the page wider than the screen (cut-off text and Send/Stop button). Wide tables scroll sideways on their own.
 - Reloading the dashboard, or going back to it, no longer fails with a 404: the app stays on its own address and keeps the phone layout. Old `/ui/#/...` links open the same page.
 - Agents on Android no longer look for Docker or Podman, which cannot exist there: sessions run directly on the phone, only inside the agents' own folder, and the container, image and network options are hidden. File tools refuse paths outside the session's folders.
 - Removed the extra empty band above the first card on every dashboard tab (hidden `x-show` siblings no longer add a top margin).

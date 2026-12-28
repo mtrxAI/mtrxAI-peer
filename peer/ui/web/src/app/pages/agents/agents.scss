@@ -67,7 +67,7 @@ textarea.code { width: 100%; box-sizing: border-box; resize: none; }
 .working { display: flex; align-items: center; gap: 8px; }
 .dotp { width: 8px; height: 8px; border-radius: 50%; background: var(--app-info); animation: pulse 1.2s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
-.composer { padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 4px; max-width: 920px; width: 100%; margin: 0 auto; box-sizing: border-box; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.composer { padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 4px; max-width: 920px; width: 100%; margin: 0 auto; box-sizing: border-box; padding-bottom: max(12px, var(--safe-bottom)); }
 .box { display: flex; align-items: flex-end; gap: 6px; background: var(--app-card); border: 1px solid var(--app-border); border-radius: 22px; padding: 4px 6px; }
 .box:focus-within { border-color: var(--mat-sys-primary); }
 .box textarea { flex: 1; resize: none; border: 0; outline: none; background: none; color: inherit; font: var(--mat-sys-body-large); padding: 10px 0; max-height: 180px; field-sizing: content; }
