@@ -4,16 +4,14 @@ use uuid::Uuid;
 
 pub const CLIENT_CONFIG_PATH: &str = "client_config.json";
 pub const LEGACY_PEER_CONFIG_PATH: &str = "peer_config.json";
-pub const DEFAULT_PUBLIC_CLUSTER: &str = "europe";
+pub const DEFAULT_PUBLIC_CLUSTER: &str = "Public";
 
-pub const PUBLIC_CONTINENTS: &[&str] = &[
-    "africa",
-    "americas",
-    "antarctica",
-    "asia",
-    "europe",
-    "oceania",
-];
+/// The service that created a cluster.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClusterCreator {
+    pub service_id: String,
+    pub service_name: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClusterMembership {
@@ -44,6 +42,17 @@ pub struct ClusterMembership {
     pub schedule_start: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule_end: Option<String>,
+    /// Service that created the cluster, as recorded by the lobby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<ClusterCreator>,
+}
+
+/// Whether this peer's service created the cluster, and so may change its rules.
+pub fn owns_cluster(config: &ClientConfig, cluster: &ClusterMembership) -> bool {
+    cluster
+        .created_by
+        .as_ref()
+        .is_some_and(|c| config.service_id.as_deref() == Some(c.service_id.as_str()))
 }
 
 pub fn cluster_accepts_jobs(cluster: &ClusterMembership) -> bool {
@@ -560,6 +569,8 @@ pub struct ClusterResponse {
     pub require_e2ee: Option<bool>,
     #[serde(default)]
     pub required_attestation_flags: Option<u64>,
+    #[serde(default)]
+    pub created_by: Option<ClusterCreator>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -567,7 +578,11 @@ pub struct PublicClusterView {
     #[serde(rename = "cluster_id", alias = "room_id")]
     pub cluster_id: Uuid,
     pub name: Option<String>,
-    pub continent: Option<String>,
+    pub visibility: String,
+    pub password_protected: bool,
+    pub required_attestation_flags: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<ClusterCreator>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -576,9 +591,26 @@ pub struct ClusterListView {
     pub cluster_id: Uuid,
     pub name: Option<String>,
     pub visibility: String,
-    pub continent: Option<String>,
     pub password_protected: bool,
     pub required_attestation_flags: u64,
+    #[serde(default)]
+    pub created_by: Option<ClusterCreator>,
+    /// Set on a retired public cluster: joining it leads to this one.
+    #[serde(default)]
+    pub merged_into: Option<Uuid>,
+}
+
+impl From<ClusterListView> for PublicClusterView {
+    fn from(c: ClusterListView) -> Self {
+        Self {
+            cluster_id: c.cluster_id,
+            name: c.name,
+            visibility: c.visibility,
+            password_protected: c.password_protected,
+            required_attestation_flags: c.required_attestation_flags,
+            created_by: c.created_by,
+        }
+    }
 }
 
 pub fn client_config_path() -> String {
@@ -846,14 +878,7 @@ pub async fn list_public_clusters(
     lobby_host: &str,
 ) -> anyhow::Result<Vec<PublicClusterView>> {
     let clusters = list_clusters_with_lobby(http_client, lobby_host, None, None).await?;
-    Ok(clusters
-        .into_iter()
-        .map(|c| PublicClusterView {
-            cluster_id: c.cluster_id,
-            name: c.name,
-            continent: c.continent,
-        })
-        .collect())
+    Ok(clusters.into_iter().map(Into::into).collect())
 }
 
 /// List clusters visible to the caller: public only, or public + peer-private when `peer_auth` is sent.
@@ -902,7 +927,7 @@ pub async fn create_cluster_with_lobby(
     lobby_host: &str,
     name: Option<&str>,
     visibility: &str,
-    created_by_peer_id: Option<&str>,
+    creator: Option<&mtrxai_attestation::peer_auth::PeerAuthProof>,
     password: Option<&str>,
     required_attestation_flags: Option<u64>,
 ) -> anyhow::Result<ClusterResponse> {
@@ -910,7 +935,8 @@ pub async fn create_cluster_with_lobby(
     let mut body = serde_json::json!({
         "name": name.filter(|s| !s.trim().is_empty()),
         "visibility": visibility,
-        "created_by_peer_id": created_by_peer_id.and_then(|id| Uuid::parse_str(id).ok()),
+        "created_by_peer_id": creator.map(|c| &c.peer_id),
+        "peer_auth": creator,
         "password": password.filter(|s| !s.trim().is_empty()),
     });
     if let Some(flags) = required_attestation_flags {
@@ -921,6 +947,44 @@ pub async fn create_cluster_with_lobby(
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         anyhow::bail!("Cluster creation failed ({}): {}", status, text);
+    }
+    Ok(resp.json().await?)
+}
+
+/// Ask the lobby to change the attestation rule of a cluster this peer's service created.
+pub async fn update_cluster_rules_with_lobby(
+    http_client: &reqwest::Client,
+    lobby_host: &str,
+    tx_store: &crate::tx_db::TxStore,
+    cluster_id: &str,
+    peer_id: &str,
+    flags: u64,
+) -> anyhow::Result<ClusterResponse> {
+    let cluster_uuid = Uuid::parse_str(cluster_id)?;
+    let peer_uuid = Uuid::parse_str(peer_id)?;
+    let store = tx_store.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        crate::security::load_or_create_peer_signing_key(&store)
+    })
+    .await??;
+    let timestamp = chrono::Utc::now().timestamp();
+    let message = format!("mtrxai-cluster-rules-v1|{cluster_uuid}|{flags}|{peer_uuid}|{timestamp}");
+    let url =
+        crate::lobby_url::lobby_api_url(lobby_host, &format!("/api/clusters/{cluster_uuid}/rules"));
+    let resp = http_client
+        .post(&url)
+        .json(&serde_json::json!({
+            "required_attestation_flags": flags,
+            "peer_id": peer_uuid,
+            "timestamp": timestamp,
+            "signature": mtrxai_attestation::peer_auth::sign_peer_message(&key, message.as_bytes()),
+        }))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("Cluster rule change failed ({status}): {text}");
     }
     Ok(resp.json().await?)
 }
@@ -1311,6 +1375,8 @@ pub fn upsert_cluster(config: &mut ClientConfig, cluster: ClusterMembership) {
         if cluster.visibility.is_some() {
             existing.visibility = cluster.visibility;
         }
+        existing.required_attestation_flags = cluster.required_attestation_flags;
+        existing.created_by = cluster.created_by;
         return;
     }
     config.clusters.push(cluster);
@@ -1362,7 +1428,45 @@ pub fn membership_from_response(
         schedule_enabled: None,
         schedule_start: None,
         schedule_end: None,
+        created_by: resp.created_by.clone(),
     }
+}
+
+/// Update the membership `cluster_id` with what the lobby answered. The answer may name another
+/// cluster, when a public cluster was merged into it: every reference then moves there (the
+/// membership, and the settings that name the cluster). Returns whether anything changed.
+pub fn apply_lobby_cluster(
+    config: &mut ClientConfig,
+    cluster_id: &str,
+    resp: &ClusterResponse,
+) -> anyhow::Result<bool> {
+    let Some(before) = find_cluster(config, cluster_id).cloned() else {
+        return Ok(false);
+    };
+    let new_id = resp.cluster_id.to_string();
+    let moved = new_id != cluster_id;
+    if moved {
+        let raw = serde_json::to_string(&*config)?;
+        let mut updated: ClientConfig = serde_json::from_str(&raw.replace(cluster_id, &new_id))?;
+        // Legacy fields that are read but not written back.
+        updated.cluster = config.cluster.take();
+        updated.llm_backend = config.llm_backend.take();
+        updated.llm_url = config.llm_url.take();
+        let mut seen = false;
+        updated
+            .clusters
+            .retain(|c| c.cluster_id != new_id || !std::mem::replace(&mut seen, true));
+        *config = updated;
+    }
+    let Some(cluster) = find_cluster_mut(config, &new_id) else {
+        return Ok(moved);
+    };
+    if resp.name.is_some() {
+        cluster.name = resp.name.clone();
+    }
+    cluster.required_attestation_flags = resp.required_attestation_flags;
+    cluster.created_by = resp.created_by.clone();
+    Ok(moved || *cluster != before)
 }
 
 pub fn upsert_swarm(config: &mut ClientConfig, swarm: SwarmMembership) {
@@ -1418,17 +1522,25 @@ pub fn find_swarm_mut<'a>(
     config.swarms.iter_mut().find(|s| s.swarm_id == swarm_id)
 }
 
-pub fn create_swarm_membership(name: Option<String>, p2p_token: Option<String>) -> SwarmMembership {
+/// A swarm that requires `required_flags` carries that in its token (see `attestation_rules`).
+pub fn create_swarm_membership(
+    name: Option<String>,
+    p2p_token: Option<String>,
+    required_flags: u64,
+) -> SwarmMembership {
+    let secret = p2p_token.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let p2p_token = crate::attestation_rules::token_with_flags(&secret, required_flags);
+    let flags = crate::attestation_rules::flags_in_token(&p2p_token);
     SwarmMembership {
         swarm_id: Uuid::new_v4().to_string(),
         name,
-        p2p_token: p2p_token.unwrap_or_else(|| Uuid::new_v4().to_string()),
+        p2p_token,
         bootnodes: default_bootnodes_from_env(),
         accepting_jobs: Some(true),
         connected: Some(true),
         require_e2ee: None,
         require_tee: None,
-        required_attestation_flags: None,
+        required_attestation_flags: (flags != 0).then_some(flags),
         schedule_enabled: None,
         schedule_start: None,
         schedule_end: None,
@@ -1467,5 +1579,60 @@ mod service_credentials_tests {
             Some(v) => std::env::set_var("MTRXAI_SERVICE_PASSWORD", v),
             None => std::env::remove_var("MTRXAI_SERVICE_PASSWORD"),
         }
+    }
+}
+
+#[cfg(test)]
+mod lobby_cluster_tests {
+    use super::*;
+
+    fn answer(id: &str, name: &str, flags: u64) -> ClusterResponse {
+        serde_json::from_value(serde_json::json!({
+            "cluster_id": id,
+            "name": name,
+            "visibility": "public",
+            "required_attestation_flags": flags,
+            "created_by": {"service_id": "svc-1", "service_name": "acme"},
+        }))
+        .unwrap()
+    }
+
+    const OLD: &str = "c0000002-0000-4000-8000-000000000001";
+    const PUBLIC: &str = "c0000001-0000-4000-8000-000000000001";
+
+    #[test]
+    fn a_merged_public_cluster_moves_to_the_new_one_once() {
+        let mut cfg = ClientConfig {
+            service_id: Some("svc-1".into()),
+            llm_url: Some("http://kept".into()),
+            ..ClientConfig::default()
+        };
+        for (id, name) in [(OLD, "Europe"), (PUBLIC, "Planet Heart")] {
+            upsert_cluster(
+                &mut cfg,
+                membership_from_response(&answer(id, name, 0), None),
+            );
+        }
+        assert!(apply_lobby_cluster(&mut cfg, OLD, &answer(PUBLIC, "Public", 1)).unwrap());
+        assert_eq!(cfg.clusters.len(), 1);
+        let cluster = &cfg.clusters[0];
+        assert_eq!(cluster.cluster_id, PUBLIC);
+        assert_eq!(cluster.name.as_deref(), Some("Public"));
+        assert_eq!(cluster.required_attestation_flags, Some(1));
+        assert!(owns_cluster(&cfg, cluster));
+        assert_eq!(cfg.llm_url.as_deref(), Some("http://kept"));
+        // Nothing left to change; the old membership is gone.
+        assert!(!apply_lobby_cluster(&mut cfg, PUBLIC, &answer(PUBLIC, "Public", 1)).unwrap());
+        assert!(!apply_lobby_cluster(&mut cfg, OLD, &answer(PUBLIC, "Public", 1)).unwrap());
+    }
+
+    #[test]
+    fn joining_a_swarm_reads_its_rule_from_the_token() {
+        let created = create_swarm_membership(None, Some("secret".into()), 3);
+        let joined = create_swarm_membership(None, Some(created.p2p_token.clone()), 0);
+        assert_eq!(joined.p2p_token, created.p2p_token);
+        assert_eq!(joined.required_attestation_flags, Some(3));
+        let open = create_swarm_membership(None, None, 0);
+        assert_eq!(open.required_attestation_flags, None);
     }
 }

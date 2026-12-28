@@ -204,13 +204,6 @@ async fn send_proxy_response_chunk(
     Ok(())
 }
 
-fn peer_connection_allowed(allow_unattested_peers: bool, peer_flags: u64) -> bool {
-    if allow_unattested_peers {
-        return true;
-    }
-    (peer_flags & mtrxai_attestation::ATTESTATION_MTRXAI_BUILD) != 0
-}
-
 /// Messages sent over the WebRTC data channel for remote LLM chat protocol
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -663,6 +656,33 @@ impl WebRTCManager {
             .unwrap_or(false)
     }
 
+    async fn rules(&self) -> crate::attestation_rules::Rules {
+        let cfg = self.proxy_state.client_config.read().await;
+        crate::attestation_rules::cluster_rules(&cfg, &self.cluster_id)
+    }
+
+    /// Attestation flags the lobby last gave for a peer.
+    async fn known_flags(&self, peer_id: &str) -> u64 {
+        self.peer_attestation_hints
+            .lock()
+            .await
+            .get(peer_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Close sessions with peers the current rules no longer accept.
+    async fn close_refused_sessions(&self) {
+        let rules = self.rules().await;
+        let peers: Vec<String> = self.peers.lock().await.keys().cloned().collect();
+        for peer in peers {
+            if !rules.accepts_peer(self.known_flags(&peer).await) {
+                println!("🛡️ Closing session with '{peer}': it is not attested");
+                self.close_peer_connection(&peer).await;
+            }
+        }
+    }
+
     async fn close_peer_connection(&self, peer_id: &str) {
         self.negotiating_peers.lock().await.remove(peer_id);
         let ps_arc = {
@@ -828,6 +848,9 @@ impl WebRTCManager {
                     } else {
                         prev_errors.get(&r.cluster_id).cloned().flatten()
                     },
+                    required_attestation_flags: r.required_attestation_flags.unwrap_or(0),
+                    created_by: r.created_by.clone(),
+                    owned: crate::client_config::owns_cluster(&cfg, &r),
                 }
             })
             .collect();
@@ -1118,6 +1141,18 @@ impl WebRTCManager {
                                     "⚠️ Lobby closed WebSocket for cluster {}: {} ({})",
                                     shared_self.cluster_id, frame.code, frame.reason
                                 );
+                                // Shown on the dashboard, for example when attestation is required.
+                                if !frame.reason.is_empty() {
+                                    let mut state = shared_self.shared_state.lock().await;
+                                    if let Some(cluster) = state
+                                        .clusters
+                                        .iter_mut()
+                                        .find(|c| c.cluster_id == shared_self.cluster_id)
+                                    {
+                                        cluster.last_error =
+                                            Some(format!("Refused by the lobby: {}", frame.reason));
+                                    }
+                                }
                             } else {
                                 eprintln!(
                                     "⚠️ Lobby closed WebSocket for cluster {}",
@@ -1140,6 +1175,7 @@ impl WebRTCManager {
                 }
                 _ = poll_interval.tick() => {
                     let manager = shared_self.clone();
+                    manager.close_refused_sessions().await;
                     match manager.poll_and_advertise(false).await {
                         Ok(()) => {}
                         Err(e) if ws_send_disconnected(&e) => {
@@ -1301,6 +1337,17 @@ impl WebRTCManager {
                 .incoming_connection_offers
                 .retain(|o| o.req_id != req_id);
         }
+        let advert = crate::sealed_cell::local_advert(&self.proxy_state).await;
+        let accept = accept && {
+            let ok = self.rules().await.accepts_cell(advert.as_ref());
+            if !ok {
+                println!(
+                    "🛡️ Declined connect offer: cluster {} requires an attested icell",
+                    self.cluster_id
+                );
+            }
+            ok
+        };
         if accept {
             if let (Some(requester), Some(model)) = (requester_peer_id, model) {
                 self.grant_connection_allowance(&req_id, &requester, &model)
@@ -1310,9 +1357,7 @@ impl WebRTCManager {
         // On accept, hand the requester our inference cell's key (via the lobby) so it can
         // encrypt to the cell instead of to this peer.
         let cell_e2ee = if accept {
-            crate::sealed_cell::local_advert(&self.proxy_state)
-                .await
-                .and_then(|advert| serde_json::to_value(advert).ok())
+            advert.and_then(|advert| serde_json::to_value(advert).ok())
         } else {
             None
         };
@@ -1421,17 +1466,23 @@ impl WebRTCManager {
                     .await;
                 return Ok(());
             }
+            if !self
+                .rules()
+                .await
+                .accepts_peer(self.known_flags(peer).await)
+            {
+                let _ = cmd
+                    .response_tx
+                    .send(Err("Provider is not attested".to_string()))
+                    .await;
+                return Ok(());
+            }
             peer.clone()
         } else {
             match self.request_brokered_peer(&cmd.model).await {
                 Ok((peer, req_id, provider_flags)) => {
-                    let allow_unattested = self
-                        .proxy_state
-                        .client_config
-                        .read()
-                        .await
-                        .allow_unattested_peers;
-                    if !peer_connection_allowed(allow_unattested, provider_flags) {
+                    let rules = self.rules().await;
+                    if !rules.accepts_peer(provider_flags) {
                         let _ = cmd
                             .response_tx
                             .send(Err("Provider is not attested".to_string()))
@@ -1473,7 +1524,7 @@ impl WebRTCManager {
             .get(target_peer)
             .cloned();
         let Some(prepared) = crate::sealed_cell::prepare_outbound(
-            crate::sealed_cell::policy(),
+            self.rules().await.seal_policy(),
             target_peer,
             advert.as_ref(),
             &cmd.path,
@@ -1508,7 +1559,7 @@ impl WebRTCManager {
             .await
             .get(&target_peer)
             .cloned();
-        let seal_policy = crate::sealed_cell::policy();
+        let seal_policy = self.rules().await.seal_policy();
         match crate::cell_attest::gate(seal_policy, &target_peer, advert.as_ref(), &cmd.body) {
             Err(e) => {
                 let _ = cmd.response_tx.send(Err(e)).await;
@@ -1912,15 +1963,18 @@ impl WebRTCManager {
                     let mut state = self.shared_state.lock().await;
                     state.my_id = name.clone();
                 }
-                if let Some(flags) = required_attestation_flags {
+                {
+                    // The lobby leaves the field out when nothing is required.
+                    let flags = required_attestation_flags.filter(|f| *f != 0);
                     let mut cfg = self.proxy_state.client_config.write().await;
                     if let Some(cluster) =
                         crate::client_config::find_cluster_mut(&mut cfg, &cluster_id)
                     {
-                        cluster.required_attestation_flags = Some(flags);
+                        cluster.required_attestation_flags = flags;
                     }
                     let _ = crate::client_config::save_client_config(&cfg);
                 }
+                self.close_refused_sessions().await;
                 if let Some(servers) = ice_servers {
                     if !servers.is_empty() {
                         self.proxy_state.set_ice_servers(servers.clone()).await;
@@ -2027,13 +2081,8 @@ impl WebRTCManager {
                         {
                             if let Some(peer) = provider_peer {
                                 let flags = provider_attestation_flags.unwrap_or(0);
-                                let allow_unattested = self
-                                    .proxy_state
-                                    .client_config
-                                    .read()
-                                    .await
-                                    .allow_unattested_peers;
-                                if !peer_connection_allowed(allow_unattested, flags) {
+                                let rules = self.rules().await;
+                                if !rules.accepts_peer(flags) {
                                     let _ = tx.send(Err("Provider is not attested".to_string()));
                                 } else {
                                     self.peer_attestation_hints
@@ -2073,12 +2122,7 @@ impl WebRTCManager {
                     .await
                     .insert(requested_by.clone(), requester_flags);
                 println!("📥 Connect offer: model={model} req_id={req_id} from={requested_by}");
-                let allow_unattested = self
-                    .proxy_state
-                    .client_config
-                    .read()
-                    .await
-                    .allow_unattested_peers;
+                let rules = self.rules().await;
                 let auto_approve = self
                     .proxy_state
                     .client_config
@@ -2086,7 +2130,7 @@ impl WebRTCManager {
                     .await
                     .auto_approve_inference_connections;
                 let accepts_jobs = self.cluster_accepts_jobs_now().await;
-                let attestation_ok = peer_connection_allowed(allow_unattested, requester_flags);
+                let attestation_ok = rules.accepts_peer(requester_flags);
 
                 if auto_approve {
                     let accept = accepts_jobs && attestation_ok;
@@ -2297,20 +2341,9 @@ impl WebRTCManager {
                         );
                         return Ok(());
                     }
-                    let requester_flags = self
-                        .peer_attestation_hints
-                        .lock()
-                        .await
-                        .get(&from)
-                        .copied()
-                        .unwrap_or(0);
-                    let allow_unattested = self
-                        .proxy_state
-                        .client_config
-                        .read()
-                        .await
-                        .allow_unattested_peers;
-                    if !peer_connection_allowed(allow_unattested, requester_flags) {
+                    let requester_flags = self.known_flags(&from).await;
+                    let rules = self.rules().await;
+                    if !rules.accepts_peer(requester_flags) {
                         println!(
                             "🛡️ Rejected offer from '{}' — requester is not attested",
                             from

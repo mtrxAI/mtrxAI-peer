@@ -129,6 +129,8 @@ pub struct ProxyState {
     pub agent_debug: Arc<Mutex<AgentDebugSnapshot>>,
     pub client_config: Arc<tokio::sync::RwLock<ClientConfig>>,
     pub lobby_host: String,
+    /// What the lobby says about swarm peers (key, attestation).
+    pub swarm_directory: Arc<crate::swarm_identity::Directory>,
     pub proxy_port: u16,
     pub proxy_bind: String,
     pub runtime_event_tx: RuntimeEventTx,
@@ -170,10 +172,15 @@ impl ProxyState {
         let ollama_http_client = crate::lobby_url::build_ollama_http_client(insecure_tls)
             .unwrap_or_else(|_| reqwest::Client::new());
         let ollama_http_client = Arc::new(tokio::sync::RwLock::new(ollama_http_client));
+        let http_client =
+            crate::lobby_url::build_lobby_http_client().unwrap_or_else(|_| reqwest::Client::new());
         Self {
             llm_registry: RegistryHandle::new(ollama_http_client.clone(), tx_store.clone()),
-            http_client: crate::lobby_url::build_lobby_http_client()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            swarm_directory: Arc::new(crate::swarm_identity::Directory::new(
+                http_client.clone(),
+                &lobby_host,
+            )),
+            http_client,
             ollama_http_client,
             shared_state,
             agent_debug: Arc::new(Mutex::new(AgentDebugSnapshot::default())),

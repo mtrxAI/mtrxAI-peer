@@ -166,13 +166,15 @@ curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
 
 ## 3. Join clusters
 
-A cluster is the group of peers that can see each other's advertised models and route inference to each other. You can belong to more than one. Public clusters are created by the lobby operator (continent rooms such as `europe`). This client can create **private** clusters only.
+A cluster is the group of peers that can see each other's advertised models and route inference to each other. You can belong to more than one. The lobby has one default public cluster, **Public**; this client can create **private** clusters only. The dashboard shows which service created each cluster.
+
+**Who is accepted.** A cluster or swarm can require attested peers (official mtrxAI builds) and attested icells to serve models. Where it does, nobody else is accepted, whatever your settings are. Where it does not, your own **Allow unattested peers** setting decides; it is off by default. The Public cluster requires both. The service that created a cluster can change its rule at any time; a swarm's rule is part of its token and is fixed at creation. See [docs/ATTESTATION.md](docs/ATTESTATION.md#cluster-and-swarm-rules).
 
 ### In the dashboard
 
 After registration, join a public cluster by name, join a private cluster with its id and name, or create a private cluster and set a password. Connected clusters are remembered in `client_config.json` and rejoined on the next start.
 
-To enter a public cluster before the UI is up, set `MTRXAI_CLUSTER_NAME` (for example `europe`). `MTRXAI_ROOM_NAME` is the older name of the same variable.
+To enter a public cluster before the UI is up, set `MTRXAI_CLUSTER_NAME` (for example `Public`). `MTRXAI_ROOM_NAME` is the older name of the same variable.
 
 ### With the local API
 
@@ -183,7 +185,7 @@ curl http://127.0.0.1:11345/api/client/clusters/public
 # Join a public cluster by name
 curl -X POST http://127.0.0.1:11345/api/client/clusters/join \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"europe\"}"
+  -d "{\"name\":\"Public\"}"
 
 # Join a private cluster (id and name together)
 curl -X POST http://127.0.0.1:11345/api/client/clusters/join \

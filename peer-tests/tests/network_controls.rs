@@ -21,6 +21,7 @@ fn schedule_resolves_membership_override() {
             schedule_enabled: Some(true),
             schedule_start: Some("10:00".into()),
             schedule_end: Some("16:00".into()),
+            created_by: None,
         }],
         ..ClientConfig::default()
     };

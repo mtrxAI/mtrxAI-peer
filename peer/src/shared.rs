@@ -163,6 +163,12 @@ pub struct ClusterStatus {
     /// Last cluster WebSocket / pre-connect failure (cleared when lobby_connected).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What the cluster requires of its peers (`mtrxai_attestation` bits, 0 = up to the user).
+    pub required_attestation_flags: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::client_config::ClusterCreator>,
+    /// This peer's service created the cluster and may change its rules.
+    pub owned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,6 +190,8 @@ pub struct SwarmStatus {
     pub schedule_next_transition_at: Option<u64>,
     pub schedule_inside_window: bool,
     pub thermal_paused: bool,
+    /// What the swarm requires of its peers (`mtrxai_attestation` bits, 0 = up to the user).
+    pub required_attestation_flags: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

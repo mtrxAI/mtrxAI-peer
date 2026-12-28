@@ -934,10 +934,10 @@
         </template>
 
         <div x-show="lobbyConfig.peer_registration === 'open' || reg.registered === true" class="space-y-3">
-          <label class="block text-sm text-slate-300">Default public cluster (continent)</label>
+          <label class="block text-sm text-slate-300">Default public cluster</label>
           <select x-model="reg.clusterName" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white">
             <template x-for="c in (publicClusters.length ? publicClusters : fallbackPublicClusters)" :key="c.name">
-              <option :value="c.name" x-text="displayClusterName(c.continent || c.name) + ' (' + displayClusterName(c.name) + ')'"></option>
+              <option :value="c.name" x-text="displayClusterName(c.name)"></option>
             </template>
           </select>
           <p class="text-xs text-slate-500">Public clusters are visible to everyone. You can join additional clusters after setup.</p>
@@ -961,7 +961,7 @@
       <!-- Step 2: clusters -->
       <section x-show="!setup.complete && setup.step === 2" class="max-w-lg mx-auto space-y-6">
         <h2 class="text-lg font-semibold text-white">Clusters</h2>
-        <p class="text-sm text-slate-400">Join public continent clusters or add private clusters. You can belong to multiple clusters simultaneously.</p>
+        <p class="text-sm text-slate-400">Join the public cluster or add private clusters. You can belong to multiple clusters simultaneously.</p>
 
         <div class="flex gap-2 flex-wrap">
           <button @click="clusters.mode = 'public'" :class="clusters.mode === 'public' ? 'bg-blue-500' : 'bg-slate-800'"
@@ -976,7 +976,7 @@
           <label class="block text-sm text-slate-300">Public cluster</label>
           <select x-model="clusters.publicName" class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white">
             <template x-for="c in publicClusters" :key="c.cluster_id">
-              <option :value="c.name" x-text="displayClusterName(c.continent || 'public') + ' — ' + displayClusterName(c.name)"></option>
+              <option :value="c.name" x-text="displayClusterName(c.name)"></option>
             </template>
           </select>
           <label class="block text-sm text-slate-300">Password <span class="text-slate-500">(if required)</span></label>
@@ -3345,16 +3345,11 @@
         subtitle: 'Loading…',
         publicClusters: [],
         fallbackPublicClusters: [
-          { name: 'africa', continent: 'africa' },
-          { name: 'americas', continent: 'americas' },
-          { name: 'antarctica', continent: 'antarctica' },
-          { name: 'asia', continent: 'asia' },
-          { name: 'europe', continent: 'europe' },
-          { name: 'oceania', continent: 'oceania' },
+          { name: 'Public' },
         ],
-        reg: { hasService: null, registered: null, peerId: '', serviceName: '', servicePassword: '', contactEmail: '', betaEmail: '', acceptTerms: false, clusterName: 'europe', p2pMode: 'cluster', loading: false, error: '', result: null, betaResult: null },
+        reg: { hasService: null, registered: null, peerId: '', serviceName: '', servicePassword: '', contactEmail: '', betaEmail: '', acceptTerms: false, clusterName: 'Public', p2pMode: 'cluster', loading: false, error: '', result: null, betaResult: null },
         lobbyConfig: { peer_registration: 'open' },
-        clusters: { mode: 'public', createName: '', createPassword: '', requireAttestedBuilds: false, publicName: 'europe', publicPassword: '', privateName: '', privateId: '', privatePassword: '', list: [], loading: false, error: '', lastCreated: '', showPanel: false },
+        clusters: { mode: 'public', createName: '', createPassword: '', requireAttestedBuilds: false, publicName: 'Public', publicPassword: '', privateName: '', privateId: '', privatePassword: '', list: [], loading: false, error: '', lastCreated: '', showPanel: false },
         swarms: { mode: 'join', joinToken: '', createName: '', list: [], loading: false, error: '', lastCreated: null, lastJoined: null, showPanel: false, swarmModelSearch: {} },
         llm: {
           servers: [], scanning: false, error: '',
@@ -5088,7 +5083,7 @@
         },
 
         displayClusterName(name) {
-          if (!name || name === '/') return 'Planet Heart';
+          if (!name || name === '/') return 'Public';
           return name;
         },
 
@@ -5784,7 +5779,7 @@
                   peer_id: (this.reg.peerId || '').trim() || null,
                   service_name: (this.reg.serviceName || '').trim(),
                   service_password: (this.reg.servicePassword || '').trim(),
-                  cluster_name: (this.reg.clusterName || 'europe').trim(),
+                  cluster_name: (this.reg.clusterName || 'Public').trim(),
                 }
               : {
                   has_existing_service: this.reg.hasService === true,
@@ -5792,7 +5787,7 @@
                   service_password: (this.reg.servicePassword || '').trim(),
                   contact_email: this.reg.hasService === false ? (this.reg.contactEmail || '').trim() : null,
                   terms_accepted: this.reg.acceptTerms,
-                  cluster_name: (this.reg.clusterName || 'europe').trim(),
+                  cluster_name: (this.reg.clusterName || 'Public').trim(),
                 };
             const r = await fetch('/api/client/register', {
               method: 'POST',

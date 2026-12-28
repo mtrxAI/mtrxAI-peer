@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::client_config::{
     apply_register_response, beta_signup_with_lobby, create_cluster_with_lobby,
     create_swarm_membership, ensure_p2p_mode_for_swarms, fetch_lobby_config, fetch_service_credits,
-    find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
+    find_cluster, find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
     is_inference_cell_kind, is_invite_only_registration, join_cluster_with_lobby,
     join_private_cluster, join_public_cluster_by_name, list_clusters_with_lobby,
     membership_from_response, register_with_lobby, remove_cluster,
@@ -62,6 +62,10 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/clusters/create", post(post_cluster_create))
         .route("/api/client/clusters/join", post(post_cluster_join))
         .route("/api/client/clusters/:cluster_id", delete(delete_cluster))
+        .route(
+            "/api/client/clusters/:cluster_id/rules",
+            put(put_cluster_rules),
+        )
         .route(
             "/api/client/clusters/:cluster_id/disconnect",
             post(post_cluster_disconnect),
@@ -604,11 +608,8 @@ async fn get_public_clusters(
         Json(
             clusters
                 .into_iter()
-                .map(|c| PublicClusterView {
-                    cluster_id: c.cluster_id,
-                    name: c.name,
-                    continent: c.continent,
-                })
+                .filter(|c| c.merged_into.is_none())
+                .map(Into::into)
                 .collect(),
         )
     })
@@ -658,12 +659,17 @@ async fn post_cluster_create(
             "public clusters can only be created via admin API".to_string(),
         ));
     }
+    check_settable_flags(body.required_attestation_flags)?;
+    // Signed, so that the lobby can record which service created the cluster.
+    let creator = crate::security::build_peer_auth_proof_async(&state.tx_store, &peer_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let resp = create_cluster_with_lobby(
         &state.http_client,
         &lobby_host,
         body.name.as_deref(),
         visibility,
-        Some(peer_id.as_str()),
+        Some(&creator),
         body.password.as_deref(),
         body.required_attestation_flags,
     )
@@ -683,6 +689,69 @@ async fn post_cluster_create(
         name: membership.name,
         visibility: membership.visibility,
     }))
+}
+
+fn check_settable_flags(flags: Option<u64>) -> Result<(), (StatusCode, String)> {
+    if flags.unwrap_or(0) & !crate::attestation_rules::SETTABLE_FLAGS != 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "unsupported attestation requirement".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ClusterRulesBody {
+    required_attestation_flags: u64,
+}
+
+/// Change who a cluster accepts. The lobby only allows it to the service that created it.
+async fn put_cluster_rules(
+    State(state): State<ProxyState>,
+    Path(cluster_id): Path<String>,
+    Json(body): Json<ClusterRulesBody>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let flags = body.required_attestation_flags;
+    check_settable_flags(Some(flags))?;
+    let peer_id = {
+        let cfg = state.client_config.read().await;
+        if find_cluster(&cfg, &cluster_id).is_none() {
+            return Err((StatusCode::NOT_FOUND, "cluster not found".to_string()));
+        }
+        cfg.peer_id
+            .clone()
+            .ok_or((StatusCode::BAD_REQUEST, "peer not registered".to_string()))?
+    };
+    let resp = crate::client_config::update_cluster_rules_with_lobby(
+        &state.http_client,
+        &state.lobby_host,
+        &state.tx_store,
+        &cluster_id,
+        &peer_id,
+        flags,
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    {
+        let mut cfg = state.client_config.write().await;
+        crate::client_config::apply_lobby_cluster(&mut cfg, &cluster_id, &resp)
+            .and_then(|_| save_client_config(&cfg))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    // The cluster manager only refreshes the status once it has reconnected.
+    if let Some(cluster) = state
+        .shared_state
+        .lock()
+        .await
+        .clusters
+        .iter_mut()
+        .find(|c| c.cluster_id == cluster_id)
+    {
+        cluster.required_attestation_flags = flags;
+    }
+    notify_clusters_changed(&state).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -840,6 +909,9 @@ async fn get_swarms(State(state): State<ProxyState>) -> Json<SwarmsResponse> {
 struct CreateSwarmBody {
     name: Option<String>,
     p2p_token: Option<String>,
+    /// Attestation every member must have. It is part of the token, so it cannot change later.
+    #[serde(default)]
+    required_attestation_flags: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -863,7 +935,12 @@ async fn post_swarm_create(
     State(state): State<ProxyState>,
     Json(body): Json<CreateSwarmBody>,
 ) -> Result<Json<SwarmActionResponse>, (StatusCode, String)> {
-    let membership = create_swarm_membership(body.name, body.p2p_token);
+    check_settable_flags(body.required_attestation_flags)?;
+    let membership = create_swarm_membership(
+        body.name,
+        body.p2p_token,
+        body.required_attestation_flags.unwrap_or(0),
+    );
     {
         let mut cfg = state.client_config.write().await;
         upsert_swarm(&mut cfg, membership.clone());
@@ -912,7 +989,7 @@ async fn post_swarm_join(
             entry.clone()
         } else {
             let mut membership =
-                create_swarm_membership(body.name.clone(), Some(token.to_string()));
+                create_swarm_membership(body.name.clone(), Some(token.to_string()), 0);
             membership.bootnodes = body.bootnodes.clone();
             if membership.bootnodes.is_empty() {
                 membership.bootnodes =

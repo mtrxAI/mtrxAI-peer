@@ -37,15 +37,14 @@ Defined in [`mtrxai-attestation`](../../mtrxAI-common/mtrxai-attestation/src/lib
 | Bit | Constant | Value | Meaning | Status |
 |-----|----------|-------|---------|--------|
 | 0 | `ATTESTATION_MTRXAI_BUILD` | `1 << 0` (`1`) | Official **peer** binary: SHA-256 matches the lobby allowlist; Ed25519 proof over a one-time challenge | **Implemented** |
-| 1 | `ATTESTATION_LLM_SERVER` | `1 << 1` (`2`) | Official **inference backend** (intended: sealed **icell** image / measurement) | **Reserved** — constant exists; lobby does not set this bit yet |
+| 1 | `ATTESTATION_LLM_SERVER` | `1 << 1` (`2`) | Official **inference backend** (intended: sealed **icell** image / measurement) | **Implemented as a network rule**: consumers verify the cell's TPM evidence themselves. The lobby never sets this bit on a peer |
 | 2 | `ATTESTATION_TEE` | `1 << 2` (`4`) | GPU (and optional CPU) **confidential computing** evidence | **Reserved** on the lobby bitmask; client-side TEE ranking exists |
 
 `has_required_flags(peer, required)` is true when **every** bit in `required` is set on the peer. `required == 0` means “no policy” (any peer may join).
 
 ### UI and public clusters
 
-- Creating a cluster with **“Require attested client builds”** sends `required_attestation_flags = 1` (bit 0 only). See `peer/ui/v2/index.html`.
-- Migration [`002_attestation_policy.sql`](../../mtrxAI-server/server/migrations/002_attestation_policy.sql) sets bit `1` on **public** named clusters.
+- A cluster or swarm can require bits 0 and 1; see [Cluster and swarm rules](#cluster-and-swarm-rules).
 
 Combining bits (when LLM-server and TEE verification ship) is additive, for example `1 | 2 | 4 = 7`.
 
@@ -62,6 +61,24 @@ Flag bits are **lobby policy** (who may register / join / be selected). Separate
 See [`mtrxai-tee-attestation` `TeeTrustLevel`](../../mtrxAI-common/mtrxai-tee-attestation/src/gpu.rs) and [CONFIDENTIAL_INFERENCE.md](CONFIDENTIAL_INFERENCE.md).
 
 These two systems are **not fully unified** yet: a peer can gossip `tee_gpu` without the lobby `ATTESTATION_TEE` bit being set.
+
+### Cluster and swarm rules
+
+Every cluster and swarm has a `required_attestation_flags` value:
+
+| Value | Meaning |
+|-------|---------|
+| `0` | Nothing required. Each user's **Allow unattested peers** setting decides (`allow_unattested_peers`, `false` by default) |
+| bit 0 (`1`) | Only attested peers are accepted. The personal setting cannot loosen it |
+| bit 1 (`2`) | Prompts only go to icells that prove their identity with a TPM quote and the Linux IMA log. This wins over `MTRXAI_SEALED_INFERENCE`. Peers without such an icell can use the network but not serve models |
+
+**Clusters.** The lobby stores the rule and the service that created the cluster. It refuses the WebSocket of peers that do not meet bit 0, treats an accepted connection without cell evidence as declined under bit 1, and applies a changed rule to connected peers at once. Only peers of the creating service can change it (`POST /api/clusters/:id/rules`, signed with the device key; locally `PUT /api/client/clusters/:id/rules`). The default **Public** cluster requires both bits. Peers check the rule again on their side.
+
+**Swarms.** There is no lobby record, so the rule is part of the token: `att3.<secret>` requires bits 0 and 1. Topics, authentication and encryption are derived from the whole token, so removing the prefix leads to a different, empty swarm. Every member checks the others itself:
+
+1. A peer signs its lobby id together with its libp2p id, using its device key (`swarm_identity.rs`). libp2p authenticates that id on every connection, so the statement cannot be reused by another member.
+2. The receiver asks the lobby for the key and the attestation of that peer (`GET /api/public/peers/attestation`). Answers are used for 5 minutes, and for up to an hour while the lobby cannot be reached.
+3. Peers that cannot prove an attested build are neither listed, asked nor served. Older versions do not send the proof, so they count as unattested.
 
 ---
 

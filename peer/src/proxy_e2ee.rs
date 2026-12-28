@@ -114,6 +114,7 @@ pub async fn encrypt_proxy_request(
             ciphertext: enc.ciphertext,
             aad_version: crate::crypto::envelope::AAD_VERSION,
             auth,
+            identity: None,
         },
         ephemeral_secret,
     ))
@@ -287,6 +288,7 @@ mod tests {
                 schedule_enabled: None,
                 schedule_start: None,
                 schedule_end: None,
+                created_by: None,
             }],
             ..ClientConfig::default()
         }

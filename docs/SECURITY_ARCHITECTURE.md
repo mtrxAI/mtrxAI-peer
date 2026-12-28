@@ -841,7 +841,7 @@ Prioritized suggestions aligned with current architecture.
 |------|-----------|-------|
 | Sidecar IPC auth | Client | Unix domain socket + peer creds instead of TCP |
 | Swarm token validation on lobby | Server | Optional registry of issued tokens |
-| Align README room isolation with compose | Docs | Compose uses `MTRXAI_CLUSTER_NAME: europe` for all peers |
+| Align README room isolation with compose | Docs | Compose uses `MTRXAI_CLUSTER_NAME: Public` for all peers |
 | Gate `/debug/agent` behind debug flag only | Client | Already gated on `MTRXAI_AGENT_DEBUG` for logging; route still exists |
 
 ---

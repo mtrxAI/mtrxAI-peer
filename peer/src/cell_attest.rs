@@ -151,25 +151,41 @@ fn ttl() -> Duration {
     )
 }
 
-/// Provider → (verified at, key id) of the last successful challenge.
-static FRESH: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
+/// The last challenge a provider passed.
+struct Fresh {
+    at: Instant,
+    key_id: String,
+    /// Passed under [`SealPolicy::Attested`]. The other policies also let through cells that
+    /// could not be attested, which must not count where attestation is required.
+    strict: bool,
+}
 
-fn is_fresh(provider: &str, key_id: &str) -> bool {
+static FRESH: Mutex<Option<HashMap<String, Fresh>>> = Mutex::new(None);
+
+fn is_fresh(policy: SealPolicy, provider: &str, key_id: &str) -> bool {
     FRESH
         .lock()
         .ok()
         .and_then(|m| {
-            m.as_ref()?
-                .get(provider)
-                .map(|(at, k)| k == key_id && at.elapsed() < ttl())
+            m.as_ref()?.get(provider).map(|f| {
+                f.key_id == key_id
+                    && f.at.elapsed() < ttl()
+                    && (f.strict || policy != SealPolicy::Attested)
+            })
         })
         .unwrap_or(false)
 }
 
-fn mark_fresh(provider: &str, key_id: &str) {
+fn mark_fresh(policy: SealPolicy, provider: &str, key_id: &str) {
     if let Ok(mut m) = FRESH.lock() {
-        m.get_or_insert_with(HashMap::new)
-            .insert(provider.to_string(), (Instant::now(), key_id.to_string()));
+        m.get_or_insert_with(HashMap::new).insert(
+            provider.to_string(),
+            Fresh {
+                at: Instant::now(),
+                key_id: key_id.to_string(),
+                strict: policy == SealPolicy::Attested,
+            },
+        );
     }
 }
 
@@ -206,12 +222,12 @@ pub fn gate(
         if policy == SealPolicy::Attested {
             return Err(format!(
                 "provider {provider} cell does not answer fresh attestation challenges \
-                 (MTRXAI_SEALED_INFERENCE=attested needs icell with /mtrxai/v1/attest)"
+                 (this network or MTRXAI_SEALED_INFERENCE requires an attested icell)"
             ));
         }
         return Ok(Gate::Proceed);
     }
-    if is_fresh(provider, &advert.e2ee.key_id) {
+    if is_fresh(policy, provider, &advert.e2ee.key_id) {
         return Ok(Gate::Proceed);
     }
     Ok(Gate::Challenge)
@@ -379,7 +395,7 @@ pub async fn complete_challenge(
     .map_err(|e| ChallengeError::Unavailable(e.to_string()))?;
     match result {
         Ok(()) => {
-            mark_fresh(provider, &advert.e2ee.key_id);
+            mark_fresh(policy, provider, &advert.e2ee.key_id);
             Ok(())
         }
         Err(ChallengeError::Tampered(reason)) => {
@@ -401,7 +417,7 @@ pub async fn complete_challenge(
                 "⚠️ Provider {provider} cell could not be attested ({reason}); sending anyway \
                  (MTRXAI_SEALED_INFERENCE=attested would refuse)"
             );
-            mark_fresh(provider, &advert.e2ee.key_id);
+            mark_fresh(policy, provider, &advert.e2ee.key_id);
             Ok(())
         }
         Err(e) => {
@@ -736,7 +752,7 @@ pub async fn challenge_then_send(
 ) {
     let lock = provider_lock(&provider);
     let _one = lock.lock().await;
-    if !is_fresh(&provider, &advert.e2ee.key_id) {
+    if !is_fresh(policy, &provider, &advert.e2ee.key_id) {
         let (challenge, rx, nonce) = challenge_command(&provider, &advert, &cmd);
         if sender.send(challenge).await.is_err() {
             let _ = cmd
@@ -803,7 +819,18 @@ mod tests {
             gate(SealPolicy::Auto, "p1", Some(&advert(true)), &body).unwrap(),
             Gate::Challenge
         );
-        mark_fresh("p1", "kid");
+        // A pass under a lenient policy does not count where attestation is required.
+        mark_fresh(SealPolicy::Auto, "p1", "kid");
+        for (policy, expected) in [
+            (SealPolicy::Auto, Gate::Proceed),
+            (SealPolicy::Attested, Gate::Challenge),
+        ] {
+            assert_eq!(
+                gate(policy, "p1", Some(&advert(true)), &body).unwrap(),
+                expected
+            );
+        }
+        mark_fresh(SealPolicy::Attested, "p1", "kid");
         assert_eq!(
             gate(SealPolicy::Attested, "p1", Some(&advert(true)), &body).unwrap(),
             Gate::Proceed

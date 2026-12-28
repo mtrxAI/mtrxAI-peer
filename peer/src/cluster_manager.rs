@@ -75,6 +75,7 @@ impl ClusterManager {
     pub async fn run(mut self) -> anyhow::Result<()> {
         self.clusters = self.proxy_state.client_config.read().await.clusters.clone();
         self.sync_cluster_status_list().await;
+        tokio::spawn(refresh_memberships(self.proxy_state.clone()));
         for cluster in self.clusters.clone() {
             if !cluster_is_connected(&cluster) {
                 continue;
@@ -416,6 +417,9 @@ impl ClusterManager {
                     } else {
                         prev_errors.get(&c.cluster_id).cloned().flatten()
                     },
+                    required_attestation_flags: c.required_attestation_flags.unwrap_or(0),
+                    created_by: c.created_by.clone(),
+                    owned: crate::client_config::owns_cluster(&cfg, &c),
                 }
             })
             .collect();
@@ -444,6 +448,54 @@ impl ClusterManager {
                 models_by_cluster.get(&cluster.cluster_id),
             );
         }
+    }
+}
+
+/// Bring the stored memberships up to date with the lobby once: rule, creator, and public
+/// clusters that were merged into another. Retries while the lobby cannot be reached.
+async fn refresh_memberships(state: Arc<crate::llm_proxy::ProxyState>) {
+    use crate::client_config::{
+        apply_lobby_cluster, join_cluster_with_lobby, join_private_cluster, save_client_config,
+    };
+
+    while !crate::client_config::probe_lobby_reachable(&state.http_client, &state.lobby_host).await
+    {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+    let clusters = state.client_config.read().await.clusters.clone();
+    let mut changed = false;
+    for cluster in clusters {
+        let id = cluster.cluster_id.as_str();
+        let password = cluster.cluster_password.as_deref();
+        let (http, host) = (&state.http_client, &state.lobby_host);
+        let answer = match cluster.name.as_deref() {
+            Some(name) if cluster.visibility.as_deref() == Some("private") => {
+                join_private_cluster(http, host, id, name, password).await
+            }
+            _ => join_cluster_with_lobby(http, host, id, password).await,
+        };
+        let resp = match answer {
+            Ok(resp) => resp,
+            Err(e) => {
+                eprintln!("⚠️ Cluster {id} not refreshed from the lobby: {e}");
+                continue;
+            }
+        };
+        let mut cfg = state.client_config.write().await;
+        match apply_lobby_cluster(&mut cfg, id, &resp) {
+            Ok(false) => {}
+            Ok(true) => {
+                changed = true;
+                if let Err(e) = save_client_config(&cfg) {
+                    eprintln!("⚠️ Cluster settings not saved: {e}");
+                }
+            }
+            Err(e) => eprintln!("⚠️ Cluster {id} not updated: {e}"),
+        }
+    }
+    if changed {
+        state.bump_cluster_state();
+        let _ = state.cluster_notify_tx.send(()).await;
     }
 }
 

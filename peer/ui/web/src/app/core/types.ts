@@ -15,7 +15,16 @@ export interface SetupState {
 
 export interface LobbyConfig { peer_registration: 'open' | 'invitation' | 'invite_only' | 'register' | string; }
 
-export interface PublicCluster { cluster_id?: string; name: string; continent?: string; }
+/** The service that created a cluster. */
+export interface ClusterCreator { service_id: string; service_name: string; }
+
+export interface PublicCluster {
+  cluster_id?: string;
+  name: string;
+  visibility?: string;
+  required_attestation_flags?: number;
+  created_by?: ClusterCreator;
+}
 
 export interface ClusterMembership {
   cluster_id: string;
@@ -65,6 +74,10 @@ export interface ClusterStatus {
   schedule_inside_window: boolean;
   thermal_paused: boolean;
   last_error?: string;
+  required_attestation_flags?: number;
+  created_by?: ClusterCreator;
+  /** Created by this peer's service, which may change its rules. */
+  owned?: boolean;
 }
 
 export interface SwarmStatus {
@@ -81,6 +94,7 @@ export interface SwarmStatus {
   schedule_end?: string;
   schedule_inside_window: boolean;
   thermal_paused: boolean;
+  required_attestation_flags?: number;
 }
 
 export interface LlmServer {
