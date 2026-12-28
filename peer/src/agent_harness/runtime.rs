@@ -280,6 +280,73 @@ fn executable_names(name: &str) -> Vec<String> {
     }
 }
 
+/// A text value from the Windows registry, with `%VARIABLES%` expanded.
+#[cfg(windows)]
+fn registry_text(root: windows_sys::Win32::System::Registry::HKEY, key: &str, value: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(key), wide(value));
+    // Longer than any environment variable can be.
+    let mut buf = vec![0u16; 32 * 1024];
+    let mut bytes = (buf.len() * 2) as u32;
+    // SAFETY: the strings end with a zero, and `bytes` is the size of `buf`.
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..bytes as usize / 2]);
+    Some(text.trim_end_matches('\0').trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// The folders a new terminal has on its `PATH`. This process may have older ones: a program
+/// installed after the peer (or its shortcut's parent) started is only here.
+#[cfg(windows)]
+fn current_path_dirs() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    [
+        (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (HKEY_CURRENT_USER, "Environment"),
+    ]
+    .into_iter()
+    .filter_map(|(root, key)| registry_text(root, key, "Path"))
+    .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+    .filter(|p| p.is_absolute())
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn current_path_dirs() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Where Docker Desktop says it is installed, whichever folder was chosen.
+#[cfg(windows)]
+fn docker_desktop_location() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop";
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .filter_map(|root| registry_text(root, KEY, "InstallLocation"))
+        .map(|p| PathBuf::from(p.trim_matches('"')))
+        .filter(|p| p.is_absolute())
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn docker_desktop_location() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// Every existing file named `name` on `PATH` and then in `extra_dirs` (deduplicated).
 pub fn find_program(name: &str, extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
@@ -346,6 +413,7 @@ fn docker_desktop_roots() -> Vec<PathBuf> {
     ]
     .into_iter()
     .flatten()
+    .chain(docker_desktop_location())
     .filter(|p| p.is_dir())
     .collect()
 }
@@ -363,7 +431,8 @@ fn find_in_tree(root: &Path, name: &str, depth: usize) -> Vec<PathBuf> {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let p = e.path();
-            let Ok(ft) = e.file_type() else { continue };
+            // Follows links: installers make some of these files and folders links.
+            let Ok(ft) = std::fs::metadata(&p) else { continue };
             if ft.is_dir() && d < depth {
                 queue.push((p, d + 1));
             } else if ft.is_file()
@@ -377,7 +446,8 @@ fn find_in_tree(root: &Path, name: &str, depth: usize) -> Vec<PathBuf> {
     out
 }
 
-/// The real Docker CLI that Docker Desktop's `docker.exe` wrapper runs.
+/// The real Docker CLI of old Docker Desktops, whose `docker.exe` is a wrapper that runs it.
+/// Since 4.32 there is no wrapper: `docker.exe` is the real CLI, and this file no longer exists.
 fn docker_desktop_cli() -> Vec<PathBuf> {
     let mut found = find_program("com.docker.cli.exe", &known_engine_dirs());
     for root in docker_desktop_roots() {
@@ -391,15 +461,32 @@ fn docker_desktop_cli() -> Vec<PathBuf> {
 }
 
 fn candidates_for(flavor: Flavor) -> Vec<(PathBuf, Flavor)> {
-    let dirs = known_engine_dirs();
-    let mut out: Vec<(PathBuf, Flavor)> = Vec::new();
-    if flavor == Flavor::Docker && cfg!(windows) {
-        // Docker Desktop's `docker.exe` is a wrapper that re-executes `com.docker.cli.exe` and
-        // fails when that is not on its PATH; the real CLI does everything the harness needs.
-        out.extend(docker_desktop_cli().into_iter().map(|p| (p, Flavor::Docker)));
+    let mut dirs = known_engine_dirs();
+    dirs.extend(current_path_dirs());
+    let mut out: Vec<PathBuf> = Vec::new();
+    let desktop = flavor == Flavor::Docker && cfg!(windows);
+    if desktop {
+        // The wrapper of an old Docker Desktop fails when `com.docker.cli.exe` is not on its PATH;
+        // the real CLI does everything the harness needs.
+        out.extend(docker_desktop_cli());
     }
-    out.extend(find_program(flavor.name(), &dirs).into_iter().map(|p| (p, flavor)));
-    out
+    out.extend(find_program(flavor.name(), &dirs));
+    if desktop {
+        // An update can leave the old wrapper behind, without its real CLI, while the new
+        // `docker.exe` is in another folder: try every one there is.
+        for root in docker_desktop_roots() {
+            for p in find_in_tree(&root, "docker.exe", 4) {
+                let same = |o: &PathBuf| match (std::fs::canonicalize(o), std::fs::canonicalize(&p)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => *o == p,
+                };
+                if !out.iter().any(same) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out.into_iter().map(|p| (p, flavor)).collect()
 }
 
 /// Whether `docker_bin` from the config names a specific CLI (anything but the plain default).
@@ -484,8 +571,9 @@ fn not_running_hint(flavor: Flavor, err: &str) -> &'static str {
         || e.contains("connection refused")
         || e.contains("no such file") && e.contains("sock");
     if e.contains("com.docker.cli") {
-        return " (Docker Desktop's real CLI, com.docker.cli.exe, was not found in its install folder; \
-set Container CLI in Agent settings to the full path of a docker.exe that works in your terminal, see `where.exe docker`)";
+        return " (this Docker Desktop installation is broken: its docker.exe is from an old version and a part \
+of it is missing, so `docker version` fails in a terminal too. Repair or reinstall Docker Desktop. To use another \
+runtime, choose it in Settings, General, Container runtime)";
     }
     match (flavor, down) {
         (Flavor::Docker, true) => " (is Docker Desktop / the Docker daemon running?)",
@@ -510,7 +598,7 @@ pub async fn detect(engine: Engine, docker_bin: &str) -> Result<Detected, String
         };
         return Err(format!(
             "no container engine found (looked for {what} on PATH and in the standard install folders); \
-install Docker Desktop or Podman, set the CLI path in Agent settings, or run sessions directly on this computer"
+install Docker Desktop or Podman, set the path of another one in Settings, General, Container runtime, or run sessions directly on this computer"
         ));
     }
     let mut errors = Vec::new();
@@ -808,6 +896,56 @@ mod tests {
         assert_eq!(default_id(Engine::Docker, "docker", &list), Some("docker"));
         assert_eq!(default_id(Engine::Auto, "/opt/x/podman", &list), Some("custom"));
         assert_eq!(default_id(Engine::Auto, "", &list[..1]), None);
+    }
+
+    #[test]
+    fn every_docker_in_a_docker_desktop_folder_is_found() {
+        let root = std::env::temp_dir().join(format!("mtrxai-dd-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("resources").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("docker.exe"), "").unwrap();
+        std::fs::write(bin.join("dockerd.exe"), "").unwrap();
+        #[allow(unused_mut)]
+        let mut wanted = vec![bin.join("docker.exe")];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(bin.join("docker.exe"), root.join("docker.exe")).unwrap();
+            wanted.insert(0, root.join("docker.exe"));
+        }
+        assert_eq!(find_in_tree(&root, "docker.exe", 4), wanted);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Docker Desktop installed in a folder that is not on this process's PATH nor a standard one.
+    /// Writes to the registry, so only on CI machines.
+    #[cfg(windows)]
+    #[test]
+    fn docker_desktop_is_found_where_windows_says_it_is_installed() {
+        assert!(
+            current_path_dirs().iter().any(|d| d.join("cmd.exe").is_file()),
+            "PATH is read with its variables expanded: {:?}",
+            current_path_dirs()
+        );
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        const KEY: &str = r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop";
+        let root = std::env::temp_dir().join(format!("mtrxai-dd-{}", uuid::Uuid::new_v4()));
+        let docker = root.join("resources").join("bin").join("docker.exe");
+        std::fs::create_dir_all(docker.parent().unwrap()).unwrap();
+        std::fs::write(&docker, "").unwrap();
+        let reg = |args: &[&str]| assert!(std::process::Command::new("reg").args(args).status().unwrap().success());
+        reg(&["add", KEY, "/v", "InstallLocation", "/d", &root.to_string_lossy(), "/f"]);
+        let found = candidates(Engine::Docker, "docker");
+        reg(&["delete", KEY, "/f"]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(found.iter().any(|(p, _)| *p == docker), "{found:?}");
+    }
+
+    #[test]
+    fn broken_docker_desktop_is_named_as_such() {
+        let hint = not_running_hint(Flavor::Docker, r#"exec: "com.docker.cli.exe": executable file not found in %PATH%"#);
+        assert!(hint.contains("Repair or reinstall Docker Desktop") && hint.contains("Settings, General, Container runtime"));
     }
 
     #[test]
