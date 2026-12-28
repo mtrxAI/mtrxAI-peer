@@ -145,6 +145,8 @@ pub struct ProxyState {
     pub ice_servers: Arc<tokio::sync::RwLock<Vec<mtrxai_protocol::IceServerConfig>>>,
     /// Last successful service-credits fetch from the lobby (dashboard status path).
     pub last_credits_fetch: Arc<std::sync::Mutex<Option<Instant>>>,
+    /// Progress of starting the inference cell this peer runs in a container.
+    pub cell_job: Arc<crate::managed_cell::JobSlot>,
 }
 
 impl ProxyState {
@@ -191,6 +193,7 @@ impl ProxyState {
             peer_moderation_tx,
             ice_servers: Arc::new(tokio::sync::RwLock::new(Vec::new())),
             last_credits_fetch: Arc::new(std::sync::Mutex::new(None)),
+            cell_job: Arc::default(),
         }
     }
 

@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Run an icell from the dashboard**: LLM servers has a "Run icell" button that downloads the mtrxAI inference cell, starts it in a container on this computer and attaches it, with its access tokens made and stored for you. It can be stopped, started and removed from the same page. With more than one container runtime (Docker, Podman, nerdctl) you choose which one to use. See [docs/SEALED_INFERENCE.md](docs/SEALED_INFERENCE.md#running-a-cell-from-the-dashboard).
+- Settings, General: the default container runtime, among those found on this computer or a custom program. It applies to the icell and to agents in containers, and replaces "Container CLI" in the Agents tab.
 - Usage reports to the lobby carry a receipt signed with the peer's device key, for both consumer and provider (clusters only).
 - Agents remember the user's preferences in the project folder (plain text in `.mtrxai/`, kept out of Git), through the new tools `read_preferences`, `save_preference` and `delete_preference`. Every later session on that folder starts with them. Optionally (Settings, Agents; off by default) an embedding model finds them by meaning. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#user-preferences).
 - Agents can read their own configuration and ask to change it through a built-in MCP server (`mtrxai`): add a folder, switch model, connect an MCP server, save a skill, change settings and more. You approve every change, also in sessions that run without asking. It can be turned off in Settings. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#agents-changing-their-own-configuration).

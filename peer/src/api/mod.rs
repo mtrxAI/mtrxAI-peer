@@ -1,4 +1,5 @@
 mod alias;
+mod cells;
 mod web_ui;
 
 use axum::{
@@ -146,6 +147,10 @@ pub fn router(state: ProxyState) -> Router {
             "/api/client/llm/servers/:id/admin-token",
             put(put_llm_server_admin_token),
         )
+        .route("/api/client/containers", get(cells::get_containers))
+        .route("/api/client/llm/cell", get(cells::get_cell).post(cells::post_cell))
+        .route("/api/client/llm/cell/start", post(cells::post_cell_start))
+        .route("/api/client/llm/cell/stop", post(cells::post_cell_stop))
         .route("/api/client/models/catalog", get(get_models_catalog))
         .route(
             "/api/client/models/catalog/:name",
@@ -1376,16 +1381,14 @@ async fn put_llm_server_admin_token(
     Ok(Json(LlmServersResponse { servers }))
 }
 
-async fn post_llm_server_attach(
-    State(state): State<ProxyState>,
-    Path(id): Path<String>,
-) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
+/// Attach a server and refresh everything that depends on the attached ones.
+async fn attach_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
     {
         let mut cfg = state.client_config.write().await;
         state
             .llm_registry
             .inner
-            .attach(&mut cfg, &id)
+            .attach(&mut cfg, id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
         // Only promote setup_complete when attaching during the wizard; never revoke it.
@@ -1398,7 +1401,7 @@ async fn post_llm_server_attach(
             cfg.setup_complete = true;
         }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
+        sync_registry_after_config_change(state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
@@ -1410,29 +1413,53 @@ async fn post_llm_server_attach(
             .send(RuntimeEvent::SetupComplete)
             .await;
     }
+    Ok(())
+}
 
+async fn post_llm_server_attach(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
+    attach_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))
+}
+
+async fn detach_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
+    let mut cfg = state.client_config.write().await;
+    state
+        .llm_registry
+        .inner
+        .detach(&mut cfg, id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_registry_after_config_change(state, &cfg).await;
+    state.bump_cluster_state();
+    Ok(())
+}
+
+async fn remove_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
+    let mut cfg = state.client_config.write().await;
+    state
+        .llm_registry
+        .inner
+        .remove_server(&mut cfg, id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    cfg.managed_cell = cfg.managed_cell.take().filter(|c| c.server_id != id);
+    save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_registry_after_config_change(state, &cfg).await;
+    state.bump_cluster_state();
+    Ok(())
 }
 
 async fn post_llm_server_detach(
     State(state): State<ProxyState>,
     Path(id): Path<String>,
 ) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
-    {
-        let mut cfg = state.client_config.write().await;
-        state
-            .llm_registry
-            .inner
-            .detach(&mut cfg, &id)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
-        state.bump_cluster_state();
-    }
-
+    detach_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))
@@ -1474,19 +1501,9 @@ async fn delete_llm_server(
     State(state): State<ProxyState>,
     Path(id): Path<String>,
 ) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
-    {
-        let mut cfg = state.client_config.write().await;
-        state
-            .llm_registry
-            .inner
-            .remove_server(&mut cfg, &id)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
-        state.bump_cluster_state();
-    }
-
+    // A cell started from here goes away with its container; its models stay in their volume.
+    cells::remove_container_of(&state, &id).await?;
+    remove_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))

@@ -32,6 +32,25 @@ consumer peer ──(swarm proxy, optional room E2EE)──▶ provider peer ─
    rejects plaintext injected by the provider and truncated streams, and translates the
    OpenAI stream back to Ollama NDJSON when the client used `/api/chat`.
 
+## Running a cell from the dashboard
+
+LLM servers, "Run icell" downloads `mtrxai/mtrx-icell` (`:cuda` when there is an NVIDIA GPU and you
+want to use it), starts it with Docker, Podman or nerdctl and attaches it as a server. The default
+runtime is in Settings, General, "Container runtime"; when more than one is available the dialog
+lets you pick another. The peer runs one cell at a time.
+
+The container has the restrictions of the compose file in `mtrxAI-icell/docker`: read-only, no
+capabilities beyond those needed to hand `/models` to the cell's user, and a port on loopback only
+(8443, or the next free one). The peer makes its admin and inference tokens and keeps them with the
+server's other secrets. It starts again with the container runtime until you stop it. Removing the
+server deletes the container but not the models, which stay in the `mtrxai-icell-models` volume of
+that runtime.
+
+- `MTRXAI_ICELL_IMAGE` runs another image, for example one built locally.
+- The cell makes its own certificate, so "Accept self-signed TLS on LLM servers" must be on (it is by default).
+- It runs without hardware evidence (`CELL_ATTESTATION=none`). For TPM or TEE attestation use the compose file.
+- API: `GET /api/client/containers`, `GET`/`POST /api/client/llm/cell`, `POST /api/client/llm/cell/{start,stop}`.
+
 ## Policy (`MTRXAI_SEALED_INFERENCE`, consumer side)
 
 | Value | Behaviour |

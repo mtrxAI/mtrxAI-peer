@@ -52,7 +52,7 @@ pub fn containers_supported() -> bool {
 }
 
 /// CLI dialect of a detected engine.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Flavor {
     Docker,
@@ -94,6 +94,14 @@ pub struct ContainerCli {
 }
 
 impl ContainerCli {
+    pub fn new(program: PathBuf, flavor: Flavor) -> Self {
+        ContainerCli {
+            extra_path: path_for(&program),
+            program,
+            flavor,
+        }
+    }
+
     pub fn command(&self) -> Command {
         let mut cmd = no_window(Command::new(&self.program));
         if let Some(p) = joined_path(&self.extra_path) {
@@ -507,11 +515,7 @@ install Docker Desktop or Podman, set the CLI path in Agent settings, or run ses
     }
     let mut errors = Vec::new();
     for (program, flavor) in list {
-        let cli = ContainerCli {
-            extra_path: path_for(&program),
-            program,
-            flavor,
-        };
+        let cli = ContainerCli::new(program, flavor);
         match probe(&cli).await {
             Ok(version) => return Ok(Detected { cli, version }),
             Err(e) => {
@@ -525,6 +529,65 @@ install Docker Desktop or Podman, set the CLI path in Agent settings, or run ses
         }
     }
     Err(errors.join("; "))
+}
+
+/// A container runtime on this computer, as offered in the UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct RuntimeInfo {
+    /// `docker`, `podman`, `nerdctl`, or `custom` for the CLI set by the user.
+    pub id: &'static str,
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
+    /// Why it cannot be used now (for example, its service is not running).
+    pub error: Option<String>,
+    #[serde(skip)]
+    pub cli: Option<ContainerCli>,
+}
+
+/// Every installed container runtime, running or not, and the user's custom CLI when one is set.
+pub async fn installed(engine: Engine, docker_bin: &str) -> Vec<RuntimeInfo> {
+    if !containers_supported() {
+        return Vec::new();
+    }
+    let mut wanted = Vec::new();
+    if let Some(bin) = explicit_cli(docker_bin) {
+        wanted.push(("custom", engine, bin));
+    }
+    for (engine, flavor) in [
+        (Engine::Docker, Flavor::Docker),
+        (Engine::Podman, Flavor::Podman),
+        (Engine::Nerdctl, Flavor::Nerdctl),
+    ] {
+        wanted.push((flavor.name(), engine, ""));
+    }
+    let probes = wanted.into_iter().map(|(id, engine, bin)| async move {
+        let path = candidates(engine, bin).into_iter().next()?.0;
+        Some(match detect(engine, bin).await {
+            Ok(d) => RuntimeInfo {
+                id,
+                path: Some(d.cli.program.clone()),
+                version: Some(d.version),
+                error: None,
+                cli: Some(d.cli),
+            },
+            Err(e) => RuntimeInfo { id, path: Some(path), version: None, error: Some(e), cli: None },
+        })
+    });
+    futures_util::future::join_all(probes).await.into_iter().flatten().collect()
+}
+
+/// Which of `list` is the default: the one chosen in the settings, or, when that is automatic,
+/// the first that works.
+pub fn default_id(engine: Engine, docker_bin: &str, list: &[RuntimeInfo]) -> Option<&'static str> {
+    if explicit_cli(docker_bin).is_some() {
+        return Some("custom");
+    }
+    match engine {
+        Engine::Auto => list.iter().find(|r| r.cli.is_some()).map(|r| r.id),
+        Engine::Docker => Some("docker"),
+        Engine::Podman => Some("podman"),
+        Engine::Nerdctl => Some("nerdctl"),
+    }
 }
 
 /// Git for Windows install roots (holding `usr\bin\sh.exe`).
@@ -728,6 +791,24 @@ pub fn plain_path(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_runtime_is_the_chosen_one_or_the_first_that_works() {
+        let info = |id, works: bool| RuntimeInfo {
+            id,
+            path: None,
+            version: None,
+            error: None,
+            cli: works.then(|| ContainerCli::new(PathBuf::from(id), Flavor::Docker)),
+        };
+        let list = [info("docker", false), info("podman", true), info("nerdctl", true)];
+        assert_eq!(default_id(Engine::Auto, "docker", &list), Some("podman"));
+        assert_eq!(default_id(Engine::Nerdctl, "docker", &list), Some("nerdctl"));
+        // A chosen runtime that is not running stays the default: the user is told to start it.
+        assert_eq!(default_id(Engine::Docker, "docker", &list), Some("docker"));
+        assert_eq!(default_id(Engine::Auto, "/opt/x/podman", &list), Some("custom"));
+        assert_eq!(default_id(Engine::Auto, "", &list[..1]), None);
+    }
 
     #[test]
     fn explicit_cli_ignores_defaults() {

@@ -72,6 +72,7 @@
                 </form>
               </div>
             </mat-card>
+            <app-container-runtime />
           }
         }
       </div>
@@ -194,10 +195,8 @@
                   <mat-hint>One per line, or a whole account with /*. Agents ask when they need another one, and never see your keys or passwords. Public ones always work.</mat-hint></mat-form-field>
                 }
                 }
-                <div class="row two">
-                  <mat-form-field><mat-label>Container CLI</mat-label><input matInput name="db" class="mono" [(ngModel)]="a.docker_bin" placeholder="docker" /></mat-form-field>
-                  <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" /></mat-form-field>
-                </div>
+                <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" />
+                  <mat-hint>To choose between Docker, Podman and others, see Container runtime in the General tab.</mat-hint></mat-form-field>
                 <mat-form-field><mat-label>Image</mat-label><input matInput name="im" class="mono" [(ngModel)]="a.default_image" /></mat-form-field>
                 <div class="row three">
                   <mat-form-field><mat-label>Memory</mat-label><input matInput name="mem" class="mono" [(ngModel)]="a.memory_limit" /></mat-form-field>

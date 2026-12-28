@@ -142,6 +142,7 @@ jobs:
           - llm_proxy_multi
           - llm_registry
           - llm_server_integrations
+          - managed_cell
           - network_controls
           - network_models
           - network_tasks

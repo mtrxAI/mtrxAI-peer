@@ -19,6 +19,7 @@ import { ChatModel } from '../../core/types';
 import { isInsideWindow } from '../../core/format';
 import { PageHeader } from '../../shared/page-header';
 import { Pill } from '../../shared/pill';
+import { ContainerRuntimeCard } from './container-runtime';
 import { WhereItRuns } from './where-it-runs';
 
 interface PeerSettings {
@@ -40,7 +41,7 @@ interface PeerSettings {
 
 interface Endpoint { url: string; model: string; api_key?: string | null; voice?: string | null; }
 interface AgentConfig {
-  enabled: boolean; protect_computer?: boolean; git_repositories?: string[]; self_configuration?: boolean; preference_embeddings?: boolean; docker_bin: string; docker_runtime?: string; default_image: string; default_network: string;
+  enabled: boolean; protect_computer?: boolean; git_repositories?: string[]; self_configuration?: boolean; preference_embeddings?: boolean; docker_runtime?: string; default_image: string; default_network: string;
   run_as_host_user: boolean; memory_limit: string; cpu_limit: string; pids_limit: number; allowed_mount_roots: string[];
   default_approval: string; max_steps: number; command_timeout_secs: number; default_model?: string; system_prompt_extra?: string;
   relay_addrs: string[]; mcp_servers: unknown[]; skills_dir?: string;
@@ -96,7 +97,7 @@ const emptyImport = (): ImportForm => ({
 });
 
 /** Agent config keys edited by the form; anything else the peer returns is kept and shown as JSON. */
-const AGENT_FORM_KEYS = new Set(['enabled', 'protect_computer', 'git_repositories', 'self_configuration', 'preference_embeddings', 'docker_bin', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
+const AGENT_FORM_KEYS = new Set(['enabled', 'protect_computer', 'git_repositories', 'self_configuration', 'preference_embeddings', 'docker_bin', 'container_engine', 'docker_runtime', 'default_image', 'default_network', 'run_as_host_user', 'memory_limit',
   'cpu_limit', 'pids_limit', 'allowed_mount_roots', 'default_approval', 'max_steps', 'command_timeout_secs', 'default_model', 'system_prompt_extra',
   'relay_addrs', 'mcp_servers', 'skills_dir', 'speech', 'vision', 'inference', 'keep_awake', 'paired_devices', 'remotes']);
 
@@ -113,7 +114,7 @@ const TABS = [
 @Component({
   selector: 'app-settings',
   imports: [FormsModule, RouterLink, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
-    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill, WhereItRuns],
+    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill, ContainerRuntimeCard, WhereItRuns],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
 })
@@ -307,7 +308,7 @@ export class SettingsPage {
     }
     const body = {
       ...extra,
-      enabled: a.enabled, protect_computer: a.protect_computer !== false, self_configuration: a.self_configuration !== false, preference_embeddings: !!a.preference_embeddings, docker_bin: a.docker_bin, docker_runtime: a.docker_runtime || '', default_image: a.default_image,
+      enabled: a.enabled, protect_computer: a.protect_computer !== false, self_configuration: a.self_configuration !== false, preference_embeddings: !!a.preference_embeddings, docker_runtime: a.docker_runtime || '', default_image: a.default_image,
       default_network: a.default_network, run_as_host_user: a.run_as_host_user, memory_limit: a.memory_limit, cpu_limit: a.cpu_limit,
       pids_limit: Number(a.pids_limit) || 512, max_steps: Number(a.max_steps) || 40, command_timeout_secs: Number(a.command_timeout_secs) || 300,
       default_approval: a.default_approval, default_model: a.default_model || '', system_prompt_extra: a.system_prompt_extra || '',
