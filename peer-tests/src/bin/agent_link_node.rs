@@ -1,6 +1,6 @@
 //! Test helper: a minimal "desktop" peer exposing the agent API and the device link, used by
 //! `tests/agent_harness.rs` to exercise phone ↔ desktop control across two real processes.
-//! Env: MTRXAI_AGENT_DATA_DIR, MTRXAI_CONFIG_PATH, MTRXAI_AGENT_LINK_PORT.
+//! Env: MTRXAI_AGENT_DATA_DIR, MTRXAI_CONFIG_PATH, MTRXAI_AGENT_LINK_PORT, TEST_LOBBY_HOST.
 
 #[allow(dead_code)]
 #[path = "../../tests/common/mod.rs"]
@@ -27,7 +27,7 @@ async fn main() {
     let state = ProxyState::new(
         shared,
         Arc::new(RwLock::new(cfg.clone())),
-        "127.0.0.1:9".into(),
+        std::env::var("TEST_LOBBY_HOST").unwrap_or_else(|_| "127.0.0.1:9".into()),
         port,
         "127.0.0.1".into(),
         rt_tx,

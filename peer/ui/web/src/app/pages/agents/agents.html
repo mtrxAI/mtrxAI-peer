@@ -250,7 +250,7 @@
             <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Pair a phone or another peer</h3></div>
               <div class="panel-body stack">
-                <p class="small muted">Create a one-time code, then scan or paste it in the mtrxAI app (Agents → Pair desktop). Devices talk over a direct, encrypted device link, not through clusters or swarms. The code expires after 30 minutes if unused.</p>
+                <p class="small muted">Create a one-time code, then scan or paste it in the mtrxAI app (Agents → Pair desktop). Devices talk over their own encrypted link, not through clusters or swarms. On different networks the connection passes through the mtrxAI relay, which cannot read it. The code expires after 30 minutes if unused.</p>
                 <div class="row"><mat-form-field class="grow dense"><mat-label>Device name</mat-label><input matInput [(ngModel)]="pairName" placeholder="e.g. My phone" /></mat-form-field>
                   <button mat-flat-button (click)="createPairing()">Create code</button></div>
                 @if (pairCode()) {
@@ -263,6 +263,11 @@
                   </div>
                 }
                 <div class="label">Paired devices</div>
+                @if (state.devices().length) {
+                  <div class="row"><mat-icon [svgIcon]="state.relay() === 'ready' ? 'check_circle' : 'info'" class="subtle" />
+                    <span class="small grow">{{ relayLabel() }}</span>
+                    @if (state.relay() !== 'ready') { <button mat-button (click)="state.loadDevices()">Check again</button> }</div>
+                }
                 @for (d of state.devices(); track d.device_id) {
                   <div class="row"><mat-icon svgIcon="mobile" class="subtle" /><span class="grow">{{ d.name }}</span>
                     <span class="small muted">{{ d.claimed ? 'last seen ' + when(d.last_seen_at) : 'waiting for first use' }}</span>

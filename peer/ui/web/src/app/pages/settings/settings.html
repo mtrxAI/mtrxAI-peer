@@ -226,11 +226,15 @@
             </mat-card>
 
             <mat-card appearance="outlined" class="panel">
-              <div class="panel-head"><h3>Device link relays</h3></div>
+              <div class="panel-head"><h3>Reach paired devices from other networks</h3></div>
               <div class="panel-body">
-                <mat-form-field class="full"><mat-label>Relay addresses</mat-label>
+                <div class="setting">
+                  <div><div>Use the mtrxAI relay</div><div class="small muted">Lets your paired phone and this computer find each other when they are not on the same Wi-Fi. The relay passes on encrypted data it cannot read. It is contacted only once a device is paired.</div></div>
+                  <mat-slide-toggle name="lr" [ngModel]="a.lobby_relay !== false" (ngModelChange)="a.lobby_relay = $event" aria-label="Use the mtrxAI relay" />
+                </div>
+                <mat-form-field class="full"><mat-label>Your own relays</mat-label>
                   <textarea matInput rows="4" name="relays" class="mono" [(ngModel)]="relays" placeholder="/ip4/1.2.3.4/tcp/4021/p2p/12D3Koo…"></textarea>
-                  <mat-hint>Used when your phone and this computer cannot reach each other directly. One per line.</mat-hint></mat-form-field>
+                  <mat-hint>Optional, used in addition. One address per line.</mat-hint></mat-form-field>
               </div>
             </mat-card>
 

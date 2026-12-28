@@ -436,6 +436,7 @@ pub async fn create_pairing(state: &ProxyState, device_name: Option<String>) -> 
         .retain(|d| d.claimed || now.saturating_sub(d.created_at) <= PAIRING_TTL_SECS);
     cfg.paired_devices.push(device.clone());
     h.save_config(cfg).await?;
+    link.refresh_relays();
     Ok((encode_pairing(&payload), device))
 }
 

@@ -115,6 +115,8 @@ export class AgentsState {
 
   readonly schedules = signal<Schedule[]>([]);
   readonly devices = signal<Device[]>([]);
+  /** Can paired devices reach this computer from another network? */
+  readonly relay = signal<'ready' | 'connecting' | 'off' | null>(null);
 
   // voice
   readonly speak = signal(localStorage.getItem('mtrxai_agent_speak') === '1');
@@ -427,8 +429,11 @@ export class AgentsState {
 
   // ---- pairing ----
   async loadDevices() {
-    try { this.devices.set((await api<{ devices: Device[] }>('GET', '/api/client/agent/devices')).devices ?? []); }
-    catch { this.devices.set([]); }
+    try {
+      const d = await api<{ devices: Device[]; relay?: 'ready' | 'connecting' | 'off' | null }>('GET', '/api/client/agent/devices');
+      this.devices.set(d.devices ?? []);
+      this.relay.set(d.relay ?? null);
+    } catch { this.devices.set([]); this.relay.set(null); }
   }
   async createPairing(name: string): Promise<string> {
     const d = await api<{ code: string }>('POST', '/api/client/agent/pairing', { name: name || undefined });

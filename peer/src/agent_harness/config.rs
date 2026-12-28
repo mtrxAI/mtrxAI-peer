@@ -101,7 +101,10 @@ pub struct AgentHarnessConfig {
     /// Remote peers (e.g. the user's desktop) this peer can drive.
     #[serde(default)]
     pub remotes: Vec<RemotePeer>,
-    /// libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
+    /// Use the lobby's relay so that paired devices reach each other from different networks.
+    #[serde(default = "default_true")]
+    pub lobby_relay: bool,
+    /// More libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
     /// devices cannot reach each other directly.
     #[serde(default)]
     pub relay_addrs: Vec<String>,

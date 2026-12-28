@@ -39,7 +39,7 @@ const SETTINGS_KEYS: &[&str] = &[
     "default_execution", "protect_computer", "git_repositories", "allow_host_for_remote", "host_shell", "default_image", "default_network",
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
-    "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs",
+    "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs", "lobby_relay",
     "keep_awake",
 ];
 

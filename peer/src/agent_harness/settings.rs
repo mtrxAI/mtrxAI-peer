@@ -69,6 +69,7 @@ pub struct ConfigUpdate {
     pub inference: Option<InferencePolicy>,
     pub mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     pub skills_dir: Option<String>,
+    pub lobby_relay: Option<bool>,
     pub relay_addrs: Option<Vec<String>>,
     pub keep_awake: Option<super::keep_awake::KeepAwakeConfig>,
     pub multi_model_profiles: Option<Vec<super::multi_model::MultiModelProfile>>,
@@ -228,6 +229,9 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     }
     if let Some(d) = u.skills_dir {
         cfg.skills_dir = Some(d.trim().to_string()).filter(|d| !d.is_empty());
+    }
+    if let Some(v) = u.lobby_relay {
+        cfg.lobby_relay = v;
     }
     if let Some(r) = u.relay_addrs {
         for a in &r {
