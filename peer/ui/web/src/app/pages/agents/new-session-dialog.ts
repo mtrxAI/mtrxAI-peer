@@ -1,4 +1,4 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
@@ -12,20 +12,24 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { AgentsState, Mount, blankMount } from './agents.state';
 import { MountsEditor } from './mounts-editor';
 import { AgentProject, ProjectsStore } from './projects';
+import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
+import { Notify } from '../../core/notify';
 import { errMsg } from '../../core/api';
 
 @Component({
   selector: 'app-new-session-dialog',
-  imports: [NgTemplateOutlet, FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor],
+  imports: [NgTemplateOutlet, FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor, AttachButton, FileChips, FileDrop],
   template: `
     <h2 mat-dialog-title>New agent session · {{ project?.name || state.targetName() }}</h2>
-    <mat-dialog-content class="stack">
+    <mat-dialog-content class="stack" (appFileDrop)="attach($event)" [dropDisabled]="!canAttach">
       <mat-form-field><mat-label>What should the agent do?</mat-label>
         <textarea matInput rows="3" [(ngModel)]="prompt" placeholder="e.g. Fix the failing tests in the api package"></textarea>
+        @if (canAttach) { <app-attach-button matSuffix (files)="attach($event)" /> }
         <button mat-icon-button matSuffix (click)="dictate()" [disabled]="state.transcribing()" [matTooltip]="state.recording() ? 'Stop recording' : 'Dictate'">
           <mat-icon [svgIcon]="state.recording() ? 'stop_circle' : 'mic'" /></button>
         <mat-hint>{{ state.recording() ? 'Recording… ' + state.recSeconds() + 's' : state.transcribing() ? 'Transcribing…' : 'Optional: you can also start empty and type in the session.' }}</mat-hint>
       </mat-form-field>
+      @if (files().length) { <app-file-chips [files]="chips()" removable (remove)="detach($event)" /> }
       @if (state.voiceError()) { <p class="error-text small">{{ state.voiceError() }}</p> }
 
       @if (project) {
@@ -124,7 +128,11 @@ export class NewSessionDialog {
   private ref = inject(MatDialogRef<NewSessionDialog>);
   private projects = inject(ProjectsStore);
   readonly project: AgentProject | null = inject<{ project?: AgentProject } | null>(MAT_DIALOG_DATA, { optional: true })?.project ?? null;
+  private notify = inject(Notify);
   readonly info = this.state.info();
+  readonly canAttach = !!this.info?.max_upload_bytes;
+  readonly files = signal<File[]>([]);
+  readonly chips = computed(() => this.files().map((f) => ({ name: f.name, size: f.size })));
   prompt = '';
   title = '';
   image = '';
@@ -180,19 +188,32 @@ export class NewSessionDialog {
     void this.state.toggleRecord((t) => (this.prompt = this.prompt ? this.prompt + ' ' + t : t));
   }
 
+  attach(files: File[]) { this.files.update((l) => [...l, ...files]); }
+  detach(i: number) { this.files.update((l) => l.filter((_, n) => n !== i)); }
+
   async start() {
     this.busy.set(true);
     this.error.set('');
+    const files = this.files();
     try {
       const meta = await this.state.createSession({
-        title: this.title || undefined, model: this.model, multi_model: this.multi || undefined, approval_mode: this.approval,
+        title: this.title || (files.length ? this.prompt.trim().slice(0, 60) || files[0].name : undefined), model: this.model, multi_model: this.multi || undefined, approval_mode: this.approval,
         network: this.execution === 'host' ? undefined : this.network, execution: this.hasExecution() ? this.execution : undefined,
         unprotected: this.unprotected || undefined,
-        image: this.image || undefined, prompt: this.prompt || undefined,
+        image: this.image || undefined, prompt: files.length ? undefined : this.prompt || undefined,
         mounts: this.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
       });
       if (this.project) this.projects.linkSession(meta.id, this.project.id);
       this.ref.close(true);
+      if (files.length) {
+        // The files need the session first. If they fail, the message waits in its composer.
+        this.state.input.set(this.prompt);
+        await this.notify.run(async () => {
+          this.state.addFiles(files);
+          await this.state.send(this.prompt);
+          this.state.input.set('');
+        });
+      }
     } catch (e) {
       this.error.set(errMsg(e));
     } finally {

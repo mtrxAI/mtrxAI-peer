@@ -89,7 +89,7 @@ pub struct ProjectFolder {
 
 /// The project of a session: the folder it works in, else its first one. `None` without folders.
 pub fn project_folder(spec: &SandboxSpec) -> Option<ProjectFolder> {
-    let folders = || spec.mounts.iter().filter(|m| m.container != SKILLS_MOUNT);
+    let folders = || spec.mounts.iter().filter(|m| !m.is_builtin());
     let working = folders()
         .filter(|m| Path::new(&spec.workdir).starts_with(spec.visible_path(m)))
         .max_by_key(|m| spec.visible_path(m).len());

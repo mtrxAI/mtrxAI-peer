@@ -1,5 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { api, enc, errMsg } from '../../core/api';
+import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
 
 export interface Mount { host: string; container: string; mode: 'rw' | 'ro'; }
@@ -15,6 +16,8 @@ export interface AgentInfo {
   default_approval?: string;
   default_network?: string;
   link_peer_id?: string;
+  /** Missing on peers that cannot take files yet. */
+  max_upload_bytes?: number;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
@@ -35,7 +38,7 @@ export interface PlanNode {
 /** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
 export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
-  key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; task_id?: string | null;
+  key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
   call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
@@ -43,6 +46,11 @@ export interface Schedule {
   next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
 }
 export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; approvals?: 'on' | 'off' | 'locked'; }
+
+/** A file waiting to be sent; `sent` once it is on the target. */
+export interface AgentFile { file: File; name: string; size: number; image?: string; sent?: { name: string; derived?: boolean }[]; }
+/** Fits a call over the device link (1 MB of JSON). */
+const CHUNK_BYTES = 512 * 1024;
 
 export const blankMount = (i: number): Mount => ({ host: '', container: i === 0 ? '/workspace' : '/workspace' + i, mode: 'rw' });
 
@@ -90,6 +98,10 @@ export class AgentsState {
   readonly current = signal<SessionMeta | null>(null);
   readonly items = signal<Item[]>([]);
   readonly status = signal('');
+  /** The message being written. */
+  readonly input = signal('');
+  readonly files = signal<AgentFile[]>([]);
+  readonly uploading = signal('');
   readonly todos = signal<Todo[]>([]);
   readonly ctx = signal<any>(null);
   readonly plans = signal<PlanNode[]>([]);
@@ -201,6 +213,7 @@ export class AgentsState {
   }
 
   openSession(meta: SessionMeta) {
+    if (this.current()?.id !== meta.id) { this.input.set(''); this.clearFiles(); }
     this.current.set(meta);
     this.items.set([]);
     this.toolIndex.clear();
@@ -251,7 +264,7 @@ export class AgentsState {
   private applyEvent(ev: any, live: boolean) {
     const items = this.items();
     switch (ev.type) {
-      case 'user_message': items.push({ key: 'e' + ev.seq, kind: 'user', text: ev.text, voice: ev.via_voice }); break;
+      case 'user_message': items.push({ key: 'e' + ev.seq, kind: 'user', text: ev.text, voice: ev.via_voice, files: (ev.attachments ?? []).filter((a: any) => !a.derived) }); break;
       case 'assistant_message':
         items.push({ key: 'e' + ev.seq, kind: 'assistant', text: ev.text, task_id: ev.task_id || null });
         if (live && this.speak()) void this.say(ev.text);
@@ -304,11 +317,67 @@ export class AgentsState {
     this.planPinned = i !== this.plans().length - 1;
   }
 
+  addFiles(files: File[]) {
+    const max = this.info()?.max_upload_bytes ?? 0;
+    const big = files.filter((f) => f.size > max);
+    const ok = files.filter((f) => f.size <= max).map((file) => ({ file, name: file.name, size: file.size, image: isImage(file) ? URL.createObjectURL(file) : undefined }));
+    this.files.update((l) => [...l, ...ok]);
+    if (big.length) throw new Error(big.map((f) => f.name).join(', ') + ' is larger than ' + Math.round(max / 1048576) + ' MB');
+  }
+
+  removeFile(i: number) {
+    const f = this.files()[i];
+    if (f?.image) URL.revokeObjectURL(f.image);
+    this.files.update((l) => l.filter((_, n) => n !== i));
+  }
+
+  private clearFiles() {
+    this.files().forEach((f) => f.image && URL.revokeObjectURL(f.image));
+    this.files.set([]);
+  }
+
+  private async upload(session: string, blob: Blob, name: string): Promise<string> {
+    let upload_id: string | undefined;
+    for (let offset = 0; ; ) {
+      const end = Math.min(offset + CHUNK_BYTES, blob.size);
+      const done = end >= blob.size;
+      this.uploading.set(name + (blob.size > CHUNK_BYTES ? ' · ' + Math.round((offset / blob.size) * 100) + '%' : ''));
+      const d = await this.api<{ upload_id?: string; file?: { name: string } }>('POST', '/api/client/agent/sessions/' + session + '/uploads',
+        { name, upload_id, offset, data_b64: await toBase64(blob.slice(offset, end)), done });
+      if (done) return d.file!.name;
+      upload_id = d.upload_id;
+      offset = end;
+    }
+  }
+
+  /** Sends the files not on the target yet. A PDF or Office file goes with its text, which few sandboxes can extract. */
+  private async uploadFiles(session: string) {
+    const files = this.files();
+    try {
+      for (const f of files) {
+        if (f.sent) continue;
+        const name = await this.upload(session, f.file, f.name);
+        const sent: { name: string; derived?: boolean }[] = [{ name }];
+        if (isDocument(f.name)) {
+          const text = await documentText(f.file).catch(() => '');
+          if (text) sent.push({ name: await this.upload(session, new Blob([text]), name + '.txt'), derived: true });
+        }
+        f.sent = sent;
+      }
+    } finally {
+      this.uploading.set('');
+    }
+    return files.flatMap((f) => f.sent!);
+  }
+
   async send(text: string, viaVoice = false) {
     const t = text.trim();
     const cur = this.current();
-    if (!t || !cur) return;
-    await this.api('POST', '/api/client/agent/sessions/' + cur.id + '/messages', { text: t, via_voice: viaVoice });
+    if ((!t && !this.files().length) || !cur || this.uploading()) return;
+    const attachments = await this.uploadFiles(cur.id);
+    await this.api('POST', '/api/client/agent/sessions/' + cur.id + '/messages', { text: t, via_voice: viaVoice, attachments: attachments.length ? attachments : undefined });
+    if (this.current()?.id !== cur.id) return;
+    this.clearFiles();
     this.status.set('running');
     if (this.isRemote()) this.startPolling(false);
   }
@@ -507,7 +576,7 @@ export function toolSummary(it: Item): string {
   const a = it.args || {};
   switch (it.name) {
     case 'bash': return '$ ' + (a['command'] || '');
-    case 'read_file': return 'Read ' + (a['path'] || '');
+    case 'read_file': return 'Read ' + String(a['path'] || '').replace(/^(.*[\\/]agent_uploads[\\/][^\\/]+|\/tmp\/uploads)[\\/]/, 'attached file ');
     case 'write_file': return 'Write ' + (a['path'] || '') + (a['content'] ? ' (' + a['content'].length + ' chars)' : '');
     case 'edit_file': return 'Edit ' + (a['path'] || '');
     case 'list_dir': return 'List ' + (a['path'] || '.');

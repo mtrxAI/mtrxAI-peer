@@ -307,6 +307,7 @@ async fn chat_session_create_list_get_delete() {
             vec![ChatMessage {
                 role: "user".to_string(),
                 content: "Hello world".to_string(),
+                attachments: Vec::new(),
             }],
             None,
         )
@@ -334,10 +335,12 @@ async fn chat_session_create_list_get_delete() {
                 ChatMessage {
                     role: "user".to_string(),
                     content: "Hello world".to_string(),
+                    attachments: Vec::new(),
                 },
                 ChatMessage {
                     role: "assistant".to_string(),
                     content: "Hi!".to_string(),
+                    attachments: Vec::new(),
                 },
             ],
             Some(created.created_at_unix),

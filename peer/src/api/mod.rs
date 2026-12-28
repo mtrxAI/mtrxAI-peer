@@ -122,9 +122,10 @@ pub fn router(state: ProxyState) -> Router {
             "/api/client/chat/sessions/:id",
             get(get_chat_session)
                 .put(put_chat_session)
-                .delete(delete_chat_session),
+                .delete(delete_chat_session)
+                .layer(crate::llm_proxy::chat_body_limit()),
         )
-        .route("/api/client/chat", post(crate::llm_proxy::chat_completion))
+        .route("/api/client/chat", post(crate::llm_proxy::chat_completion).layer(crate::llm_proxy::chat_body_limit()))
         .route("/api/client/llm/scan", get(get_llm_scan))
         .route("/api/client/llm/select", post(post_llm_select))
         .route(
@@ -1954,7 +1955,7 @@ fn auto_chat_title(messages: &[crate::tx_db::ChatMessage], current: &str) -> Str
     };
     let trimmed = first_user.content.trim();
     if trimmed.is_empty() {
-        return "New chat".to_string();
+        return first_user.attachments.first().map_or("New chat".to_string(), |a| a.name.clone());
     }
     let mut title: String = trimmed.chars().take(48).collect();
     if trimmed.chars().count() > 48 {

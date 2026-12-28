@@ -189,7 +189,7 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
         return match (m.as_str(), &parts[1..]) {
             ("GET" | "DELETE", []) => true,
             ("GET", ["events"]) => true,
-            ("POST", ["messages"]) | ("POST", ["cancel"]) | ("POST", ["stop"]) => true,
+            ("POST", ["messages" | "uploads" | "cancel" | "stop"]) => true,
             ("POST", ["approvals", id]) => !id.is_empty(),
             _ => false,
         };
@@ -755,6 +755,8 @@ mod tests {
         assert!(remote_route_allowed("GET", "/api/client/agent/sessions/abc/events?after=3", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/sessions/abc/approvals/c1", true));
         assert!(remote_route_allowed("DELETE", "/api/client/agent/sessions/abc", true));
+        assert!(remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", true));
+        assert!(!remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", false));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/config", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));

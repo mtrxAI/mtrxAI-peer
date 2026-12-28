@@ -171,6 +171,8 @@ pub fn open_main_window(app: &AppHandle, proxy_port: u16) -> Result<()> {
     let url = main_window_url(proxy_port)?;
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("mtrxAI")
+        // The page takes dropped files itself (chat, agents).
+        .disable_drag_drop_handler()
         .resizable(true);
 
     #[cfg(not(target_os = "android"))]

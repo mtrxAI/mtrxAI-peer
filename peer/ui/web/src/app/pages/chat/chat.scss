@@ -22,7 +22,11 @@
 .msgs { flex: 1; overflow-y: auto; min-height: 0; }
 .inner { max-width: 860px; margin: 0 auto; padding: 20px 16px 8px; display: flex; flex-direction: column; gap: 18px; }
 .msg.user { display: flex; justify-content: flex-end; }
-.bubble { max-width: 78%; background: color-mix(in srgb, var(--mat-sys-primary) 22%, var(--app-card)); border: 1px solid color-mix(in srgb, var(--mat-sys-primary) 30%, transparent);
+.mine { max-width: 78%; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.mine app-file-chips { justify-content: flex-end; }
+.attached { max-width: 860px; margin: 0 auto 8px; display: flex; flex-direction: column; gap: 6px; }
+.thread.dropping .box { border-color: var(--mat-sys-primary); border-style: dashed; }
+.bubble { background: color-mix(in srgb, var(--mat-sys-primary) 22%, var(--app-card)); border: 1px solid color-mix(in srgb, var(--mat-sys-primary) 30%, transparent);
   padding: 10px 14px; border-radius: 18px 18px 4px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg.assistant { display: flex; gap: 12px; align-items: flex-start; }
 .avatar { width: 28px; height: 28px; border-radius: 50%; background: var(--app-card); border: 1px solid var(--app-border); display: grid; place-items: center; flex-shrink: 0; }
@@ -37,7 +41,7 @@
 @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
 .err { display: flex; align-items: center; gap: 8px; color: var(--app-bad); background: rgba(248,113,113,.08); border: 1px solid rgba(248,113,113,.25); padding: 8px 12px; border-radius: 10px; }
 .composer { padding: 8px 16px 16px; padding-bottom: max(16px, var(--safe-bottom)); }
-.box { max-width: 860px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; background: var(--app-card); border: 1px solid var(--app-border); border-radius: 22px; padding: 6px 6px 6px 16px; }
+.box { max-width: 860px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; background: var(--app-card); border: 1px solid var(--app-border); border-radius: 22px; padding: 6px; }
 .box:focus-within { border-color: var(--mat-sys-primary); }
 .box > button { flex-shrink: 0; }
 textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: none; background: none; color: inherit; font: var(--mat-sys-body-large); padding: 8px 0; max-height: 200px; min-height: 24px; field-sizing: content; }

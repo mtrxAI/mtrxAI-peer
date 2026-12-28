@@ -1,6 +1,6 @@
 @if (state.current(); as cur) {
   <!-- ===== Session thread ===== -->
-  <div class="session">
+  <div class="session" (appFileDrop)="attach($event)" [dropDisabled]="!state.info()?.max_upload_bytes || !!state.uploading()">
     <header class="s-head">
       <button mat-icon-button (click)="state.closeSession()" aria-label="Back to sessions"><mat-icon svgIcon="arrow_back" /></button>
       <div class="min0 grow">
@@ -82,7 +82,7 @@
             <button class="tag" (click)="showPlan.set(true); selectedTask.set(row.tag.id)">▸ {{ row.tag.title }} · {{ row.tag.model }}</button>
           }
           @switch (row.it.kind) {
-            @case ('user') { <div class="u"><div class="bubble">@if (row.it.voice) {<mat-icon svgIcon="mic" class="ic" />} {{ row.it.text }}</div></div> }
+            @case ('user') { <div class="u">@if (row.it.files?.length) { <app-file-chips [files]="row.it.files!" /> }@if (row.it.text) { <div class="bubble">@if (row.it.voice) {<mat-icon svgIcon="mic" class="ic" />} {{ row.it.text }}</div> }</div> }
             @case ('assistant') { <div class="a md" [innerHTML]="row.it.text | md"></div> }
             @case ('error') { <div class="e"><mat-icon svgIcon="error" class="ic" /> {{ row.it.text }}</div> }
             @case ('tool') {
@@ -152,11 +152,14 @@
       @if (state.voiceError()) { <div class="small error-text">{{ state.voiceError() }}</div> }
       @if (state.recording()) { <div class="small rec">● Recording… {{ state.recSeconds() }}s · tap the mic again to {{ state.autoSend() ? 'send' : 'stop' }}</div> }
       @if (state.transcribing()) { <div class="small muted">Transcribing…</div> }
+      @if (state.files().length) { <app-file-chips [files]="state.files()" [removable]="!state.uploading()" (remove)="state.removeFile($event)" /> }
+      @if (state.uploading()) { <div class="small muted">Uploading {{ state.uploading() }}</div> }
       <div class="box">
+        @if (state.info()?.max_upload_bytes) { <app-attach-button [disabled]="!!state.uploading()" (files)="attach($event)" /> }
         <button mat-icon-button (click)="voice()" [disabled]="state.transcribing()" [matTooltip]="state.recording() ? 'Stop' : 'Voice command'" [class.recording]="state.recording()">
           <mat-icon [svgIcon]="state.recording() ? 'stop_circle' : 'mic'" /></button>
         <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)" placeholder="Message the agent…" aria-label="Message the agent"></textarea>
-        <button mat-mini-fab (click)="send()" [disabled]="!input().trim()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+        <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !state.files().length) || !!state.uploading()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
       </div>
       <mat-slide-toggle class="small" [checked]="state.autoSend()" (change)="state.toggleAutoSend()">Send voice commands right away</mat-slide-toggle>
     </footer>

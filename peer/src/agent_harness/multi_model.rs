@@ -659,9 +659,10 @@ If it is better done as a single task, reply {{\"subtasks\":[]}}.",
             .planner_model
             .clone()
             .unwrap_or_else(|| meta.model.clone());
-        let (request, history) = {
+        let (request, history, attachments) = {
             let d = session.data.lock().await;
-            request_and_history(&d.messages)
+            let (request, history) = request_and_history(&d.messages);
+            (request, history, super::uploads::listed(&d.messages[request_start(&d.messages)..]))
         };
         if request.trim().is_empty() {
             return Ok(());
@@ -793,6 +794,7 @@ If it is better done as a single task, reply {{\"subtasks\":[]}}.",
             let mut transcript = Transcript::Sub(vec![json!({
                 "role": "user",
                 "content": format!("Subtask: {}\n\n{}", node.title, node.description),
+                "attachments": attachments.clone(),
             })]);
             let calls_before = session.meta().await.tool_calls;
             let outcome = self
@@ -916,6 +918,11 @@ fn fallback_task(request: &str, profile: &MultiModelProfile) -> PlannedTask {
     }
 }
 
+/// Index after the last assistant reply.
+fn request_start(messages: &[Value]) -> usize {
+    messages.iter().rposition(|m| m["role"] == "assistant").map_or(0, |i| i + 1)
+}
+
 /// Latest user turn (all user messages after the last assistant reply) and a short history.
 fn request_and_history(messages: &[Value]) -> (String, String) {
     let text = |m: &Value| {
@@ -930,8 +937,7 @@ fn request_and_history(messages: &[Value]) -> (String, String) {
             .unwrap_or("")
             .to_string()
     };
-    let last_assistant = messages.iter().rposition(|m| role(m) == "assistant");
-    let start = last_assistant.map(|i| i + 1).unwrap_or(0);
+    let start = request_start(messages);
     let request = messages[start..]
         .iter()
         .filter(|m| role(m) == "user")

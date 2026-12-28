@@ -57,6 +57,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id", get(get_session).delete(delete_session))
         .route("/api/client/agent/sessions/:id/events", get(get_events))
         .route("/api/client/agent/sessions/:id/messages", post(post_message))
+        .route("/api/client/agent/sessions/:id/uploads", post(post_upload))
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
@@ -149,6 +150,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "enabled": cfg.enabled,
         "peer_id": peer_id,
         "remote_caller": remote,
+        // Peers that cannot take files for an agent do not send this.
+        "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -356,6 +359,23 @@ struct MessageBody {
     text: String,
     #[serde(default)]
     via_voice: bool,
+    /// Files sent to `/uploads` before.
+    #[serde(default)]
+    attachments: Vec<super::uploads::Attachment>,
+}
+
+/// One chunk of a file for the agent (see [`super::uploads`]).
+async fn post_upload(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(chunk): Json<super::uploads::Chunk>,
+) -> ApiResult {
+    let session = harness(&state).get(&id).await.ok_or_else(|| err(StatusCode::NOT_FOUND, "session not found"))?;
+    let dir = super::uploads::session_dir(&session.id);
+    let saved = tokio::task::spawn_blocking(move || super::uploads::receive(&dir, &chunk))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(saved.map_err(bad)?))
 }
 
 async fn post_message(
@@ -364,7 +384,7 @@ async fn post_message(
     Json(b): Json<MessageBody>,
 ) -> ApiResult {
     let h = harness(&state);
-    h.send_message(&id, b.text, b.via_voice).await.map_err(bad)?;
+    h.send_message(&id, b.text, b.via_voice, b.attachments).await.map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
