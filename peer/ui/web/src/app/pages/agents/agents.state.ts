@@ -627,6 +627,9 @@ export function toolSummary(it: Item): string {
     case 'read_preferences': return a['query'] ? 'Look up preferences for "' + a['query'] + '"' : 'Read your preferences';
     case 'save_preference': return 'Remember "' + (a['text'] || '') + '"';
     case 'delete_preference': return 'Forget preference ' + (a['id'] || '');
+    case 'read_memory': return a['query'] ? 'Look up "' + a['query'] + '" in memory' : 'Read memory';
+    case 'save_memory': return (a['scope'] === 'project' ? 'Remember for the whole project: "' : 'Note to self: "') + (a['text'] || '') + '"';
+    case 'delete_memory': return 'Forget ' + (a['scope'] === 'project' ? 'project note ' : 'own note ') + (a['id'] || '');
     default: {
       if (it.name?.startsWith(SELF_TOOLS)) return selfToolSummary(it);
       if (!it.name?.startsWith('mcp__')) return it.name || '';
@@ -655,6 +658,7 @@ export function toolIcon(name?: string): string {
     case 'todo_write': return 'checklist';
     case 'schedule_task': return 'schedule';
     case 'read_preferences': case 'save_preference': case 'delete_preference': return 'tune';
+    case 'read_memory': case 'save_memory': case 'delete_memory': return 'neurology';
     default: return 'build';
   }
 }

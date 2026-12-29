@@ -388,12 +388,17 @@ pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
 }
 
+/// What single agents remember, one file each.
+pub fn memory_dir() -> PathBuf {
+    data_dir().join("agent_memory")
+}
+
 /// Files of this peer that agents must never see, wherever they are. Most of them live in
 /// [`data_dir`], which is closed as a whole when it is a folder of its own.
 pub fn secret_files() -> Vec<PathBuf> {
     let client = PathBuf::from(crate::client_config::client_config_path());
     let beside_client = ["peer_config.json", "sealed_cell_pins.json"].map(|f| client.with_file_name(f));
-    let mut out = vec![config_path(), sessions_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
+    let mut out = vec![config_path(), sessions_dir(), memory_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
     out.extend(beside_client);
     out.push(client);
     out.push(PathBuf::from(crate::tx_db::TX_DB_PATH));

@@ -1,6 +1,7 @@
-//! User preferences kept in the project folder: what the tools write there, who may use them, and
-//! that later sessions get them, as plain text or with embeddings. A scripted model drives
-//! sessions on this machine and, when Docker is available, in a container.
+//! What agents keep between sessions. User preferences in the project folder: what the tools write
+//! there, who may use them, and that later sessions get them, as plain text or with embeddings.
+//! Memory of the project and of single agents: who gets which, and when it goes away. A scripted
+//! model drives sessions on this machine and, when Docker is available, in a container.
 
 #![cfg(unix)]
 
@@ -128,6 +129,24 @@ impl Client {
     async fn events(&self, id: &str) -> Vec<Value> {
         let r = self.http.get(format!("{}/sessions/{id}/events", self.base)).send().await.unwrap();
         r.json::<Value>().await.unwrap()["events"].as_array().unwrap().clone()
+    }
+
+    async fn delete(&self, path: &str) {
+        let r = self.http.delete(format!("{}{path}", self.base)).send().await.unwrap();
+        assert!(r.status().is_success(), "{path}");
+    }
+
+    /// Start a scheduled task now and wait for the run to end; returns its session.
+    async fn run_schedule(&self, id: &str) -> String {
+        let r = self.post(&format!("/schedules/{id}/run"), json!({})).await;
+        let session = r["session_id"].as_str().unwrap().to_string();
+        for _ in 0..600 {
+            if self.events(&session).await.iter().any(|e| e["status"] == "idle") {
+                return session;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("run did not finish: {:#?}", self.events(&session).await);
     }
 
     /// Have the model make these calls; returns their results, giving `approve` to every request.
@@ -358,5 +377,101 @@ async fn preferences_stay_in_the_project() {
     } else {
         eprintln!("skipping the container part: docker not available");
     }
+    memory_of_projects_and_agents(&c, &app, &other, &data).await;
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+async fn memory_of_projects_and_agents(c: &Client, app: &Path, other: &Path, data: &Path) {
+    let save = |scope: &str, text: &str| ("save_memory", json!({"scope": scope, "text": text}));
+    let project_file = app.join(".mtrxai/memory.json");
+    let agent_file = |id: &str| data.join(format!("agent_memory/{id}.json"));
+
+    // Declined: the project's memory stays as it was. The agent's own needs no approval.
+    let first = c.create(json!({"mounts": [app], "approval_mode": "ask_writes"})).await;
+    let r = c.run(&first, &[save("project", "Staging uses port 5433"), save("agent", "Migrated 3 of 7 tables")], false).await;
+    assert!(r[0]["ok"] == false && !project_file.exists(), "{r:#?}");
+    assert!(r[1]["ok"] == true && agent_file(&first).exists(), "{r:#?}");
+    let r = c.run(&first, &[save("project", "Staging uses port 5433"), save("everyone", "No")], true).await;
+    assert!(r[0]["ok"] == true && r[1]["ok"] == false, "{r:#?}");
+    assert_eq!(read(&project_file)["memories"].as_array().unwrap().len(), 1);
+
+    // The same agent gets both back, another one of the project only the shared one, and an agent
+    // elsewhere neither.
+    let knows = |c: &Client| (c.system_prompt().contains("port 5433"), c.system_prompt().contains("3 of 7 tables"));
+    c.run(&first, &[], true).await;
+    assert_eq!(knows(c), (true, true), "{}", c.system_prompt());
+    let second = c.create(json!({"mounts": [app], "approval_mode": "auto"})).await;
+    let r = c.run(&second, &[("read_memory", json!({"query": "staging port"}))], true).await;
+    assert_eq!(knows(c), (true, false), "{}", c.system_prompt());
+    assert!(out(&r[0]).contains("port 5433") && out(&r[0]).contains("Your own memory: empty"), "{r:#?}");
+    let elsewhere = c.create(json!({"mounts": [other], "approval_mode": "auto"})).await;
+    c.run(&elsewhere, &[], true).await;
+    assert_eq!(knows(c), (false, false), "{}", c.system_prompt());
+
+    // Sessions at work at the same time: what one adds reaches the other before its next step.
+    c.script.steps.lock().unwrap().push_back(json!({
+        "role": "assistant", "content": "",
+        "tool_calls": [{"id": "slow", "type": "function", "function": {"name": "bash", "arguments": "{\"command\": \"sleep 3\"}"}}]
+    }));
+    c.post(&format!("/sessions/{second}/messages"), json!({"text": "wait"})).await;
+    for _ in 0..100 {
+        if c.events(&second).await.iter().any(|e| e["type"] == "tool_call" && e["call_id"] == "slow") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    c.run(&first, &[save("project", "Releases happen on Friday")], true).await;
+    let done = |e: &Value| e["type"] == "tool_result" && e["call_id"] == "slow";
+    for _ in 0..200 {
+        if c.events(&second).await.iter().skip_while(|e| !done(e)).any(|e| e["status"] == "idle") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let waited = c.last_request()["messages"].to_string();
+    assert!(waited.contains("sleep 3") && c.system_prompt().contains("Releases happen on Friday"), "{waited}");
+
+    // Replacing and forgetting stay within one level.
+    let note = read(&agent_file(&first))["memories"][0]["id"].as_str().unwrap().to_string();
+    let r = c.run(&first, &[
+        ("save_memory", json!({"scope": "agent", "id": note, "text": "Migrated 5 of 7 tables"})),
+        ("delete_memory", json!({"scope": "project", "id": note})),
+        ("delete_memory", json!({"scope": "agent", "id": note})),
+    ], true).await;
+    let ok: Vec<bool> = r.iter().map(|r| r["ok"].as_bool().unwrap()).collect();
+    assert_eq!(ok, [true, false, true], "{r:#?}");
+    assert!(out(&r[2]).contains("5 of 7"), "{r:#?}");
+
+    // Read-only and folderless sessions still have a memory of their own.
+    for body in [json!({"mounts": [app], "approval_mode": "read_only"}), json!({"approval_mode": "auto"})] {
+        let id = c.create(body).await;
+        let r = c.run(&id, &[save("project", "No"), save("agent", "Yes")], true).await;
+        assert!(r[0]["ok"] == false && r[1]["ok"] == true, "{r:#?}");
+        c.delete(&format!("/sessions/{id}")).await;
+        assert!(!agent_file(&id).exists());
+    }
+    assert_eq!(read(&project_file)["memories"].as_array().unwrap().len(), 2);
+
+    // A container session shares the same project memory as those on the computer.
+    if docker_available() {
+        let id = c.create(json!({"mounts": [app], "execution": "container", "approval_mode": "auto"})).await;
+        let r = c.run(&id, &[save("project", "CI needs Node 22")], true).await;
+        assert!(r[0]["ok"] == true && c.system_prompt().contains("port 5433"), "{r:#?}");
+        assert_eq!(read(&project_file)["memories"].as_array().unwrap().len(), 3);
+        c.delete(&format!("/sessions/{id}")).await;
+    }
+
+    // All runs of a scheduled task are one agent, until the task and its sessions are gone.
+    let task = json!({"prompt": "Check for news", "mounts": [app], "approval_mode": "read_only",
+                      "schedule": {"kind": "daily", "time": "03:00"}});
+    let task = c.post("/schedules", task).await["schedule"]["id"].as_str().unwrap().to_string();
+    let run1 = c.run_schedule(&task).await;
+    c.run(&run1, &[save("agent", "Last seen version 1.4")], true).await;
+    c.delete(&format!("/sessions/{run1}")).await;
+    let run2 = c.run_schedule(&task).await;
+    assert!(run1 != run2 && c.system_prompt().contains("Last seen version 1.4"), "{}", c.system_prompt());
+    c.delete(&format!("/schedules/{task}")).await;
+    assert!(agent_file(&task).exists());
+    c.delete(&format!("/sessions/{run2}")).await;
+    assert!(!agent_file(&task).exists());
 }
