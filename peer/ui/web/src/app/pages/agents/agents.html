@@ -7,7 +7,11 @@
         <div class="s-title ellipsis">{{ cur.title }}</div>
         <div class="s-meta">
           <app-pill [tone]="statusTone(state.status())">{{ statusLabel(state.status()) }}</app-pill>
-          <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span>
+          @if (state.info()?.switch_model) {
+            <app-model-picker [small]="true" [label]="cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model" [models]="state.modelList()" [value]="cur.model"
+              [profiles]="state.profiles()" [profile]="cur.multi_model?.id ?? ''" [on]="state.targetName()" (opened)="state.loadModels()"
+              (pick)="switchModel({ model: $event })" (pickProfile)="switchModel({ multi_model: $event })" />
+          } @else { <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span> }
           @if (cur.execution === 'host' && !state.onDevice() && (!state.hostProtected() || cur.unprotected)) { <app-pill tone="warn" icon="warning">without protection</app-pill> }
           <span class="mono subtle ellipsis">{{ mountText(cur) }}</span>
         </div>
@@ -19,8 +23,8 @@
       <button mat-icon-button (click)="state.toggleSpeak()" [matTooltip]="state.speak() ? 'Stop reading replies aloud' : 'Read replies aloud'">
         <mat-icon [svgIcon]="state.speak() ? 'volume_up' : 'volume_off'" /></button>
       @if (state.busy()) { <button mat-stroked-button (click)="state.cancel()"><mat-icon svgIcon="stop" /> Stop</button> }
+      @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
     </header>
-    @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
 
     @if (ctxSummary() || state.todos().length) {
       <div class="ctx">
@@ -84,6 +88,7 @@
           @switch (row.it.kind) {
             @case ('user') { <div class="u">@if (row.it.files?.length) { <app-file-chips [files]="row.it.files!" /> }@if (row.it.text) { <div class="bubble">@if (row.it.voice) {<mat-icon svgIcon="mic" class="ic" />} {{ row.it.text }}</div> }</div> }
             @case ('assistant') { <div class="a md" [innerHTML]="row.it.text | md"></div> }
+            @case ('note') { <div class="note small muted">{{ row.it.text }}</div> }
             @case ('error') { <div class="e"><mat-icon svgIcon="error" class="ic" /> {{ row.it.text }}</div> }
             @case ('tool') {
               <div class="tool" [class.pending]="row.it.pending">

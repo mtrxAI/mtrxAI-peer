@@ -65,6 +65,14 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
+    /// What answers in this session, as shown to the user.
+    pub fn model_label(&self) -> String {
+        match &self.multi_model {
+            Some(p) => format!("Multi-model · {}", p.name),
+            None => self.model.clone(),
+        }
+    }
+
     /// Take over the configurable part of `new`, leaving the session's progress alone.
     pub fn adopt_config(&mut self, new: &SessionMeta) {
         self.title = new.title.clone();
@@ -123,7 +131,11 @@ pub enum EventKind {
         change: Option<super::self_config::ChangeRequest>,
     },
     /// The session's own configuration (folders, model, ...) changed.
-    SessionUpdated {},
+    SessionUpdated {
+        /// What answers from now on, when that changed: a model, or a multi-model profile by name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
     ApprovalResolved {
         call_id: String,
         approved: bool,
