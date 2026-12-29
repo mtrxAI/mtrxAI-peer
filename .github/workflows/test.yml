@@ -154,6 +154,7 @@ jobs:
           - genuine_tpm
           - token_usage
           - tx_db
+          - web_search
     steps:
       - name: Checkout peer
         uses: actions/checkout@v4

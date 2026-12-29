@@ -208,14 +208,30 @@ impl McpClient {
                 let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
                 Conn::Stdio(Box::new(StdioConn { _child: child, stdin, stdout }))
             }
-            McpTransport::Http => Conn::Http {
-                http: http.clone(),
-                url: config.url.clone().unwrap_or_default(),
-                headers: config.headers.clone(),
-                session_id: None,
-            },
+            McpTransport::Http => return Self::connect_http(config, http).await?.with_tools().await,
         };
-        let mut client = Self { config, conn: Mutex::new(conn), next_id: AtomicU64::new(1), tools: Vec::new() };
+        Self::handshake(config, conn).await?.with_tools().await
+    }
+
+    /// Connect to an `http` server without listing its tools, for callers that know which one they want.
+    pub async fn connect_http(config: McpServerConfig, http: &reqwest::Client) -> Result<Self, String> {
+        validate_config(&config)?;
+        let conn = Conn::Http {
+            http: http.clone(),
+            url: config.url.clone().unwrap_or_default(),
+            headers: config.headers.clone(),
+            session_id: None,
+        };
+        Self::handshake(config, conn).await
+    }
+
+    async fn with_tools(mut self) -> Result<Self, String> {
+        self.tools = self.list_tools().await?;
+        Ok(self)
+    }
+
+    async fn handshake(config: McpServerConfig, conn: Conn) -> Result<Self, String> {
+        let client = Self { config, conn: Mutex::new(conn), next_id: AtomicU64::new(1), tools: Vec::new() };
         client
             .request(
                 "initialize",
@@ -228,7 +244,6 @@ impl McpClient {
             )
             .await?;
         client.notify("notifications/initialized", json!({})).await?;
-        client.tools = client.list_tools().await?;
         Ok(client)
     }
 

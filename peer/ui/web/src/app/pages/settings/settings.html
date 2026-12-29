@@ -51,6 +51,33 @@
             </div>
           </mat-card>
 
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Internet search</h3></div>
+            <div class="panel-body stack">
+              <div class="setting">
+                <div><div>Search the internet in Chat</div><div class="small muted">The model decides when to search. The search words, written by the model from your conversation, and your IP address go to <a href="https://exa.ai" target="_blank" rel="noopener noreferrer" class="link">Exa</a>, which <a href="https://exa.ai/privacy-policy" target="_blank" rel="noopener noreferrer" class="link">may use searches to train its models</a>. The rest of the chat is not sent to it.</div></div>
+                <mat-slide-toggle [checked]="s.web_search_enabled" (change)="toggle('web_search_enabled', $event.checked)" aria-label="Search the internet in Chat" />
+              </div>
+              @if (s.web_search_enabled) {
+                @if (!s.web_search_allowed) {
+                  <div class="note"><mat-icon svgIcon="info" /><span>Searches do not run now, because <a routerLink="." [queryParams]="{ tab: 'where' }" class="link">Where it runs</a> keeps your text off cloud services.</span></div>
+                }
+                @if (s.web_search_key_set) {
+                  <div class="setting">
+                    <div><div>Your Exa key is in use</div><div class="small muted">Searches count on your Exa plan.</div></div>
+                    <button mat-stroked-button type="button" (click)="saveExaKey('')" [disabled]="saving() === 'exa'">Remove</button>
+                  </div>
+                } @else {
+                  <form class="key" (ngSubmit)="saveExaKey(exaKey.trim())">
+                    <mat-form-field><mat-label>Exa key (optional)</mat-label><input matInput type="password" name="exa" [(ngModel)]="exaKey" autocomplete="off" />
+                      <mat-hint>Free without a key, up to a daily limit set by Exa</mat-hint></mat-form-field>
+                    <button mat-stroked-button type="submit" [disabled]="!exaKey.trim() || saving() === 'exa'">Save</button>
+                  </form>
+                }
+              }
+            </div>
+          </mat-card>
+
           @if (!store.mobile) {
             <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Model defaults</h3></div>

@@ -33,6 +33,17 @@
 .avatar img { width: 18px; }
 .chat.compact .avatar { display: none; }
 .body { flex: 1; position: relative; padding-top: 3px; }
+details.search { display: block; }
+.search, .search summary { display: flex; align-items: center; gap: 6px; color: var(--app-muted); font: var(--mat-sys-body-small); min-width: 0; overflow-wrap: anywhere; }
+.search { margin-bottom: 8px; }
+.search summary { cursor: pointer; width: fit-content; max-width: 100%; list-style: none; padding: 4px 0; }
+.search summary::-webkit-details-marker { display: none; }
+.search summary:hover { color: inherit; text-decoration: underline; }
+.search .n { flex-shrink: 0; }
+.search .n::before { content: '· '; }
+.search mat-icon { width: 16px; height: 16px; flex-shrink: 0; }
+.search a { display: block; padding: 4px 0 4px 22px; color: var(--mat-sys-primary); text-decoration: none; }
+.search a:hover { text-decoration: underline; }
 .copy { position: absolute; right: -8px; bottom: -36px; opacity: 0; transition: opacity .15s; transform: scale(.85); }
 .msg:hover .copy { opacity: 1; }
 .typing { display: flex; gap: 5px; padding: 8px 0; }

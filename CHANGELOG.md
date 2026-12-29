@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Internet search in Chat**: the model can search the internet when it needs to, and the reply shows the searches and their pages. On by default; Settings, General turns it off. The search words and your IP address go to Exa, free without a key within its daily limit. See [docs/WEB_SEARCH.md](docs/WEB_SEARCH.md).
 - **Attach files in Chat and Agents**: with the paperclip, by dropping them on the page or by pasting. Chat reads text and code, PDF, Word, Excel, PowerPoint and images (images need a model that can see them). Agents take any file up to 50 MB, also from a paired phone; the files stay outside the project folder and are deleted with the session. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#attached-files).
 - **My devices** in Settings, Where it runs, also on the phone: choose whether camera and voice may use your paired computer, and pick the computer that analyzes camera images. The Camera page has the same choice. See [docs/WHERE_IT_RUNS.md](docs/WHERE_IT_RUNS.md#my-devices).
 - **Genuine TPMs**: where attested icells are required, the TPM that signs an icell's evidence must be certified by its manufacturer. The peer registers its icell's TPM at the lobby by itself and shows the result under LLM servers. Needs the next icell version on the provider. See [docs/ATTESTATION.md](docs/ATTESTATION.md#genuine-tpms).
