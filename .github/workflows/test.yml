@@ -132,9 +132,14 @@ jobs:
           - agent_keep_awake
           - agent_host_protection
           - agent_proxy_http
+          - agent_ports
+          - agent_project_sandbox
           - agent_preferences
           - agent_uploads
           - agent_self_config
+          - device_link_relay
+          - agent_todos
+          - agent_switch_model
           - attestation
           - e2ee_security
           - llm_backend
@@ -154,6 +159,7 @@ jobs:
           - genuine_tpm
           - token_usage
           - tx_db
+          - web_search
     steps:
       - name: Checkout peer
         uses: actions/checkout@v4

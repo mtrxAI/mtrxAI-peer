@@ -1,12 +1,14 @@
-//! Sandbox lifecycle: one long-lived container per agent session (Docker, Podman or nerdctl),
+//! Sandbox lifecycle: one long-lived container per project (Docker, Podman or nerdctl),
 //! tools run through `<cli> exec` with arguments passed as argv (never through a host shell).
 //! Sessions in host mode skip the container and run the same POSIX scripts with the host's `sh`
 //! in the session's working directory, confined by the `agent-sandbox` crate.
 
 use super::mounts::{MountMode, MountSpec};
+use super::ports::PortSpec;
 use super::runtime::{ContainerCli, Flavor, HostShell};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -34,6 +36,8 @@ pub struct SandboxSpec {
     pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
+    /// Published by containers; see [`super::ports`].
+    pub ports: Vec<PortSpec>,
     /// Container path, or the host folder for host sessions.
     pub workdir: String,
     pub memory: String,
@@ -144,28 +148,21 @@ async fn run_cli(cli: &ContainerCli, args: &[&str], timeout: Duration) -> Result
     run_command(cmd, None, timeout).await
 }
 
-async fn read_limited<R: AsyncRead + Unpin>(mut r: R, limit: usize) -> (Vec<u8>, bool) {
-    let mut buf = Vec::new();
+/// Output read so far, and whether some was left out.
+type Collected = Arc<Mutex<(Vec<u8>, bool)>>;
+
+async fn read_limited<R: AsyncRead + Unpin>(mut r: R, limit: usize, into: Collected) {
     let mut chunk = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if buf.len() < limit {
-                    let take = n.min(limit - buf.len());
-                    buf.extend_from_slice(&chunk[..take]);
-                    if take < n {
-                        truncated = true;
-                    }
-                } else {
-                    truncated = true;
-                }
-            }
-        }
+    while let Ok(n @ 1..) = r.read(&mut chunk).await {
+        let mut c = into.lock().unwrap_or_else(|e| e.into_inner());
+        let take = n.min(limit.saturating_sub(c.0.len()));
+        c.0.extend_from_slice(&chunk[..take]);
+        c.1 |= take < n;
     }
-    (buf, truncated)
 }
+
+/// How long to wait for the rest of the output once a command has ended.
+const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// Spawn `cmd`, optionally feed stdin, and collect bounded output with a timeout.
 pub async fn run_command(
@@ -188,8 +185,9 @@ pub async fn run_command(
     }
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
-    let out_task = tokio::spawn(read_limited(stdout, MAX_EXEC_OUTPUT_BYTES));
-    let err_task = tokio::spawn(read_limited(stderr, MAX_EXEC_OUTPUT_BYTES));
+    let (out, err) = (Collected::default(), Collected::default());
+    let out_task = tokio::spawn(read_limited(stdout, MAX_EXEC_OUTPUT_BYTES, out.clone()));
+    let err_task = tokio::spawn(read_limited(stderr, MAX_EXEC_OUTPUT_BYTES, err.clone()));
 
     let (code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => (status.code(), false),
@@ -199,8 +197,11 @@ pub async fn run_command(
             (None, true)
         }
     };
-    let (out, out_trunc) = out_task.await.unwrap_or_default();
-    let (err, err_trunc) = err_task.await.unwrap_or_default();
+    // A program left in the background, such as a web server, keeps the output open. It is still read
+    // after this, or the program would end when it writes.
+    let _ = tokio::time::timeout(OUTPUT_GRACE, async { tokio::join!(out_task, err_task) }).await;
+    let take = |c: Collected| std::mem::take(&mut *c.lock().unwrap_or_else(|e| e.into_inner()));
+    let ((out, out_trunc), (err, err_trunc)) = (take(out), take(err));
     Ok(ExecOutput {
         code,
         stdout: String::from_utf8_lossy(&out).to_string(),
@@ -285,6 +286,10 @@ pub fn run_args(spec: &SandboxSpec, flavor: Flavor) -> Vec<String> {
         args.push("--mount".into());
         args.push(m.docker_mount_arg());
     }
+    for p in &spec.ports {
+        args.push("-p".into());
+        args.push(p.publish_arg());
+    }
     args.push("--entrypoint".into());
     args.push("sh".into());
     args.push(spec.image.clone());
@@ -329,12 +334,22 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
         if start.success() {
             return Ok(());
         }
+        if !spec.ports.is_empty() && is_port_conflict(&start.stderr) {
+            // It works again once the port is free: keep what the agent has in it.
+            return Err(format!(
+                "a port of this session is used by another program or session ({}). Free it or change the session's ports",
+                first_line(&start.stderr).unwrap_or_default()
+            ));
+        }
         // Stale container (e.g. a mount source vanished): recreate.
         let _ = remove(cli, &spec.container_name).await;
     }
     let args = match &spec.saved_image {
         Some(saved) if image_exists(cli, saved).await => {
             run_args(&SandboxSpec { image: saved.clone(), ..spec.clone() }, cli.flavor)
+        }
+        _ if spec.image == super::config::DEFAULT_SANDBOX_IMAGE => {
+            run_args(&SandboxSpec { image: prepared_image(cli, &spec.image).await?, ..spec.clone() }, cli.flavor)
         }
         _ => run_args(spec, cli.flavor),
     };
@@ -352,6 +367,13 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
     }
 }
 
+fn is_port_conflict(stderr: &str) -> bool {
+    let e = stderr.to_ascii_lowercase();
+    ["port is already allocated", "address already in use", "ports are not available", "only one usage of each socket address"]
+        .iter()
+        .any(|m| e.contains(m))
+}
+
 fn is_missing_container(stderr: &str) -> bool {
     let e = stderr.to_ascii_lowercase();
     e.contains("no such container") || e.contains("no container with name or id") || e.contains("not found")
@@ -364,6 +386,58 @@ pub async fn remove(cli: &ContainerCli, container: &str) -> Result<(), String> {
     } else {
         Err(first_line(&out.stderr).unwrap_or_default())
     }
+}
+
+/// What agents and MCP servers expect to find; plain Debian does not even have `curl`. Agents usually
+/// run as the user, who cannot install packages in the container.
+const DEFAULT_IMAGE_PACKAGES: &str = "ca-certificates curl git openssh-client build-essential pkg-config \
+python3 python3-pip python3-venv nodejs npm ripgrep jq zip unzip procps less";
+
+fn prepared_tag(base: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let version = Sha256::digest(DEFAULT_IMAGE_PACKAGES.as_bytes());
+    format!("mtrxai-agent:{}-{:02x}{:02x}{:02x}{:02x}", base.replace(':', "-"), version[0], version[1], version[2], version[3])
+}
+
+/// `base` (the default image) with [`DEFAULT_IMAGE_PACKAGES`], made once on this computer.
+async fn prepared_image(cli: &ContainerCli, base: &str) -> Result<String, String> {
+    static PREPARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = PREPARING.lock().await;
+    let tag = prepared_tag(base);
+    if image_exists(cli, &tag).await {
+        return Ok(tag);
+    }
+    let name = format!("mtrxai-agent-prepare-{}", uuid::Uuid::new_v4().simple());
+    let script = format!(
+        "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends {DEFAULT_IMAGE_PACKAGES} \
+&& rm -rf /var/lib/apt/lists/*"
+    );
+    let run = ["run", "--name", &name, "--label", "mtrxai.agent=1", "--entrypoint", "sh", base, "-c", &script];
+    let made = match run_cli(cli, &run, Duration::from_secs(1800)).await {
+        Ok(out) if out.success() => run_cli(cli, &["commit", &name, &tag], Duration::from_secs(600)).await,
+        other => other,
+    };
+    let _ = remove(cli, &name).await;
+    let out = made?;
+    if out.success() {
+        return Ok(tag);
+    }
+    let reason = if out.timed_out {
+        "it took too long".to_string()
+    } else {
+        // apt starts the lines that matter with "E:".
+        let error = out.stderr.lines().find(|l| l.starts_with("E:")).map(str::to_string);
+        error.or_else(|| first_line(&out.stderr)).unwrap_or_else(|| format!("exit {:?}", out.code))
+    };
+    Err(format!(
+        "the default sandbox image could not be prepared from {base}: {reason}. The first time needs an Internet connection; \
+you can also choose another image in Settings, Agents"
+    ))
+}
+
+/// Delete a folder in a running container.
+pub async fn remove_folder(cli: &ContainerCli, container: &str, path: &str) {
+    let _ = run_cli(cli, &["exec", container, "rm", "-rf", "--", path], Duration::from_secs(30)).await;
 }
 
 async fn image_exists(cli: &ContainerCli, image: &str) -> bool {
@@ -475,13 +549,14 @@ mod tests {
             runtime: Some("runsc".into()),
             container_name: container_name_for("abc-123"),
             session_id: "abc-123".into(),
-            image: "node:22-bookworm".into(),
+            image: "debian:13".into(),
             saved_image: None,
             network: "none".into(),
             mounts: vec![
                 MountSpec { host: "/src".into(), container: "/workspace".into(), mode: MountMode::Rw },
                 MountSpec { host: "/data".into(), container: "/data".into(), mode: MountMode::Ro },
             ],
+            ports: vec!["8080:3000".parse().unwrap(), "5353/udp".parse().unwrap()],
             workdir: "/workspace".into(),
             memory: "2g".into(),
             cpus: "1".into(),
@@ -503,6 +578,7 @@ mod tests {
         assert!(joined.contains("--runtime runsc"));
         assert!(joined.contains("type=bind,source=/src,target=/workspace"));
         assert!(joined.contains("type=bind,source=/data,target=/data,readonly"));
+        assert!(joined.contains("-p 127.0.0.1:8080:3000/tcp -p 127.0.0.1:5353:5353/udp"));
         assert!(!joined.contains("docker.sock"));
         assert_eq!(container_name_for("abc-123"), "mtrxai-agent-abc123");
     }

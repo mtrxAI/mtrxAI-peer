@@ -12,9 +12,12 @@ pub mod context;
 pub mod keep_awake;
 pub mod link;
 pub mod mcp;
+pub mod memory;
 pub mod mounts;
 pub mod multi_model;
 pub mod policy;
+pub mod ports;
+pub mod project_sandbox;
 pub mod preferences;
 pub mod remote;
 pub mod runtime;
@@ -25,6 +28,7 @@ pub mod self_config;
 pub mod session;
 pub mod settings;
 pub mod speech;
+pub mod todos;
 pub mod tools;
 pub mod uploads;
 pub mod vision;
@@ -134,6 +138,23 @@ fn confinement(workdir: &str, mounts: &[mounts::MountSpec], peer_port: u16) -> R
     Ok(agent_sandbox::Policy { read, write, protected, private: data.join("agent_home"), blocked_ports: vec![peer_port] })
 }
 
+fn validate_network(network: &str) -> Result<(), String> {
+    if !matches!(network, "bridge" | "none") {
+        return Err("network must be 'bridge' or 'none'".into());
+    }
+    Ok(())
+}
+
+fn default_workdir(mounts: &[mounts::MountSpec]) -> String {
+    mounts.first().map_or_else(|| "/workspace".to_string(), |m| m.container.clone())
+}
+
+/// Folder of host sessions without one: shared by the sessions of a project.
+fn scratch_dir(meta: &SessionMeta) -> std::path::PathBuf {
+    let name = meta.project.as_ref().map_or_else(|| meta.id.clone(), |p| format!("project-{p}"));
+    config::workspaces_dir().join(name)
+}
+
 fn validate_image(image: &str) -> Result<(), String> {
     if image.starts_with('-') || image.chars().any(char::is_whitespace) {
         return Err("invalid image name".into());
@@ -153,6 +174,10 @@ pub struct AgentHarness {
     keep_awake: keep_awake::KeepAwake,
     /// Last container CLI that answered (cleared when the settings change or it stops working).
     container_cli: RwLock<Option<runtime::ContainerCli>>,
+    /// See [`AgentHarness::lock_container`].
+    container_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while a new session looks for a container to share, so that two do not miss each other.
+    joining: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -167,6 +192,13 @@ pub struct CreateSessionRequest {
     pub network: Option<String>,
     #[serde(default)]
     pub mounts: Vec<MountRequest>,
+    /// Ports to open on this computer: `3000`, `8080:3000` or `5353/udp`.
+    #[serde(default)]
+    pub ports: Vec<ports::PortSpec>,
+    /// Project of the user interface. Its sessions share one container: when there is one already,
+    /// its folders, image, network and ports are used instead of the ones above.
+    #[serde(default)]
+    pub project: Option<String>,
     #[serde(default)]
     pub workdir: Option<String>,
     #[serde(default)]
@@ -190,8 +222,32 @@ pub struct CreateSessionRequest {
     pub multi_model: Option<String>,
 }
 
+/// What answers in a session: one model, or a multi-model profile (then `model` is its fallback).
+#[derive(Debug, Deserialize, Default)]
+pub struct SetModelRequest {
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Profile id; empty or missing for a single model.
+    #[serde(default)]
+    pub multi_model: Option<String>,
+}
+
 const LLM_TIMEOUT: Duration = Duration::from_secs(900);
 const MAX_TRANSCRIPT_CHARS: usize = 160_000;
+
+/// How long to wait before asking the model again after `failures` failed answers; `None` when
+/// another try is no use. A model server that crashed needs up to a minute to load again.
+fn llm_retry_delay(status: u16, body: &str, failures: u32, retry_500: bool) -> Option<Duration> {
+    let seconds: &[u64] = match status {
+        // The peer itself says this; it stays true until the user does something.
+        503 if body.contains("No LLM servers attached") => &[],
+        502..=504 => &[2, 4, 8, 16, 30],
+        // Often an answer that the server could not read (a malformed tool call): ask again.
+        500 if retry_500 => &[1, 3],
+        _ => &[],
+    };
+    seconds.get(failures.checked_sub(1)? as usize).copied().map(Duration::from_secs)
+}
 
 impl AgentHarness {
     pub fn new(state: ProxyState) -> Self {
@@ -219,6 +275,8 @@ impl AgentHarness {
             pin_failures: tokio::sync::Mutex::new(HashMap::new()),
             keep_awake: Default::default(),
             container_cli: RwLock::new(None),
+            container_locks: Default::default(),
+            joining: Default::default(),
         }
     }
 
@@ -292,7 +350,7 @@ impl AgentHarness {
                 .join(rest.replace('/', std::path::MAIN_SEPARATOR_STR))
                 .to_string_lossy()
                 .to_string(),
-            None => config::workspaces_dir().join(&meta.id).to_string_lossy().to_string(),
+            None => scratch_dir(meta).to_string_lossy().to_string(),
         }
     }
 
@@ -371,6 +429,7 @@ impl AgentHarness {
             image: meta.image.clone(),
             saved_image: meta.saved_image.clone(),
             network: meta.network.clone(),
+            ports: meta.ports.clone(),
             mounts,
             workdir,
             memory: cfg.memory_limit.clone(),
@@ -413,31 +472,11 @@ impl AgentHarness {
             .or(cfg.default_model.clone())
             .ok_or("model is required")?;
         let multi_model = match req.multi_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            Some(pid) => Some(
-                cfg.multi_model_profiles
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown multi-model profile '{pid}'"))?,
-            ),
+            Some(pid) => Some(cfg.model_profile(pid)?),
             None => None,
         };
+        let project = project_sandbox::validate_project(req.project.as_deref())?;
         let workspace = device_workspace()?;
-        let mounts = validate_mounts(
-            &req.mounts,
-            &MountPolicy {
-                allowed_roots: &cfg.allowed_mount_roots,
-                remote: remote_device.is_some(),
-                workspace: workspace.as_deref(),
-            },
-        )?;
-        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
-            Some(w) => validate_container_path(w)?,
-            None => mounts
-                .first()
-                .map(|m| m.container.clone())
-                .unwrap_or_else(|| "/workspace".to_string()),
-        };
         let execution = match req.execution {
             Some(e) => effective_execution(e),
             None => Self::default_execution(&cfg, remote_device.is_some(), self.container_cli().await.is_ok()),
@@ -451,6 +490,27 @@ use a container session or enable it in Agent settings on the desktop"
             require_host_protection(&cfg)?;
             runtime::check_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some())?;
         }
+        let joining = self.joining.lock().await;
+        let existing = match execution {
+            runtime::ExecutionMode::Container => self.in_project(project.as_deref()).await,
+            runtime::ExecutionMode::Host => None,
+        };
+        let mounts = if existing.is_some() {
+            Vec::new()
+        } else {
+            validate_mounts(
+                &req.mounts,
+                &MountPolicy {
+                    allowed_roots: &cfg.allowed_mount_roots,
+                    remote: remote_device.is_some(),
+                    workspace: workspace.as_deref(),
+                },
+            )?
+        };
+        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
+            Some(w) => validate_container_path(w)?,
+            None => default_workdir(&mounts),
+        };
         let network = match execution {
             // Host sessions share the computer's network; there is nothing to cut.
             runtime::ExecutionMode::Host => "host".to_string(),
@@ -460,9 +520,7 @@ use a container session or enable it in Agent settings on the desktop"
                     .clone()
                     .filter(|n| n != "host")
                     .unwrap_or_else(|| cfg.default_network.clone());
-                if !matches!(n.as_str(), "bridge" | "none") {
-                    return Err("network must be 'bridge' or 'none'".into());
-                }
+                validate_network(&n)?;
                 n
             }
         };
@@ -480,7 +538,7 @@ use a container session or enable it in Agent settings on the desktop"
             .or_else(|| req.prompt.as_ref().map(|p| p.chars().take(60).collect()))
             .unwrap_or_else(|| "New agent session".to_string());
         let now = now_secs();
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             container: container_name_for(&id),
             id: id.clone(),
             title,
@@ -489,6 +547,8 @@ use a container session or enable it in Agent settings on the desktop"
             saved_image: None,
             network,
             mounts,
+            ports: req.ports.clone(),
+            project,
             workdir,
             execution,
             unprotected: req.unprotected && execution == runtime::ExecutionMode::Host,
@@ -504,12 +564,33 @@ use a container session or enable it in Agent settings on the desktop"
             todos: Vec::new(),
             multi_model,
         };
+        let shared = match existing {
+            Some(s) => Some(s),
+            None => self.on_same_folders(&meta).await,
+        };
+        let mut container = None;
+        let mut has_ports = Vec::new();
+        if let Some(s) = shared {
+            // Its settings do not change until this session is listed with them.
+            container = Some(self.lock_container(&s.meta().await.container).await);
+            let with = s.meta().await;
+            if let Some(device) = &meta.origin_device {
+                self.device_may_join(device, &with, &cfg.allowed_mount_roots).await?;
+            }
+            meta.adopt_sandbox(&with);
+            if req.workdir.is_none() {
+                meta.workdir = with.workdir.clone();
+            }
+            has_ports = with.ports;
+        }
+        self.check_ports(&cfg, &meta, &has_ports).await?;
         let session = Arc::new(Session::new(
             SessionData::new(meta.clone()),
             &config::sessions_dir(),
         ));
         session.persist().await;
         self.sessions.write().await.insert(id.clone(), session);
+        drop((container, joining));
         if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
             self.send_message(&id, prompt, false, Vec::new()).await?;
         }
@@ -538,6 +619,7 @@ use a container session or enable it in Agent settings on the desktop"
         let mut task = session.task.lock().await;
         let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
         if !running {
+            session.retire_todos().await;
             let me = self.clone();
             let s = session.clone();
             *task = Some(me.spawn_run(s));
@@ -590,19 +672,18 @@ use a container session or enable it in Agent settings on the desktop"
         let session = self.sessions.write().await.remove(id).ok_or("session not found")?;
         let meta = session.meta().await;
         if meta.execution == runtime::ExecutionMode::Container {
-            if let Ok(cli) = self.container_cli().await {
-                let _ = sandbox::remove(&cli, &meta.container).await;
-                if let Some(image) = &meta.saved_image {
-                    sandbox::remove_image(&cli, image).await;
-                }
-            }
+            self.leave_container(&meta).await;
         } else {
-            // Scratch folder of a host session started without a folder (if any).
-            let scratch = config::workspaces_dir().join(&meta.id);
-            let _ = tokio::fs::remove_dir_all(scratch).await;
+            // Scratch folder of host sessions started without a folder (if any).
+            let scratch = scratch_dir(&meta);
+            let used = self.list_sessions().await.iter().any(|m| m.execution == runtime::ExecutionMode::Host && scratch_dir(m) == scratch);
+            if !used {
+                let _ = tokio::fs::remove_dir_all(scratch).await;
+            }
         }
         let _ = tokio::fs::remove_dir_all(uploads::session_dir(&meta.id)).await;
         session.delete_file().await;
+        self.forget_agent(memory::agent_id(&meta)).await;
         Ok(())
     }
 
@@ -618,9 +699,40 @@ use a container session or enable it in Agent settings on the desktop"
             return Err("the agent is working: stop it first".into());
         }
         let new = SessionMeta { unprotected: !protected, ..old.clone() };
-        require_host_protection(&for_session(self.config.read().await.clone(), new.unprotected))?;
+        let cfg = for_session(self.config.read().await.clone(), new.unprotected);
+        require_host_protection(&cfg)?;
+        self.check_ports(&cfg, &new, &old.ports).await?;
         self.apply_session(&session, &old, &new).await?;
         Ok(session.meta().await)
+    }
+
+    /// Choose what answers in a session from now on; the conversation stays. Also while it works: the
+    /// next model step then uses the new model, while a multi-model plan already under way, and any
+    /// change between the two modes, waits for the next message.
+    pub async fn set_model(&self, id: &str, req: SetModelRequest) -> Result<SessionMeta, String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let filled = |v: Option<String>| v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let model = filled(req.model);
+        let profile = match filled(req.multi_model) {
+            Some(pid) => Some(self.config.read().await.model_profile(&pid)?),
+            None if model.is_none() => return Err("choose a model or a multi-model profile".into()),
+            None => None,
+        };
+        if let Some(m) = &model {
+            self.check_model(m).await?;
+        }
+        // Only these two fields, under the lock: a working agent may be changing others.
+        let (meta, changed) = {
+            let mut d = session.data.lock().await;
+            let old = d.meta.model_label();
+            if let Some(m) = model {
+                d.meta.model = m;
+            }
+            d.meta.multi_model = profile;
+            (d.meta.clone(), Some(d.meta.model_label()).filter(|m| *m != old))
+        };
+        session.emit(EventKind::SessionUpdated { model: changed }).await;
+        Ok(meta)
     }
 
     pub async fn stop_container(&self, id: &str) -> Result<(), String> {
@@ -629,10 +741,12 @@ use a container session or enable it in Agent settings on the desktop"
         if meta.execution == runtime::ExecutionMode::Host {
             return Ok(());
         }
+        let _container = self.lock_container(&meta.container).await;
+        self.require_others_idle(&self.sharing(&meta.container, id).await).await?;
         sandbox::stop(&self.container_cli().await?, &meta.container).await
     }
 
-    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool) -> String {
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool, shared: bool) -> String {
         let host = spec.is_host();
         let mut mounts = String::new();
         if meta.mounts.is_empty() {
@@ -707,20 +821,27 @@ Never touch credentials, SSH keys or system settings, and do not install softwar
                 "You are a coding agent running on the user's own computer through the mtrxAI peer. \
 Your tools execute inside an isolated container (image `{image}`, network `{net}`).\n\
 Working directory: {wd}\nMounted host folders:\n{mounts}\
-Changes outside mounted read-write folders are lost when the session is deleted; read-only mounts cannot be changed.\n\
-{approval}\n{common}",
+Changes outside mounted read-write folders are lost when the sandbox is deleted; read-only mounts cannot be changed.\n\
+{shared}{approval}\n{common}",
+                shared = if shared {
+                    "The user's other sessions of this project work in this same container: their files, installed tools and running programs \
+are here too. Do not stop programs or delete files that you did not create unless the user asks.\n"
+                } else {
+                    ""
+                },
                 image = meta.image,
                 net = meta.network,
                 wd = meta.workdir,
             )
         };
+        p.push_str(&ports::prompt(&meta.ports, host));
         if uploads::any(&meta.id) {
             p.push_str(&format!(
                 "\nFiles the user attached are in {}. Copy one into the working directory before changing it or when it should stay in the project.",
                 uploads::visible_dir(&meta.id, host)
             ));
         }
-        p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        p.push_str("\nFor work with several steps, keep a task list with todo_write: update it whenever a task starts or finishes, and write a new one when the user asks for something new.");
         if self_config {
             p.push_str(self_config::PROMPT);
         }
@@ -795,9 +916,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
 
     fn tool_list(mode: &ApprovalMode, spec: &SandboxSpec, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
         let mut defs = tools::tool_definitions(mode);
-        if let Some(folder) = preferences::project_folder(spec) {
-            defs.extend(preferences::definitions(mode, &folder));
+        let folder = preferences::project_folder(spec);
+        if let Some(folder) = &folder {
+            defs.extend(preferences::definitions(mode, folder));
         }
+        defs.extend(memory::definitions(mode, folder.as_ref()));
         if self_config {
             defs.extend(self_config::definitions(runtime::containers_supported()));
         }
@@ -835,18 +958,13 @@ Changes outside mounted read-write folders are lost when the session is deleted;
     ) -> tools::ToolOutcome {
         match name {
             "todo_write" => {
-                let todos: Vec<session::Todo> = args
-                    .get("todos")
-                    .and_then(|t| serde_json::from_value(t.clone()).ok())
-                    .unwrap_or_default();
-                let summary = todos
-                    .iter()
-                    .map(|t| format!("[{}] {}", t.status, t.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                session.data.lock().await.meta.todos = todos.clone();
-                session.emit(EventKind::Todos { todos }).await;
-                tools::ToolOutcome { ok: true, output: format!("Task list updated:\n{summary}") }
+                let todos = match todos::parse(args) {
+                    Ok(t) => t,
+                    Err(e) => return tools::ToolOutcome { ok: false, output: e },
+                };
+                let output = format!("Task list updated:\n{}", todos::render(&todos));
+                session.set_todos(todos).await;
+                tools::ToolOutcome { ok: true, output }
             }
             "load_skill" => {
                 let wanted = args.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -878,6 +996,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 req.network = Some(meta.network.clone());
                 req.execution = Some(meta.execution);
                 req.unprotected = Some(meta.unprotected);
+                req.project = meta.project.clone();
+                req.ports = Some(meta.ports.clone());
                 req.mounts = Some(
                     meta.mounts
                         .iter()
@@ -911,6 +1031,10 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     Err(e) => tools::ToolOutcome { ok: false, output: e },
                 }
             }
+            n if memory::is_tool(n) => {
+                let agent = memory::agent_id(&session.meta().await).to_string();
+                memory::run_tool(spec, &agent, n, args).await
+            }
             n if preferences::is_tool(n) => self.run_preference_tool(spec, n, args).await,
             n if n.starts_with("mcp__") => {
                 let hit = rt
@@ -936,8 +1060,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
         rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
     }
 
-    /// One chat completion through this peer's proxy; `tools: None` asks for plain text.
+    /// One chat completion through this peer's proxy; `tools: None` asks for plain text. A model
+    /// server that is restarting or failed once gets more tries, so that it does not end the run.
     async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Option<Vec<Value>>) -> Result<Value, String> {
+        // A 500 with pictures often means that the model takes none; the caller drops them.
+        let retry_500 = !messages.iter().any(|m| m["content"].is_array());
         let mut body = json!({
             "model": model,
             "messages": messages,
@@ -947,16 +1074,27 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             body["tools"] = Value::Array(tools);
             body["tool_choice"] = json!("auto");
         }
-        let mut req = self
-            .http
-            .post(format!("{}/v1/chat/completions", self.local_base_url()))
-            .json(&body);
-        if let Some(tok) = self.local_proxy_token().await {
-            req = req.bearer_auth(tok);
-        }
-        let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
+        let mut failures = 0;
+        let (status, text) = loop {
+            let mut req = self
+                .http
+                .post(format!("{}/v1/chat/completions", self.local_base_url()))
+                .json(&body);
+            if let Some(tok) = self.local_proxy_token().await {
+                req = req.bearer_auth(tok);
+            }
+            let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            failures += 1;
+            match llm_retry_delay(status.as_u16(), &text, failures, retry_500) {
+                Some(delay) => {
+                    eprintln!("⚠️ Agent: {model} answered {status}, trying again in {}s", delay.as_secs());
+                    tokio::time::sleep(delay).await;
+                }
+                None => break (status, text),
+            }
+        };
         if !status.is_success() {
             let preview: String = text.chars().take(400).collect();
             return Err(format!("model returned {status}: {preview}"));
@@ -980,6 +1118,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             (c.max_steps, c.command_timeout_secs)
         };
         session.set_status(SessionStatus::Starting).await;
+        // Another session may be starting, replacing or removing the same container.
+        let container = self.lock_container(&session.meta().await.container).await;
         let meta = session.meta().await;
         let spec = match self.sandbox_spec(&meta).await {
             Ok(s) => s,
@@ -998,6 +1138,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             session.set_status(SessionStatus::Error).await;
             return;
         }
+        drop(container);
         session.set_status(SessionStatus::Running).await;
         let rt = self.ensure_runtime(&session, &spec).await;
 
@@ -1052,15 +1193,17 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             Ok(e) => e,
             Err(e) => return StepOutcome::Failed(e),
         };
-        let (mode, request) = {
+        let (meta, request) = {
             let d = session.data.lock().await;
             let messages = match transcript {
                 Transcript::Main => &d.messages,
                 Transcript::Sub(v) => v,
             };
-            (d.meta.approval_mode.clone(), last_user_text(messages))
+            (d.meta.clone(), last_user_text(messages))
         };
-        let preferences = self.preferences_prompt(&spec, &mode, &request).await;
+        let preferences = self.preferences_prompt(&spec, &meta.approval_mode, &request).await;
+        let mut memory_seen = memory::changes_by_others(memory::agent_id(&meta));
+        let mut memory = memory::prompt(&spec, &meta, &request).await;
         let uploads_dir = uploads::session_dir(&session.id);
         let mut delivered = std::collections::HashSet::new();
         let mut pictures = HashMap::new();
@@ -1073,14 +1216,24 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 return StepOutcome::StepLimit(last_text);
             }
             steps += 1;
+            let changes = memory::changes_by_others(memory::agent_id(&meta));
+            if changes != memory_seen {
+                memory_seen = changes;
+                memory = memory::prompt(&spec, &meta, &request).await;
+            }
             let (extra, self_config) = {
                 let c = self.config.read().await;
                 (c.system_prompt_extra.clone(), c.self_configuration)
             };
+            let shared = {
+                let m = session.meta().await;
+                m.project.is_some() || !self.sharing(&m.container, &m.id).await.is_empty()
+            };
             let (mode, messages, session_model) = {
                 let mut d = session.data.lock().await;
-                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
+                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config, shared);
                 system.push_str(&preferences);
+                system.push_str(&memory);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");
                     system.push_str(x);
@@ -1091,6 +1244,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                         session::repair_tool_messages(&mut d.messages);
                         session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
                         msgs.extend(d.messages.iter().cloned());
+                        todos::remind(&mut msgs, &d.meta.todos, &d.earlier_todos);
                     }
                     Transcript::Sub(v) => {
                         session::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
@@ -1169,7 +1323,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                // Trusted MCP tools and the agent's own memory skip approvals and read-only mode.
+                let exempt = Self::mcp_trusted(&rt, &name) || memory::is_private(&name, &args);
                 let outcome = if self_config::is_tool(&name) {
                     let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
                     (spec, rt) = match self.environment(session).await {
@@ -1179,10 +1334,10 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     // The sandbox may be a new one.
                     delivered.clear();
                     o
-                } else if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                } else if !(tools::tool_allowed(&mode, &name) || exempt) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
-                    let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !exempt {
                         self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
                     } else {
                         true
@@ -1321,6 +1476,19 @@ pub fn normalize_tool_calls(v: Option<&Value>) -> Vec<(String, String, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_only_failures_that_can_pass() {
+        let waits = |status, body: &str, retry_500| {
+            (1..10).map_while(|n| llm_retry_delay(status, body, n, retry_500)).map(|d| d.as_secs()).collect::<Vec<_>>()
+        };
+        assert_eq!(waits(503, "restarting", true), [2, 4, 8, 16, 30]);
+        assert_eq!(waits(502, "", false).len(), 5);
+        assert_eq!(waits(500, "", true).len(), 2);
+        assert!(waits(500, "", false).is_empty(), "pictures are dropped first");
+        assert!(waits(503, "No LLM servers attached", true).is_empty());
+        assert!(waits(400, "", true).is_empty() && waits(200, "", true).is_empty());
+    }
 
     #[test]
     fn normalizes_tool_calls() {

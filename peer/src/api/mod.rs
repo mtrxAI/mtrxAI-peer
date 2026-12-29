@@ -125,7 +125,7 @@ pub fn router(state: ProxyState) -> Router {
                 .delete(delete_chat_session)
                 .layer(crate::llm_proxy::chat_body_limit()),
         )
-        .route("/api/client/chat", post(crate::llm_proxy::chat_completion).layer(crate::llm_proxy::chat_body_limit()))
+        .route("/api/client/chat", post(crate::web_search::chat).layer(crate::llm_proxy::chat_body_limit()))
         .route("/api/client/llm/scan", get(get_llm_scan))
         .route("/api/client/llm/select", post(post_llm_select))
         .route(
@@ -2178,6 +2178,11 @@ struct SettingsResponse {
     auto_approve_run_model_request: bool,
     auto_approve_inference_connections: bool,
     allow_unattested_peers: bool,
+    web_search_enabled: bool,
+    /// The user set an Exa key. The key itself is never sent back.
+    web_search_key_set: bool,
+    /// False when "Where it runs" keeps text off cloud services, which also stops searches.
+    web_search_allowed: bool,
     ollama_tls_insecure: bool,
     default_num_predict: Option<u64>,
     default_num_ctx: Option<u64>,
@@ -2196,6 +2201,9 @@ struct SettingsUpdateBody {
     auto_approve_run_model_request: Option<bool>,
     auto_approve_inference_connections: Option<bool>,
     allow_unattested_peers: Option<bool>,
+    web_search_enabled: Option<bool>,
+    /// Exa key; an empty string removes it.
+    web_search_key: Option<String>,
     ollama_tls_insecure: Option<bool>,
     default_num_predict: Option<Option<u64>>,
     default_num_ctx: Option<Option<u64>>,
@@ -2210,11 +2218,16 @@ struct SettingsUpdateBody {
 }
 
 async fn get_settings(State(state): State<ProxyState>) -> Json<SettingsResponse> {
+    let web_search_allowed = crate::web_search::allowed(&state).await;
+    let web_search_key_set = state.tx_store.has_server_api_key(crate::web_search::KEY_ID).await.unwrap_or(false);
     let cfg = state.client_config.read().await;
     Json(SettingsResponse {
         auto_approve_run_model_request: cfg.auto_approve_run_model_request,
         auto_approve_inference_connections: cfg.auto_approve_inference_connections,
         allow_unattested_peers: cfg.allow_unattested_peers,
+        web_search_enabled: cfg.web_search_enabled,
+        web_search_key_set,
+        web_search_allowed,
         ollama_tls_insecure: cfg.ollama_tls_insecure,
         default_num_predict: cfg.default_num_predict,
         default_num_ctx: cfg.default_num_ctx,
@@ -2242,6 +2255,18 @@ async fn put_settings(
     }
     if let Some(v) = body.allow_unattested_peers {
         cfg.allow_unattested_peers = v;
+    }
+    if let Some(v) = body.web_search_enabled {
+        cfg.web_search_enabled = v;
+    }
+    if let Some(key) = body.web_search_key.as_deref().map(str::trim) {
+        let id = crate::web_search::KEY_ID;
+        let internal = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        state.tx_store.delete_server_api_key(id).await.map_err(internal)?;
+        if !key.is_empty() {
+            let (peer, service) = (cfg.peer_id.as_deref(), cfg.service_id.as_deref());
+            state.tx_store.put_server_api_key(id, key, peer, service).await.map_err(internal)?;
+        }
     }
     let tls_changed = if let Some(v) = body.ollama_tls_insecure {
         let changed = cfg.ollama_tls_insecure != v;
@@ -2288,23 +2313,7 @@ async fn put_settings(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    let cfg = state.client_config.read().await;
-    Ok(Json(SettingsResponse {
-        auto_approve_run_model_request: cfg.auto_approve_run_model_request,
-        auto_approve_inference_connections: cfg.auto_approve_inference_connections,
-        allow_unattested_peers: cfg.allow_unattested_peers,
-        ollama_tls_insecure: cfg.ollama_tls_insecure,
-        default_num_predict: cfg.default_num_predict,
-        default_num_ctx: cfg.default_num_ctx,
-        default_schedule_enabled: cfg.default_schedule_enabled,
-        default_schedule_start: cfg.default_schedule_start.clone(),
-        default_schedule_end: cfg.default_schedule_end.clone(),
-        gpu_thermal_guard_enabled: cfg.gpu_thermal_guard_enabled,
-        gpu_thermal_threshold_c: cfg.gpu_thermal_threshold_c,
-        gpu_thermal_duration_secs: cfg.gpu_thermal_duration_secs,
-        gpu_thermal_cooldown_c: cfg.gpu_thermal_cooldown_c,
-        gpu_thermal_auto_resume: cfg.gpu_thermal_auto_resume,
-    }))
+    Ok(get_settings(State(state)).await)
 }
 
 #[derive(Deserialize)]

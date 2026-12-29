@@ -48,6 +48,18 @@
               } @else {
                 <div class="avatar"><img src="/assets/logo.svg" alt="" /></div>
                 <div class="body min0">
+                  @for (s of m.searches ?? []; track $index) {
+                    @if (s.sources?.length) {
+                      <details class="search">
+                        <summary><mat-icon svgIcon="travel_explore" /><span class="ellipsis">Searched with Exa: {{ s.query }}</span><span class="n">{{ s.sources!.length }} {{ s.sources!.length === 1 ? 'page' : 'pages' }}</span></summary>
+                        @for (p of s.sources; track p.url) { <a [href]="p.url" target="_blank" rel="noopener noreferrer" class="ellipsis">{{ p.title }}</a> }
+                      </details>
+                    } @else {
+                      <div class="search"><mat-icon svgIcon="travel_explore" />
+                        <span>{{ s.error ? 'Internet search failed' : s.sources ? 'Nothing found with Exa' : 'Searching with Exa' }}: {{ s.query }}{{ s.error ? '. ' + s.error : '' }}</span></div>
+                    }
+                  }
+                  @if (last && chat.noSearch()) { <div class="search">This model cannot search the internet. It answers from what it knows.</div> }
                   @if (last && chat.streaming() && !m.content) {
                     <div class="typing"><span></span><span></span><span></span></div>
                   } @else {

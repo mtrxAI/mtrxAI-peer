@@ -248,7 +248,9 @@ export interface TransactionStats {
 }
 
 export interface ChatModel { name: string; location?: 'local' | 'remote' | string; source_label?: string; source_kind?: string; vision?: boolean; }
-export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; }
+export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; searches?: ChatSearch[]; }
+/** An internet search made for a reply; without `sources` and `error` it is still running. */
+export interface ChatSearch { query: string; sources?: { title: string; url: string }[]; error?: string; }
 export interface ChatSessionSummary { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; message_count: number; }
 export interface ChatSession { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; messages: ChatMessage[]; }
 

@@ -32,6 +32,12 @@ pub struct SessionMeta {
     pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
+    /// Ports of this computer that lead to the agent's programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<super::ports::PortSpec>,
+    /// Project of the user interface it belongs to; see [`super::project_sandbox`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub workdir: String,
     /// Container sandbox (default for sessions saved before host mode existed) or host.
     #[serde(default)]
@@ -65,6 +71,14 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
+    /// What answers in this session, as shown to the user.
+    pub fn model_label(&self) -> String {
+        match &self.multi_model {
+            Some(p) => format!("Multi-model · {}", p.name),
+            None => self.model.clone(),
+        }
+    }
+
     /// Take over the configurable part of `new`, leaving the session's progress alone.
     pub fn adopt_config(&mut self, new: &SessionMeta) {
         self.title = new.title.clone();
@@ -77,6 +91,7 @@ impl SessionMeta {
         self.image = new.image.clone();
         self.network = new.network.clone();
         self.mounts = new.mounts.clone();
+        self.ports = new.ports.clone();
         self.workdir = new.workdir.clone();
     }
 }
@@ -123,7 +138,11 @@ pub enum EventKind {
         change: Option<super::self_config::ChangeRequest>,
     },
     /// The session's own configuration (folders, model, ...) changed.
-    SessionUpdated {},
+    SessionUpdated {
+        /// What answers from now on, when that changed: a model, or a multi-model profile by name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
     ApprovalResolved {
         call_id: String,
         approved: bool,
@@ -177,11 +196,14 @@ pub struct SessionData {
     /// Multi-model mode: subtask trees of the latest requests (oldest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<super::multi_model::TaskNode>,
+    /// Tasks earlier requests left unfinished, until the model writes a new list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_todos: Vec<Todo>,
 }
 
 impl SessionData {
     pub fn new(meta: SessionMeta) -> Self {
-        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new() }
+        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new(), earlier_todos: Vec::new() }
     }
 
     pub fn push_event(&mut self, kind: EventKind) -> u64 {
@@ -276,6 +298,28 @@ impl Session {
         };
         let _ = self.seq_tx.send(seq);
         seq
+    }
+
+    /// Show another task list.
+    pub async fn set_todos(&self, todos: Vec<Todo>) {
+        {
+            let mut d = self.data.lock().await;
+            d.meta.todos = todos.clone();
+            d.earlier_todos.clear();
+        }
+        self.emit(EventKind::Todos { todos }).await;
+    }
+
+    /// Empty the task list for a new request, remembering what was left to do.
+    pub async fn retire_todos(&self) {
+        {
+            let mut d = self.data.lock().await;
+            if d.meta.todos.is_empty() {
+                return;
+            }
+            d.earlier_todos = super::todos::unfinished(&std::mem::take(&mut d.meta.todos));
+        }
+        self.emit(EventKind::Todos { todos: Vec::new() }).await;
     }
 
     pub async fn set_status(&self, status: SessionStatus) {
@@ -466,7 +510,7 @@ mod tests {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
             saved_image: None,
-            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
+            network: "none".into(), mounts: vec![], ports: vec![], project: None, workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,

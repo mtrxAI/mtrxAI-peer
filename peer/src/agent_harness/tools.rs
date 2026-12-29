@@ -11,10 +11,11 @@ const MAX_EDIT_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const READ_TOOLS: &[&str] = &[
     "read_file", "list_dir", "find_files", "grep", "web_fetch", "load_skill", "todo_write",
-    "read_preferences",
+    "read_preferences", "read_memory",
 ];
 pub const WRITE_TOOLS: &[&str] = &[
     "write_file", "edit_file", "bash", "schedule_task", "save_preference", "delete_preference",
+    "save_memory", "delete_memory",
 ];
 
 pub fn tool_needs_approval(mode: &ApprovalMode, name: &str) -> bool {
@@ -110,7 +111,7 @@ pub fn tool_definitions(mode: &ApprovalMode) -> Vec<Value> {
         ),
         function(
             "todo_write",
-            "Replace the session's task list. Use it to plan multi-step work and keep the user (often on a phone) informed. Mark exactly one item in_progress while working.",
+            "Replace the task list the user sees (often on a phone). Use it to plan multi-step work: always send the whole list, call it again whenever a task starts or finishes, and send a new list when the user asks for something new. Mark exactly one item in_progress while working.",
             json!({
                 "type": "object",
                 "properties": {

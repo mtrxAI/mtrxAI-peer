@@ -190,6 +190,7 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
             ("GET" | "DELETE", []) => true,
             ("GET", ["events"]) => true,
             ("POST", ["messages" | "uploads" | "cancel" | "stop"]) => true,
+            ("PUT", ["model"]) => true,
             ("POST", ["approvals", id]) => !id.is_empty(),
             _ => false,
         };
@@ -436,6 +437,7 @@ pub async fn create_pairing(state: &ProxyState, device_name: Option<String>) -> 
         .retain(|d| d.claimed || now.saturating_sub(d.created_at) <= PAIRING_TTL_SECS);
     cfg.paired_devices.push(device.clone());
     h.save_config(cfg).await?;
+    link.refresh_relays();
     Ok((encode_pairing(&payload), device))
 }
 
@@ -762,6 +764,9 @@ mod tests {
         assert!(remote_route_allowed("DELETE", "/api/client/agent/sessions/abc", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", true));
         assert!(!remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", false));
+        assert!(remote_route_allowed("PUT", "/api/client/agent/sessions/abc/model", true));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/model", false));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/protection", true));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/config", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));

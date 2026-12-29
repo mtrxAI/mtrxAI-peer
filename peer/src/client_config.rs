@@ -404,6 +404,12 @@ pub struct ClientConfig {
     pub auto_approve_inference_connections: bool,
     #[serde(default)]
     pub allow_unattested_peers: bool,
+    /// Models may search the internet in the Chat page (see [`crate::web_search`]).
+    #[serde(default = "default_web_search_enabled")]
+    pub web_search_enabled: bool,
+    /// Another MCP server with Exa's `web_search_exa` tool, instead of Exa's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search_url: Option<String>,
     /// Accept self-signed / invalid TLS for local LLM backends (e.g. inference-cell).
     #[serde(default = "default_ollama_tls_insecure")]
     pub ollama_tls_insecure: bool,
@@ -465,6 +471,10 @@ fn default_auto_approve_inference_connections() -> bool {
     true
 }
 
+fn default_web_search_enabled() -> bool {
+    true
+}
+
 fn default_ollama_tls_insecure() -> bool {
     true
 }
@@ -493,6 +503,8 @@ impl Default for ClientConfig {
             auto_approve_run_model_request: default_auto_approve_run_model_request(),
             auto_approve_inference_connections: default_auto_approve_inference_connections(),
             allow_unattested_peers: false,
+            web_search_enabled: default_web_search_enabled(),
+            web_search_url: None,
             ollama_tls_insecure: default_ollama_tls_insecure(),
             default_num_predict: None,
             default_num_ctx: None,
@@ -642,6 +654,8 @@ pub fn load_client_config() -> ClientConfig {
                 auto_approve_run_model_request: default_auto_approve_run_model_request(),
                 auto_approve_inference_connections: default_auto_approve_inference_connections(),
                 allow_unattested_peers: false,
+                web_search_enabled: default_web_search_enabled(),
+                web_search_url: None,
                 ollama_tls_insecure: default_ollama_tls_insecure(),
                 default_num_predict: None,
                 default_num_ctx: None,

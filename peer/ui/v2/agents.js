@@ -395,6 +395,9 @@ function agentsPanel() {
         case 'read_preferences': return a.query ? 'Look up preferences for "' + a.query + '"' : 'Read your preferences';
         case 'save_preference': return 'Remember "' + (a.text || '') + '"';
         case 'delete_preference': return 'Forget preference ' + (a.id || '');
+        case 'read_memory': return a.query ? 'Look up "' + a.query + '" in memory' : 'Read memory';
+        case 'save_memory': return (a.scope === 'project' ? 'Remember for the whole project: "' : 'Note to self: "') + (a.text || '') + '"';
+        case 'delete_memory': return 'Forget ' + (a.scope === 'project' ? 'project note ' : 'own note ') + (a.id || '');
         default: {
           if (!it.name.startsWith('mcp__')) return it.name;
           const p = it.name.split('__');

@@ -16,6 +16,8 @@
 use super::config::{AgentHarnessConfig, ApprovalMode};
 use super::mcp::{McpServerConfig, McpTransport, BUILTIN_SERVER};
 use super::mounts::{self, MountMode, MountPolicy, MountRequest, MountSpec};
+use super::ports::{self, PortSpec};
+use super::project_sandbox::same_sandbox;
 use super::runtime::{self, ExecutionMode};
 use super::schedule::{self, ScheduleRequest, ScheduledTask};
 use super::session::{EventKind, Session, SessionMeta};
@@ -39,7 +41,7 @@ const SETTINGS_KEYS: &[&str] = &[
     "default_execution", "protect_computer", "git_repositories", "allow_host_for_remote", "host_shell", "default_image", "default_network",
     "run_as_host_user", "memory_limit", "cpu_limit", "pids_limit", "allowed_mount_roots",
     "default_approval", "max_steps", "command_timeout_secs", "default_model",
-    "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs",
+    "system_prompt_extra", "speech", "vision", "inference", "skills_dir", "relay_addrs", "lobby_relay",
     "keep_awake",
 ];
 
@@ -160,6 +162,8 @@ pub fn definitions(containers: bool) -> Vec<Value> {
         session["protected"] = json!({"type": "boolean", "description": "Host sessions: false = without the protection that keeps commands inside the folders"});
         session["image"] = json!({"type": "string", "description": "Container image"});
         session["network"] = json!({"type": "string", "enum": ["bridge", "none"]});
+        session["ports"] = json!({"type": "array", "items": {"type": "string"},
+            "description": "All ports of this session the user can open on the computer, replacing the current ones: \"3000\", \"8080:3000\" (computer:sandbox) or \"5353/udp\""});
     }
     let folder = if containers {
         "Folder on the user's computer: absolute path or ~/..."
@@ -510,6 +514,7 @@ impl AgentHarness {
                     "protected": host.then(|| super::host_protection(&super::for_session(cfg.clone(), meta.unprotected)).is_some()),
                     "image": (!host).then_some(&meta.image),
                     "network": meta.network,
+                    "ports": meta.ports,
                     "folders": meta.mounts.iter().map(|m| json!({
                         "folder": m.host,
                         "path_for_tools": if host { &m.host } else { &m.container },
@@ -547,7 +552,7 @@ impl AgentHarness {
     }
 
     /// A model must exist, or the session could not go on. Unknown while no list is available.
-    async fn check_model(&self, model: &str) -> Result<(), String> {
+    pub(super) async fn check_model(&self, model: &str) -> Result<(), String> {
         let known = crate::api::chat_model_entries(&self.state).await;
         if known.is_empty() || known.iter().any(|m| m.name == model) {
             return Ok(());
@@ -569,9 +574,12 @@ impl AgentHarness {
         let cfg = self.config.read().await.clone();
         let meta = session.meta().await;
         match tool {
-            "add_folder" => plan_add_folder(&cfg, meta, args, remote, commit),
-            "remove_folder" => plan_remove_folder(meta, args),
-            "update_session" => self.plan_session(&cfg, meta, args, remote).await,
+            "add_folder" => self.warn_shared(&meta, plan_add_folder(&cfg, meta.clone(), args, remote, commit)?).await,
+            "remove_folder" => self.warn_shared(&meta, plan_remove_folder(meta.clone(), args)?).await,
+            "update_session" => {
+                let plan = self.plan_session(&cfg, meta.clone(), args, remote).await?;
+                self.warn_shared(&meta, plan).await
+            }
             "update_settings" => {
                 let new = {
                     let mut new = patch_settings(&cfg, args)?;
@@ -615,6 +623,18 @@ impl AgentHarness {
         }
     }
 
+    /// The user should know when a change reaches other sessions, whose container is the same.
+    async fn warn_shared(&self, old: &SessionMeta, mut plan: Plan) -> Result<Plan, String> {
+        if let Action::Session(new) = &plan.action {
+            let stays = old.execution == ExecutionMode::Container && new.execution == old.execution;
+            let changes = !same_sandbox(old, new) || old.ports != new.ports;
+            if stays && changes && !self.sharing(&old.container, &old.id).await.is_empty() {
+                plan.request.warn(WARN_SHARED);
+            }
+        }
+        Ok(plan)
+    }
+
     async fn plan_session(
         &self,
         cfg: &AgentHarnessConfig,
@@ -634,8 +654,7 @@ impl AgentHarness {
         match text(args, "multi_model") {
             Some("") => new.multi_model = None,
             Some(id) if old.multi_model.as_ref().map(|p| p.id.as_str()) != Some(id) => {
-                let p = cfg.multi_model_profiles.iter().find(|p| p.id == id);
-                new.multi_model = Some(p.cloned().ok_or_else(|| format!("unknown model profile '{id}'"))?);
+                new.multi_model = Some(cfg.model_profile(id)?);
             }
             _ => {}
         }
@@ -693,6 +712,14 @@ impl AgentHarness {
             }
         }
 
+        if let Some(p) = typed::<Vec<PortSpec>>(args, "ports")? {
+            new.ports = p;
+        }
+        if new.ports != old.ports || new.execution != old.execution || new.network != old.network || new.unprotected != old.unprotected {
+            let had: &[PortSpec] = if old.execution == ExecutionMode::Container { &old.ports } else { &[] };
+            self.check_ports(&of_session, &new, had).await?;
+        }
+
         rq.row("Title", Some(old.title.clone()), Some(new.title.clone()));
         rq.row("Model", Some(old.model.clone()), Some(new.model.clone()));
         let profile = |m: &SessionMeta| m.multi_model.as_ref().map(|p| p.name.clone());
@@ -707,6 +734,8 @@ impl AgentHarness {
             rq.row("Image", Some(old.image.clone()), Some(new.image.clone()));
         }
         rq.row("Network", Some(old.network.clone()), Some(new.network.clone()));
+        let ports = |m: &SessionMeta| Some(ports::show(&m.ports, new.execution == ExecutionMode::Host)).filter(|p| !p.is_empty());
+        rq.row("Ports open on this computer", ports(&old), ports(&new));
         let servers = |m: &SessionMeta| Some(m.mcp_servers.as_ref().map_or("all".into(), |l| format!("[{}]", l.join(", "))));
         rq.row("MCP servers", servers(&old), servers(&new));
 
@@ -719,9 +748,12 @@ impl AgentHarness {
         } else if new.execution == ExecutionMode::Host && old.execution != ExecutionMode::Host && !confined {
             rq.warn(WARN_HOST);
         }
-        if old.execution == ExecutionMode::Container && (new.execution != old.execution || new.image != old.image) {
+        let shared = !self.sharing(&old.container, &old.id).await.is_empty();
+        if old.execution == ExecutionMode::Container && new.execution != old.execution && shared {
+            rq.warn("This session leaves the sandbox it shares with others: files there, outside the shared folders, are no longer available to it.");
+        } else if old.execution == ExecutionMode::Container && (new.execution != old.execution || new.image != old.image) {
             rq.warn("The current sandbox is removed: files outside the shared folders are lost.");
-        } else if old.execution == ExecutionMode::Container && new.network != old.network {
+        } else if old.execution == ExecutionMode::Container && (new.network != old.network || new.ports != old.ports) {
             rq.warn(WARN_RESTART);
         }
         Ok(Plan { request: rq, action: Action::Session(Box::new(new)) })
@@ -780,7 +812,7 @@ impl AgentHarness {
                 let s = self.get(id).await.ok_or_else(|| missing("session"))?;
                 let mut rq = ChangeRequest::new("Delete an agent session");
                 rq.row("Delete", Some(s.meta().await.title), None);
-                rq.warn("Its conversation and its sandbox are deleted. Files in shared folders stay.");
+                rq.warn("Its conversation is deleted, and its sandbox too unless other sessions use it. Files in shared folders stay.");
                 Ok(Plan { request: rq, action: Action::RemoveSession(id.to_string()) })
             }
             other => Err(format!("unknown kind '{other}'")),
@@ -805,6 +837,9 @@ impl AgentHarness {
                 for m in new.mounts.iter().filter(|m| !old.mounts.contains(m)) {
                     let path = if host { &m.host } else { &m.container };
                     out.push_str(&format!(" The folder is available at {path} ({}).", access(m.mode)));
+                }
+                if new.ports != old.ports {
+                    out.push_str(&ports::prompt(&new.ports, host));
                 }
                 if new.multi_model != old.multi_model {
                     out.push_str(" The model profile applies from the user's next message.");
@@ -841,7 +876,9 @@ impl AgentHarness {
                 if !parent {
                     // The skills folder is mounted when the sandbox starts, if it exists by then.
                     let meta = session.meta().await;
-                    self.rebuild_sandbox(session, &meta, &meta).await?;
+                    if let Err(e) = self.rebuild_sandbox(session, &meta, &meta).await {
+                        return Ok(format!("Skill saved. New sandboxes have it, this one could not restart to get it: {e}"));
+                    }
                 }
                 *session.runtime.lock().await = None;
                 Ok("Skill saved. It is available in this and every new session.".into())
@@ -875,7 +912,8 @@ impl AgentHarness {
             || old.execution != new.execution
             || old.unprotected != new.unprotected
             || old.image != new.image
-            || old.network != new.network;
+            || old.network != new.network
+            || old.ports != new.ports;
         if sandbox_changed {
             self.rebuild_sandbox(session, old, new).await?;
         } else {
@@ -885,24 +923,45 @@ impl AgentHarness {
             // Reconnect MCP servers and look for skills and instructions again.
             *session.runtime.lock().await = None;
         }
-        session.emit(EventKind::SessionUpdated {}).await;
+        let model = Some(new.model_label()).filter(|m| *m != old.model_label());
+        session.emit(EventKind::SessionUpdated { model }).await;
         Ok(())
     }
 
-    /// Put `new` into effect. A container cannot get new mounts, so it is replaced; what the agent
-    /// installed or wrote in it is kept unless the image changes. On failure the session goes back
-    /// to `old`.
+    /// Put `new` into effect, also for the sessions that share the container. A container cannot get
+    /// new mounts, so it is replaced; what agents installed or wrote in it is kept unless the image
+    /// changes. On failure everything goes back to `old`.
     async fn rebuild_sandbox(&self, session: &Arc<Session>, old: &SessionMeta, new: &SessionMeta) -> Result<(), String> {
         let was = old.execution == ExecutionMode::Container;
         let is = new.execution == ExecutionMode::Container;
         let mut new = new.clone();
         let mut old = old.clone();
+        if is && !was {
+            // Its own name may belong to a container it left to others.
+            new.container = sandbox::container_name_for(&uuid::Uuid::new_v4().to_string());
+            if let Some(s) = self.on_same_folders(&new).await {
+                new.adopt_sandbox(&s.meta().await);
+            }
+        }
+        let _container = self.lock_container(&new.container).await;
+        let others = if was { self.sharing(&old.container, &old.id).await } else { Vec::new() };
+        if was && is {
+            self.require_others_idle(&others).await?;
+            for s in &others {
+                *s.runtime.lock().await = None;
+            }
+        }
         // MCP servers run in the sandbox: close them before it goes away.
         *session.runtime.lock().await = None;
         let cli = if was { Some(self.container_cli().await?) } else { None };
         if let Some(cli) = &cli {
             if is {
                 if let Some(saved) = sandbox::snapshot(cli, &old.container).await? {
+                    // Noted at once: if the user stops the agent here, nothing is lost.
+                    for s in others.iter().chain([session]) {
+                        s.data.lock().await.meta.saved_image = Some(saved.clone());
+                        s.persist().await;
+                    }
                     old.saved_image = Some(saved);
                 }
             }
@@ -919,23 +978,28 @@ impl AgentHarness {
             if let (Some(cli), true) = (&cli, is) {
                 let _ = sandbox::remove(cli, &old.container).await;
             }
-            let mut d = session.data.lock().await;
-            d.meta.saved_image = old.saved_image.clone();
-            drop(d);
-            session.persist().await;
             // The next command would start it as well; starting now keeps this run going.
             if let Ok(spec) = self.sandbox_spec(&old).await {
                 let _ = sandbox::ensure_running(&spec).await;
             }
-            return Err(format!("The change was approved but the sandbox could not start with it, so it was undone: {e}"));
+            return Err(format!("The sandbox could not start with this change, so it was undone: {e}"));
         }
         {
             let mut d = session.data.lock().await;
             d.meta.adopt_config(&new);
             d.meta.saved_image = new.saved_image.clone();
+            d.meta.container = new.container.clone();
         }
         session.persist().await;
-        if let Some(cli) = &cli {
+        if is {
+            for s in &others {
+                s.data.lock().await.meta.adopt_sandbox(&new);
+                s.emit(EventKind::SessionUpdated { model: None }).await;
+            }
+        }
+        // A container that others still use stays when this session leaves it.
+        let abandoned = is || others.is_empty();
+        if let (Some(cli), true) = (&cli, abandoned) {
             if !is {
                 let _ = sandbox::remove(cli, &old.container).await;
             }
@@ -949,6 +1013,7 @@ impl AgentHarness {
 
 // ------------------------------------------------------------------ plans without I/O on the harness
 
+const WARN_SHARED: &str = "It applies to every session that shares this sandbox.";
 const WARN_RESTART: &str = "The sandbox restarts: programs running in it stop, its files are kept.";
 
 fn plan_add_folder(
@@ -1392,6 +1457,9 @@ fn plan_start(cfg: &AgentHarnessConfig, meta: &SessionMeta, args: &Value) -> Res
         image: Some(meta.image.clone()),
         network: Some(meta.network.clone()),
         mounts: schedule::mount_requests(&meta.mounts),
+        // This session has them already, and shares them if the other one gets the same container.
+        ports: Vec::new(),
+        project: meta.project.clone(),
         workdir: Some(meta.workdir.clone()),
         approval_mode: Some(meta.approval_mode.clone()),
         execution: Some(meta.execution),

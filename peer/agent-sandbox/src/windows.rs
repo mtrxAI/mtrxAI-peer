@@ -42,7 +42,9 @@ fn text(p: &Path) -> String {
 pub fn support() -> Result<Support, String> {
     let s = v1::platform_support();
     if s.available_methods.iter().any(|m| m == "processcontainer") {
-        Ok(Support { name: "Microsoft Execution Containers", network: true })
+        // MXC could let this computer's programs in, but then the command also reaches theirs,
+        // among them the peer.
+        Ok(Support { name: "Microsoft Execution Containers", network: true, listen: false })
     } else {
         Err("this version of Windows cannot protect the computer from agents yet: it needs Windows 11 24H2 or later with current updates".into())
     }

@@ -246,6 +246,15 @@ async fn agents_read_attached_files() {
         .with_priority(1)
         .mount(&server)
         .await;
+    // The model server restarts in the middle of the run: the agent asks again.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(LastToolResult("u1"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error": "the inference engine is restarting"})))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
     mount_step(&server, "u1", text_reply("Read it.")).await;
     Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(ReadAttached).with_priority(5).mount(&server).await;
 

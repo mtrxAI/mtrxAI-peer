@@ -23,6 +23,9 @@ button.sm mat-icon { width: 16px; height: 16px; }
 .model-list { display: flex; flex-direction: column; border: 1px solid var(--mat-sys-outline-variant); border-radius: 8px; }
 .model-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; }
 .model-row + .model-row { border-top: 1px solid var(--mat-sys-outline-variant); }
+.key { display: flex; align-items: flex-start; gap: 12px; }
+.key mat-form-field { flex: 1; min-width: 0; }
+.key button { margin-top: 8px; }
 .grow { flex: 1 1 auto; min-width: 0; }
 @media (max-width: 640px) {
   .row.two, .row.three { flex-direction: column; align-items: stretch; }

@@ -2,6 +2,7 @@ import { Injectable, computed, signal } from '@angular/core';
 import { api, enc, errMsg } from '../../core/api';
 import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
+import { ChatModel } from '../../core/types';
 
 export interface Mount { host: string; container: string; mode: 'rw' | 'ro'; }
 export interface Remote { remote_id: string; name: string; }
@@ -18,17 +19,27 @@ export interface AgentInfo {
   link_peer_id?: string;
   /** Missing on peers that cannot take files yet. */
   max_upload_bytes?: number;
+  /** Missing on peers whose sessions keep the model they started with. */
+  switch_model?: boolean;
+  /** Sessions can open ports; missing on peers that do not know them. */
+  ports?: boolean;
+  /** The sessions of a project share one container; missing on peers that make one per session. */
+  project_sandbox?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
   /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
-  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean } | null };
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean; /** Whether protected agents can open ports. */ listen?: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
-  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
+  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { id: string; name: string } | null; execution?: string;
   /** Runs on the computer without "Protect this computer". */
   unprotected?: boolean;
+  /** Open ports, as `8080:3000/tcp` (computer:sandbox). */
+  ports?: string[];
+  /** Id of the project it was started in; its container sessions share one sandbox. */
+  project?: string;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
@@ -38,7 +49,7 @@ export interface PlanNode {
 /** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
 export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
-  key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
+  key: string; kind: 'user' | 'assistant' | 'error' | 'tool' | 'note'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
   call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
@@ -74,7 +85,8 @@ export class AgentsState {
   private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
-  readonly models = signal<string[]>([]);
+  readonly modelList = signal<ChatModel[]>([]);
+  readonly models = computed(() => [...new Set(this.modelList().map((m) => m.name).filter(Boolean))]);
   readonly error = signal('');
 
   /** Folder as shown to the user: its name inside the app folder on a phone, the full path elsewhere. */
@@ -115,6 +127,8 @@ export class AgentsState {
 
   readonly schedules = signal<Schedule[]>([]);
   readonly devices = signal<Device[]>([]);
+  /** Can paired devices reach this computer from another network? */
+  readonly relay = signal<'ready' | 'connecting' | 'off' | null>(null);
 
   // voice
   readonly speak = signal(localStorage.getItem('mtrxai_agent_speak') === '1');
@@ -191,9 +205,8 @@ export class AgentsState {
 
   async loadModels() {
     try {
-      const d = await this.api<{ models: { name: string }[] }>('GET', '/api/client/chat/models');
-      this.models.set([...new Set((d.models ?? []).map((m) => m.name).filter(Boolean))]);
-    } catch { this.models.set([]); }
+      this.modelList.set((await this.api<{ models: ChatModel[] }>('GET', '/api/client/chat/models')).models ?? []);
+    } catch { this.modelList.set([]); }
   }
 
   async browse(path: string | null): Promise<{ path: string | null; dirs: string[]; roots: string[] }> {
@@ -284,7 +297,10 @@ export class AgentsState {
         break;
       }
       case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device; it.pin = ''; } break; }
-      case 'session_updated': if (live) void this.reloadCurrent(); break;
+      case 'session_updated':
+        if (ev.model) items.push({ key: 'e' + ev.seq, kind: 'note', text: 'Model changed to ' + ev.model });
+        if (live) void this.reloadCurrent();
+        break;
       case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
       case 'context':
@@ -387,6 +403,25 @@ export class AgentsState {
     this.current.set(d.session);
   }
 
+  /** Change what answers from now on: a model, or a multi-model profile (the current model stays its fallback). */
+  async setModel(choice: { model: string } | { multi_model: string }) {
+    const id = this.current()!.id;
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/model', choice);
+    if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  async setPorts(id: string, ports: string[]) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/ports', { ports });
+    if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  /** New folders, image, network and ports for the sandbox of a project, once it has one. */
+  async setProjectSandbox(id: string, sandbox: Record<string, unknown>) {
+    const d = await this.api<{ session: SessionMeta | null }>('PUT', '/api/client/agent/projects/' + enc(id) + '/sandbox', sandbox);
+    if (d.session && this.current()?.id === d.session.id) this.current.set(d.session);
+    await this.refresh();
+  }
+
   /** An approval that needs this device's PIN, because the agent runs on another peer. */
   needsPin(it: Item): boolean { return !!it.change?.owner_only && this.isRemote(); }
 
@@ -427,8 +462,11 @@ export class AgentsState {
 
   // ---- pairing ----
   async loadDevices() {
-    try { this.devices.set((await api<{ devices: Device[] }>('GET', '/api/client/agent/devices')).devices ?? []); }
-    catch { this.devices.set([]); }
+    try {
+      const d = await api<{ devices: Device[]; relay?: 'ready' | 'connecting' | 'off' | null }>('GET', '/api/client/agent/devices');
+      this.devices.set(d.devices ?? []);
+      this.relay.set(d.relay ?? null);
+    } catch { this.devices.set([]); this.relay.set(null); }
   }
   async createPairing(name: string): Promise<string> {
     const d = await api<{ code: string }>('POST', '/api/client/agent/pairing', { name: name || undefined });
@@ -589,6 +627,9 @@ export function toolSummary(it: Item): string {
     case 'read_preferences': return a['query'] ? 'Look up preferences for "' + a['query'] + '"' : 'Read your preferences';
     case 'save_preference': return 'Remember "' + (a['text'] || '') + '"';
     case 'delete_preference': return 'Forget preference ' + (a['id'] || '');
+    case 'read_memory': return a['query'] ? 'Look up "' + a['query'] + '" in memory' : 'Read memory';
+    case 'save_memory': return (a['scope'] === 'project' ? 'Remember for the whole project: "' : 'Note to self: "') + (a['text'] || '') + '"';
+    case 'delete_memory': return 'Forget ' + (a['scope'] === 'project' ? 'project note ' : 'own note ') + (a['id'] || '');
     default: {
       if (it.name?.startsWith(SELF_TOOLS)) return selfToolSummary(it);
       if (!it.name?.startsWith('mcp__')) return it.name || '';
@@ -617,6 +658,7 @@ export function toolIcon(name?: string): string {
     case 'todo_write': return 'checklist';
     case 'schedule_task': return 'schedule';
     case 'read_preferences': case 'save_preference': case 'delete_preference': return 'tune';
+    case 'read_memory': case 'save_memory': case 'delete_memory': return 'neurology';
     default: return 'build';
   }
 }

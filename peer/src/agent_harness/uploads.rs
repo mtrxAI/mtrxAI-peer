@@ -66,7 +66,8 @@ pub fn host_dir(session_id: &str) -> String {
 /// Folder of the uploads as told to the agent.
 pub fn visible_dir(session_id: &str, host: bool) -> String {
     if !host {
-        return CONTAINER_DIR.to_string();
+        // The container is shared by the sessions of a project.
+        return format!("{CONTAINER_DIR}/{session_id}");
     }
     let dir = host_dir(session_id);
     // Tools run in a POSIX shell on Windows too, where C:/... is the form that always works.
@@ -194,17 +195,18 @@ pub async fn deliver(spec: &SandboxSpec, delivered: &mut HashSet<String>) -> Res
         return Ok(());
     }
     let dir = session_dir(&spec.session_id);
+    let into = visible_dir(&spec.session_id, false);
     for (name, _) in stored(&dir) {
         if delivered.contains(&name) {
             continue;
         }
         let failed = |e: String| format!("the attached file '{name}' could not be copied into the sandbox: {e}");
-        let target = format!("{CONTAINER_DIR}/{name}");
+        let target = format!("{into}/{name}");
         let there = exec_script(spec, r#"[ -f "$1" ]"#, &[&target], None, Duration::from_secs(30)).await.map_err(failed)?;
         if !there.success() {
             let data = tokio::fs::read(dir.join(&name)).await.map_err(|e| failed(e.to_string()))?;
             let script = r#"mkdir -p "$1" && cat > "$1/.partial" && mv -f "$1/.partial" "$2""#;
-            let out = exec_script(spec, script, &[CONTAINER_DIR, &target], Some(data), Duration::from_secs(120))
+            let out = exec_script(spec, script, &[&into, &target], Some(data), Duration::from_secs(120))
                 .await
                 .map_err(failed)?;
             if !out.success() {
