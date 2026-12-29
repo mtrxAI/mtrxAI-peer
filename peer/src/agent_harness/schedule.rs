@@ -363,6 +363,7 @@ pub async fn delete(h: &AgentHarness, id: &str) -> Result<(), String> {
     save(&all)?;
     drop(all);
     h.forget_agent(id).await;
+    h.forget_member(id).await;
     Ok(())
 }
 

@@ -1,5 +1,6 @@
-import { Injectable, computed, effect, inject, signal } from '@angular/core';
-import { AgentsState, Mount, Schedule, SessionMeta } from './agents.state';
+import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import { AgentsState, Mount, ProjectData, Schedule, SessionMeta } from './agents.state';
+import { Notify } from '../../core/notify';
 import { PortRow, parsePort, portList } from './ports-editor';
 
 /**
@@ -7,10 +8,9 @@ import { PortRow, parsePort, portList } from './ports-editor';
  * settings every new session in it starts from: folders and their access, sandbox image, network,
  * approvals and the model (or multi-model profile, i.e. one model per task type).
  *
- * The peer has no project API yet (see mtrxAI-peer#19), so projects are kept in this browser, per
- * peer the agents run on. Sessions and schedules are linked to a project when created here; others
- * are matched by their folders, so work started elsewhere (phone, schedule, another browser) still
- * lands in the right project.
+ * They are kept by the peer the agents run on, so a computer and its paired phones show the same
+ * ones. Older peers cannot do that: for them this browser keeps the projects, and hands them over
+ * once the peer is updated. Sessions and schedules without a project are matched by their folders.
  */
 export interface AgentProject {
   id: string;
@@ -29,18 +29,13 @@ export interface AgentProject {
   created_at: number;
 }
 
-interface TargetData {
-  projects: AgentProject[];
-  /** session id -> project id */
-  sessions: Record<string, string>;
-  /** schedule id -> project id */
-  schedules: Record<string, string>;
-}
-
 const KEY = 'mtrxai_agent_projects';
 export const UNSORTED = '_unsorted';
 
-function readAll(): Record<string, TargetData> {
+const EMPTY: ProjectData = { projects: [], sessions: {}, schedules: {} };
+
+/** Projects of older peers, by target. */
+function readAll(): Record<string, ProjectData> {
   try { return JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch { return {}; }
 }
 
@@ -53,12 +48,15 @@ function within(path: string, root: string) {
 @Injectable({ providedIn: 'root' })
 export class ProjectsStore {
   private state = inject(AgentsState);
-  private all = signal<Record<string, TargetData>>(readAll());
+  private notify = inject(Notify);
+  private all = signal<Record<string, ProjectData>>(readAll());
   /** Open project id, `UNSORTED`, or null for the project list. */
   readonly openId = signal<string | null>(localStorage.getItem(KEY + '_open'));
 
   private targetKey = computed(() => this.state.target() === 'local' ? 'local' : 'remote:' + this.state.target());
-  private data = computed<TargetData>(() => this.all()[this.targetKey()] ?? { projects: [], sessions: {}, schedules: {} });
+  /** Whether the target keeps the projects itself. */
+  readonly onPeer = computed(() => !!this.state.info()?.projects);
+  private data = computed<ProjectData>(() => (this.onPeer() ? this.state.projectData() : this.all()[this.targetKey()]) ?? EMPTY);
   readonly projects = computed(() => this.data().projects.map((p) => this.withSandbox(p)).sort((a, b) => a.name.localeCompare(b.name)));
   readonly open = computed(() => this.projects().find((p) => p.id === this.openId()) ?? null);
 
@@ -70,7 +68,11 @@ export class ProjectsStore {
     // Switching peers closes a project that does not exist there.
     effect(() => {
       const id = this.openId();
+      if (!this.state.info() || (this.onPeer() && !this.state.projectData())) return;
       if (id && id !== UNSORTED && !this.data().projects.some((p) => p.id === id)) this.openId.set(null);
+    });
+    effect(() => {
+      if (this.state.projectData() && this.all()[this.targetKey()]) untracked(() => void this.handOver());
     });
     window.addEventListener('storage', (e) => { if (e.key === KEY) this.all.set(readAll()); });
   }
@@ -104,38 +106,89 @@ export class ProjectsStore {
     };
   }
 
-  private write(mut: (d: TargetData) => void) {
-    const all = structuredClone(this.all());
-    const d = all[this.targetKey()] ?? { projects: [], sessions: {}, schedules: {} };
-    mut(d);
-    all[this.targetKey()] = d;
+  private handing = false;
+  private failed = new Set<string>();
+
+  /** Gives the projects this browser kept for the target to the peer, then forgets them here. */
+  private async handOver() {
+    if (this.handing) return;
+    this.handing = true;
+    const key = this.targetKey();
+    const had = this.all()[key];
+    const left: AgentProject[] = [];
+    try {
+      for (const p of had.projects) {
+        if (this.targetKey() !== key) return;
+        if (this.failed.has(p.id)) { left.push(p); continue; }
+        if (this.state.projectData()?.projects.some((x) => x.id === p.id)) continue;
+        try { await this.state.changeProjects('PUT', 'projects/' + p.id, p); }
+        catch (e) {
+          left.push(p);
+          this.failed.add(p.id);
+          this.notify.error(e, `Project "${p.name}" could not be moved to ${this.state.targetName()}`);
+        }
+      }
+      const known = (id: string) => this.state.projectData()?.projects.some((p) => p.id === id);
+      for (const s of this.state.sessions()) {
+        const p = had.sessions[s.id];
+        if (this.targetKey() !== key) return;
+        if (p && p !== s.project && known(p)) await this.state.changeProjects('PUT', `sessions/${s.id}/project`, { project: p }).catch(() => {});
+      }
+      for (const t of this.state.schedules()) {
+        const p = had.schedules[t.id];
+        if (this.targetKey() !== key) return;
+        if (p && p !== t.project && known(p)) await this.state.changeProjects('PUT', `schedules/${t.id}/project`, { project: p }).catch(() => {});
+      }
+      if (this.targetKey() !== key) return;
+      if (left.length === had.projects.length && left.length) return;
+      const all = structuredClone(this.all());
+      if (left.length) all[key] = { ...had, projects: left }; else delete all[key];
+      this.keep(all);
+    } finally {
+      this.handing = false;
+    }
+  }
+
+  private keep(all: Record<string, ProjectData>) {
     localStorage.setItem(KEY, JSON.stringify(all));
     this.all.set(all);
   }
 
-  save(p: AgentProject) {
+  private write(mut: (d: ProjectData) => void) {
+    const all = structuredClone(this.all());
+    const d = all[this.targetKey()] ?? structuredClone(EMPTY);
+    mut(d);
+    all[this.targetKey()] = d;
+    this.keep(all);
+  }
+
+  async save(p: AgentProject) {
+    if (this.onPeer()) return this.state.changeProjects('PUT', 'projects/' + p.id, p);
     this.write((d) => {
       const i = d.projects.findIndex((x) => x.id === p.id);
       if (i >= 0) d.projects[i] = p; else d.projects.push(p);
     });
   }
 
-  remove(id: string) {
-    this.write((d) => {
+  async remove(id: string) {
+    if (this.onPeer()) await this.state.changeProjects('DELETE', 'projects/' + id);
+    else this.write((d) => {
       d.projects = d.projects.filter((p) => p.id !== id);
       for (const m of [d.sessions, d.schedules]) for (const k of Object.keys(m)) if (m[k] === id) delete m[k];
     });
     if (this.openId() === id) this.openId.set(null);
   }
 
-  linkSession(sessionId: string, projectId: string) { this.write((d) => { d.sessions[sessionId] = projectId; }); }
-  linkSchedule(scheduleId: string, projectId: string) { this.write((d) => { d.schedules[scheduleId] = projectId; }); }
+  // Peers that keep the projects know where a session or schedule was made.
+  linkSession(sessionId: string, projectId: string) { if (!this.onPeer()) this.write((d) => { d.sessions[sessionId] = projectId; }); }
+  linkSchedule(scheduleId: string, projectId: string) { if (!this.onPeer()) this.write((d) => { d.schedules[scheduleId] = projectId; }); }
 
-  /** Moves a session or schedule to another project (or back to unsorted). */
-  assign(kind: 'session' | 'schedule', id: string, projectId: string | null) {
+  /** Moves a session or schedule to another project, or to none: then its folders decide. */
+  async assign(kind: 'session' | 'schedule', id: string, projectId: string | null) {
+    if (this.onPeer()) return this.state.changeProjects('PUT', `${kind}s/${id}/project`, { project: projectId });
     this.write((d) => {
       const m = kind === 'session' ? d.sessions : d.schedules;
-      if (projectId) m[id] = projectId; else delete m[id];
+      m[id] = projectId ?? '';
     });
   }
 
@@ -155,13 +208,14 @@ export class ProjectsStore {
   private valid(id?: string) { return id && this.data().projects.some((p) => p.id === id) ? id : null; }
 
   scheduleProject(t: Schedule): string {
-    return this.valid(this.data().schedules[t.id]) ?? this.byFolders(t.mounts) ?? UNSORTED;
+    const moved = this.data().schedules[t.id];
+    return this.valid(moved) ?? (moved === '' ? null : this.valid(t.project)) ?? this.byFolders(t.mounts) ?? UNSORTED;
   }
 
   sessionProject(s: SessionMeta): string {
     const d = this.data();
-    const viaSchedule = s.schedule_id ? this.valid(d.schedules[s.schedule_id]) : null;
-    return this.valid(d.sessions[s.id]) ?? this.valid(s.project) ?? viaSchedule ?? this.byFolders(s.mounts) ?? UNSORTED;
+    const moved = d.sessions[s.id] ?? (s.schedule_id ? d.schedules[s.schedule_id] : undefined);
+    return this.valid(moved) ?? (moved === '' ? null : this.valid(s.project)) ?? this.byFolders(s.mounts) ?? UNSORTED;
   }
 
   readonly sessionsByProject = computed(() => {
@@ -199,19 +253,15 @@ export class ProjectsStore {
 
   exportJson(): string { return JSON.stringify(this.data().projects, null, 2); }
 
-  importJson(text: string): number {
+  async importJson(text: string): Promise<number> {
     const list = JSON.parse(text);
     if (!Array.isArray(list)) throw new Error('Expected a JSON array of projects');
     let n = 0;
-    this.write((d) => {
-      for (const p of list) {
-        if (!p || typeof p.name !== 'string' || !Array.isArray(p.mounts)) continue;
-        const proj: AgentProject = { network: 'bridge', approval_mode: 'ask_writes', created_at: Math.floor(Date.now() / 1000), ...p, id: p.id || this.newId() };
-        const i = d.projects.findIndex((x) => x.id === proj.id);
-        if (i >= 0) d.projects[i] = proj; else d.projects.push(proj);
-        n++;
-      }
-    });
+    for (const p of list) {
+      if (!p || typeof p.name !== 'string' || !Array.isArray(p.mounts)) continue;
+      await this.save({ network: 'bridge', approval_mode: 'ask_writes', created_at: Math.floor(Date.now() / 1000), ...p, id: p.id || this.newId() });
+      n++;
+    }
     return n;
   }
 }

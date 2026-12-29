@@ -1,6 +1,6 @@
 //! One container for all the sessions of a project: they see the same files, installed programs and
-//! running servers. Projects are kept by the user interface, which sends their id. Sessions started
-//! without one, from a phone or a schedule, share a container when they ask for the same folders.
+//! running servers. The user interface sends the project's id (see [`super::projects`]). Sessions started
+//! without one, for example through the API, share a container when they ask for the same folders.
 //!
 //! The container's settings (folders, image, network, ports) are repeated in every session that uses
 //! it and kept equal, so the peer needs no list of containers.

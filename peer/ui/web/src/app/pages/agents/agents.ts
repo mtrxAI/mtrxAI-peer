@@ -193,7 +193,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
 
   moveTo(kind: 'session' | 'schedule', id: string, projectId: string | null) {
-    this.projects.assign(kind, id, projectId);
+    void this.notify.run(() => this.projects.assign(kind, id, projectId));
   }
 
   profileOf(p: AgentProject) { return p.multi_model ? this.state.profiles().find((x) => x.id === p.multi_model) ?? null : null; }
@@ -227,7 +227,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
-      try { this.notify.ok(this.projects.importJson(await f.text()) + ' project(s) imported'); } catch (e) { this.notify.error(e, 'Import failed'); }
+      try { this.notify.ok((await this.projects.importJson(await f.text())) + ' project(s) imported'); } catch (e) { this.notify.error(e, 'Import failed'); }
     };
     input.click();
   }

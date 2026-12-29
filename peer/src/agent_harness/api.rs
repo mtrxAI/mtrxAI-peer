@@ -4,6 +4,7 @@
 
 use super::policy::{self, Caller};
 use super::approval::{pin_state, Answer};
+use super::projects::{Member, Project};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::settings::{self, redacted_config, ConfigUpdate};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
@@ -63,6 +64,10 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
         .route("/api/client/agent/sessions/:id/model", put(put_model))
         .route("/api/client/agent/sessions/:id/ports", put(put_ports))
+        .route("/api/client/agent/sessions/:id/project", put(put_session_project))
+        .route("/api/client/agent/schedules/:id/project", put(put_schedule_project))
+        .route("/api/client/agent/projects", get(list_projects))
+        .route("/api/client/agent/projects/:id", put(put_project).delete(delete_project))
         .route("/api/client/agent/projects/:id/sandbox", put(put_project_sandbox))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
@@ -161,6 +166,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "ports": workspace.is_none(),
         // The sessions of a project share one container. Peers that make one per session do not send this.
         "project_sandbox": workspace.is_none(),
+        // The peer keeps the projects. For older peers the user interface keeps them itself.
+        "projects": true,
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -369,6 +376,40 @@ async fn put_project_sandbox(
     local_only(&headers)?;
     let meta = harness(&state).set_project_sandbox(&id, req).await.map_err(bad)?;
     Ok(Json(json!({"session": meta})))
+}
+
+async fn list_projects(State(state): State<ProxyState>) -> ApiResult {
+    Ok(Json(json!(harness(&state).list_projects().await)))
+}
+
+async fn put_project(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<Project>,
+) -> ApiResult {
+    let all = harness(&state).save_project(&id, req, remote_device(&headers).is_some()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn delete_project(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(json!(harness(&state).delete_project(&id).await.map_err(bad)?)))
+}
+
+#[derive(Deserialize)]
+struct MoveToProject {
+    /// Null for no project.
+    project: Option<String>,
+}
+
+async fn put_session_project(State(state): State<ProxyState>, Path(id): Path<String>, Json(req): Json<MoveToProject>) -> ApiResult {
+    let all = harness(&state).move_to_project(Member::Session, &id, req.project.as_deref()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn put_schedule_project(State(state): State<ProxyState>, Path(id): Path<String>, Json(req): Json<MoveToProject>) -> ApiResult {
+    let all = harness(&state).move_to_project(Member::Schedule, &id, req.project.as_deref()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
 }
 
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {

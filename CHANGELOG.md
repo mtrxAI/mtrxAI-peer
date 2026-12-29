@@ -63,6 +63,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- **Projects on every device**: a project made on the computer now shows on the paired phone at once, with its settings and sessions, and the other way round. Before, each browser kept its own projects, so the phone listed those sessions under "Other sessions". Existing projects move to the peer the first time the dashboard is opened; update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#projects).
 - A paired phone reaches the computer from any network, not only from the same Wi-Fi: both now use the lobby's relay by themselves, also for devices paired before. Agents, Devices shows whether the computer is reachable from other networks, and Settings, Agents can turn the relay off. Update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#from-another-network).
 - Agents: the task list no longer stays on the tasks of an earlier request. A new request starts with an empty list, the agent is reminded to keep it up to date, and a long list scrolls to the task in progress.
 - An agent running on the computer no longer waits forever after starting a program in the background, such as a web server.

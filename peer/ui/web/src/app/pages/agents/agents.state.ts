@@ -3,6 +3,7 @@ import { api, enc, errMsg } from '../../core/api';
 import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
 import { ChatModel } from '../../core/types';
+import type { AgentProject } from './projects';
 
 export interface Mount { host: string; container: string; mode: 'rw' | 'ro'; }
 export interface Remote { remote_id: string; name: string; }
@@ -25,6 +26,8 @@ export interface AgentInfo {
   ports?: boolean;
   /** The sessions of a project share one container; missing on peers that make one per session. */
   project_sandbox?: boolean;
+  /** The peer keeps the projects; for older ones this browser does. */
+  projects?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
@@ -55,6 +58,15 @@ export interface Item {
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
   next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
+  /** Id of the project it was made in. */
+  project?: string;
+}
+export interface ProjectData {
+  projects: AgentProject[];
+  /** Sessions moved to a project by hand: session id -> project id, '' for none. */
+  sessions: Record<string, string>;
+  /** The same for schedules. */
+  schedules: Record<string, string>;
 }
 export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; approvals?: 'on' | 'off' | 'locked'; }
 
@@ -123,9 +135,13 @@ export class AgentsState {
   private lastSeq = 0;
   private pollGen = 0;
   private active = false;
+  private listTimer: ReturnType<typeof setInterval> | undefined;
+  private syncing = false;
   onEvent: (() => void) | null = null;
 
   readonly schedules = signal<Schedule[]>([]);
+  /** Projects kept by the target; null until they are loaded, and for peers that do not keep them. */
+  readonly projectData = signal<ProjectData | null>(null);
   readonly devices = signal<Device[]>([]);
   /** Can paired devices reach this computer from another network? */
   readonly relay = signal<'ready' | 'connecting' | 'off' | null>(null);
@@ -169,8 +185,41 @@ export class AgentsState {
 
   setActive(active: boolean) {
     this.active = active;
+    clearInterval(this.listTimer);
     if (!active) this.pollGen++;
-    else if (this.current()) this.startPolling(false);
+    else {
+      if (this.current()) this.startPolling(false);
+      this.listTimer = setInterval(() => void this.syncLists(), 8000);
+    }
+  }
+
+  /** Projects and sessions may be added on another device while the list is on screen. */
+  private async syncLists() {
+    if (this.current() || this.loading() || this.syncing || document.hidden || !this.info()) return;
+    this.syncing = true;
+    try { await this.loadLists(); } catch { /* the lists stay as they were */ } finally { this.syncing = false; }
+  }
+
+  private async loadLists() {
+    const target = this.target();
+    const [sessions, schedules, projects] = await Promise.all([
+      this.api<{ sessions: SessionMeta[] }>('GET', '/api/client/agent/sessions'),
+      // Schedules are grouped into projects too; a failure here must not hide the sessions.
+      this.api<{ schedules: Schedule[] }>('GET', '/api/client/agent/schedules').catch(() => null),
+      this.info()?.projects ? this.api<ProjectData>('GET', '/api/client/agent/projects') : null,
+    ]);
+    if (target !== this.target()) return;
+    // Together, so that no session shows outside its project for a moment.
+    this.sessions.set(sessions.sessions ?? []);
+    this.schedules.set(schedules?.schedules ?? []);
+    this.projectData.set(projects);
+  }
+
+  /** Changes to projects answer with all of them. */
+  async changeProjects(method: 'PUT' | 'DELETE', path: string, body?: unknown) {
+    const target = this.target();
+    const d = await this.api<ProjectData>(method, '/api/client/agent/' + path, body);
+    if (target === this.target()) this.projectData.set(d);
   }
 
   async setTarget(t: string) {
@@ -178,6 +227,7 @@ export class AgentsState {
     localStorage.setItem('mtrxai_agent_target', t);
     this.pollGen++;
     this.current.set(null);
+    this.projectData.set(null);
     await this.refresh();
   }
 
@@ -192,9 +242,7 @@ export class AgentsState {
     try {
       this.info.set(await this.api<AgentInfo>('GET', '/api/client/agent/info'));
       this.infoError.set('');
-      this.sessions.set((await this.api<{ sessions: SessionMeta[] }>('GET', '/api/client/agent/sessions')).sessions ?? []);
-      // Schedules are grouped into projects too; a failure here must not hide the sessions.
-      await this.loadSchedules().catch(() => this.schedules.set([]));
+      await this.loadLists();
     } catch (e) {
       this.infoError.set(errMsg(e));
       this.sessions.set([]);

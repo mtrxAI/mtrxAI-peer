@@ -18,6 +18,7 @@ pub mod multi_model;
 pub mod policy;
 pub mod ports;
 pub mod project_sandbox;
+pub mod projects;
 pub mod preferences;
 pub mod remote;
 pub mod runtime;
@@ -167,6 +168,7 @@ pub struct AgentHarness {
     pub config: RwLock<AgentHarnessConfig>,
     sessions: RwLock<HashMap<String, Arc<Session>>>,
     pub schedules: RwLock<Vec<schedule::ScheduledTask>>,
+    projects: RwLock<projects::Projects>,
     pub http: reqwest::Client,
     pub(crate) nonces: tokio::sync::Mutex<HashMap<String, u64>>,
     /// Wrong approval PINs in a row, per paired device.
@@ -267,6 +269,7 @@ impl AgentHarness {
             config: RwLock::new(cfg),
             sessions: RwLock::new(sessions),
             schedules: RwLock::new(schedule::load()),
+            projects: RwLock::new(projects::load()),
             http: reqwest::Client::builder()
                 .timeout(LLM_TIMEOUT)
                 .build()
@@ -684,6 +687,7 @@ use a container session or enable it in Agent settings on the desktop"
         let _ = tokio::fs::remove_dir_all(uploads::session_dir(&meta.id)).await;
         session.delete_file().await;
         self.forget_agent(memory::agent_id(&meta)).await;
+        self.forget_member(id).await;
         Ok(())
     }
 

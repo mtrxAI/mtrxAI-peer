@@ -256,7 +256,7 @@
               <button mat-flat-button (click)="newProject()" [disabled]="!state.info()?.enabled">New project</button>
             </app-empty>
           }
-          <div class="small subtle">Projects are saved in this browser for {{ state.targetName() }}. <button mat-button class="lnk" (click)="exportProjects()">Export</button><button mat-button class="lnk" (click)="importProjects()">Import</button></div>
+          <div class="small subtle">{{ projects.onPeer() ? 'Projects are saved on ' + state.targetName() + ' and shown on every paired device.' : 'Projects are saved in this browser for ' + state.targetName() + '. Update it to see them on your other devices.' }} <button mat-button class="lnk" (click)="exportProjects()">Export</button><button mat-button class="lnk" (click)="importProjects()">Import</button></div>
         </div>
       </mat-tab>
 

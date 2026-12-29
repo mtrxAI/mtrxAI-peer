@@ -138,6 +138,7 @@ jobs:
           - agent_uploads
           - agent_self_config
           - device_link_relay
+          - agent_projects_sync
           - agent_todos
           - agent_switch_model
           - attestation
