@@ -106,7 +106,7 @@ fn docker_available() -> bool {
 
 /// A command that answers `text` on a TCP and on a UDP port, in the background.
 fn servers(address: &str, tcp: u16, udp: u16, text: &str) -> String {
-    let start = |code: &str| format!("nohup perl -MIO::Socket::INET -e '{code}' > server.log 2>&1 &\n");
+    let start = |code: &str| format!("nohup perl -MIO::Socket::INET -e '{code}' > ${{TMPDIR:-/tmp}}/server.log 2>&1 &\n");
     start(&format!(
         r#"$s = IO::Socket::INET->new(LocalAddr => "{address}", LocalPort => {tcp}, Listen => 5, ReuseAddr => 1) or die $!; while ($c = $s->accept) {{ print $c "{text}"; close $c }}"#
     )) + &start(&format!(
@@ -263,7 +263,10 @@ async fn on_the_computer(c: &Client, project: &std::path::Path, peer_port: u16) 
     let started = Instant::now();
     let (out, _) = c.run(&id, "sleep 45 & echo started").await;
     assert!(out.contains("started") && started.elapsed() < Duration::from_secs(30), "{out}");
-    c.run(&id, "pkill -x perl; true").await;
+    // Protected, the agent cannot stop what an earlier command of its own started.
+    for port in [tcp, udp] {
+        let _ = std::process::Command::new("pkill").args(["-f", &format!("LocalPort => {port},")]).status();
+    }
     c.call("DELETE", &format!("sessions/{id}"), Value::Null).await;
 }
 
@@ -295,10 +298,10 @@ async fn in_a_container(c: &Client, peer_port: u16) {
     assert!(taken.contains("the session 'first'"), "{taken}");
 
     // Moving the server to another port keeps the container's own files.
-    c.run(&id, "echo kept > /root/note").await;
+    c.run(&id, "echo kept > /tmp/note").await;
     let (status, v) = c.call("PUT", &format!("sessions/{id}/ports"), json!({"ports": [format!("{moved}:3000")]})).await;
     assert_eq!((status, &v["session"]["ports"]), (200, &json!([format!("{moved}:3000/tcp")])), "{v}");
-    let (out, _) = c.run(&id, &format!("cat /root/note\n{server}")).await;
+    let (out, _) = c.run(&id, &format!("cat /tmp/note\n{server}")).await;
     assert!(out.contains("kept"), "{out}");
     assert_eq!(wait_for(|| ask_tcp("127.0.0.1", moved)), "container");
     assert_eq!(ask_tcp("127.0.0.1", tcp), None);
@@ -306,10 +309,10 @@ async fn in_a_container(c: &Client, peer_port: u16) {
     // Stopped, it loses the port to another program: it says so and nothing in it is lost.
     c.call("POST", &format!("sessions/{id}/stop"), Value::Null).await;
     let other = std::net::TcpListener::bind(("127.0.0.1", moved)).unwrap();
-    let (out, _) = c.run(&id, "cat /root/note").await;
+    let (out, _) = c.run(&id, "cat /tmp/note").await;
     assert!(out.contains("a port of this session is used"), "{out}");
     drop(other);
-    let (out, _) = c.run(&id, "cat /root/note").await;
+    let (out, _) = c.run(&id, "cat /tmp/note").await;
     assert!(out.contains("kept"), "{out}");
 
     let (status, _) = c.call("DELETE", &format!("sessions/{id}"), Value::Null).await;

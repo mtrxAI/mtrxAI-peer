@@ -115,10 +115,18 @@ pub fn prompt(list: &[PortSpec], host: bool) -> String {
             (false, Protocol::Udp) => format!("- listen on 0.0.0.0:{container} (UDP, not 127.0.0.1): the user reaches it on localhost:{outside}\n"),
         });
     }
-    p.push_str(
+    p.push_str(&format!(
         "Use these ports for servers the user should try. Start them in the background with their output in a file \
-(nohup <command> > server.log 2>&1 &), check that they answer, and tell the user the address on the computer.",
-    );
+(nohup <command> > {}/server.log 2>&1 &), check that they answer, and tell the user the address on the computer.",
+        // The working directory of a container without folders is not always writable.
+        if host { "$TMPDIR" } else { "/tmp" }
+    ));
+    if host {
+        p.push_str(
+            " While this computer is protected you cannot stop a program an earlier command started: prefer servers that reload \
+changed files, and ask the user to stop one that must go.",
+        );
+    }
     p
 }
 
