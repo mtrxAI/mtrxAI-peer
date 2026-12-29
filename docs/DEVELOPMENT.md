@@ -255,7 +255,7 @@ Match the surrounding module. The rules below are the ones the tree already foll
 
 - Unit-test pure functions next to the code (`parse_kind`, URL parsing, auth MAC, config load). Prefer table-style cases over one long test.
 - Integration-test anything that builds the axum router, talks to a fake lobby, or merges catalogs. Use the helpers in `peer-tests/tests/common`.
-- A behavior change updates the [repository README](../README.md) when a user command, port, kind string, or proxy path changes, and this file when a module boundary or a standard changes.
+- A behavior change updates the [repository README](../README.md) or [LOCAL_API.md](LOCAL_API.md) when a user command, port, kind string, or proxy path changes, and this file when a module boundary or a standard changes.
 - Design notes that are not current behavior (`docs/NEXT_FEATURES.md`, `docs/CONFIG_IAC.md`, `docs/A2A_INFERENCE.md`) stay marked as proposals. Do not describe an unbuilt endpoint as something the client already serves.
 - Comments say what a caller cannot see: a protocol constraint, a legacy alias, a security invariant. Do not restate the function name.
 
