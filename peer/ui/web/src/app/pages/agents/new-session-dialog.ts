@@ -64,10 +64,12 @@ import { errMsg } from '../../core/api';
         } @else { <input matInput [(ngModel)]="model" placeholder="model name" /> }
       </mat-form-field>
 
-      <app-mounts-editor [mounts]="mounts" />
+      @if (inShared) {
+        <div class="infobox">Folders, image, network and ports are those of the project: all its sessions share one sandbox.</div>
+      } @else { <app-mounts-editor [mounts]="mounts" /> }
 
       <div class="two">
-        @if (hasExecution() && !state.onDevice()) {
+        @if (hasExecution() && !state.onDevice() && !inShared) {
           <mat-form-field><mat-label>Run in</mat-label>
             <mat-select [(ngModel)]="runIn">
               <mat-option value="container">Isolated container{{ engineLabel() ? ' (' + engineLabel() + ')' : '' }}</mat-option>
@@ -83,7 +85,7 @@ import { errMsg } from '../../core/api';
             <mat-option value="read_only">Read-only</mat-option>
           </mat-select>
         </mat-form-field>
-        @if (!state.onDevice()) {
+        @if (!state.onDevice() && !inShared) {
           <mat-form-field><mat-label>Network</mat-label>
             <mat-select [(ngModel)]="network" [disabled]="execution === 'host'">
               <mat-option value="bridge">Internet access</mat-option>
@@ -104,7 +106,7 @@ import { errMsg } from '../../core/api';
       <mat-expansion-panel class="adv">
         <mat-expansion-panel-header><mat-panel-title>Advanced</mat-panel-title></mat-expansion-panel-header>
         <mat-form-field class="full"><mat-label>Title</mat-label><input matInput [(ngModel)]="title" /></mat-form-field>
-        @if (!state.onDevice()) {
+        @if (!state.onDevice() && !inShared) {
           <mat-form-field class="full"><mat-label>Sandbox image</mat-label><input matInput class="mono" [(ngModel)]="image" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
         }
       </mat-expansion-panel>
@@ -132,6 +134,8 @@ export class NewSessionDialog {
   readonly project: AgentProject | null = inject<{ project?: AgentProject } | null>(MAT_DIALOG_DATA, { optional: true })?.project ?? null;
   private notify = inject(Notify);
   readonly info = this.state.info();
+  /** The session joins the container of its project, so it has no such settings of its own. */
+  readonly inShared = !!this.project && !!this.info?.project_sandbox && this.project.execution !== 'host';
   readonly canAttach = !!this.info?.max_upload_bytes;
   readonly files = signal<File[]>([]);
   readonly chips = computed(() => this.files().map((f) => ({ name: f.name, size: f.size })));
@@ -206,7 +210,7 @@ export class NewSessionDialog {
         network: this.execution === 'host' ? undefined : this.network, execution: this.hasExecution() ? this.execution : undefined,
         unprotected: this.unprotected || undefined,
         ports: this.state.info()?.ports ? portList(this.ports, this.execution === 'host') : undefined,
-        image: this.image || undefined, prompt: files.length ? undefined : this.prompt || undefined,
+        project: this.project?.id, image: this.image || undefined, prompt: files.length ? undefined : this.prompt || undefined,
         mounts: this.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
       });
       if (this.project) this.projects.linkSession(meta.id, this.project.id);

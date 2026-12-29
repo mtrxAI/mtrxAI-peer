@@ -7,7 +7,12 @@ use super::runtime::{Engine, ExecutionMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const DEFAULT_SANDBOX_IMAGE: &str = "node:22-bookworm";
+/// The latest stable Debian, with long term support until June 2030. The peer adds the usual tools to
+/// it, see `sandbox::prepared_image`.
+pub const DEFAULT_SANDBOX_IMAGE: &str = "debian:13";
+/// Default up to 0.7.0, found in settings saved by those versions.
+const FORMER_DEFAULT_IMAGE: &str = "node:22-bookworm";
+const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +28,9 @@ pub enum ApprovalMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHarnessConfig {
+    /// Which defaults the file was saved with, see [`parse`].
+    #[serde(default = "settings_version")]
+    pub settings_version: u32,
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -327,6 +335,9 @@ fn default_true() -> bool {
 fn default_docker_bin() -> String {
     std::env::var("MTRXAI_AGENT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
 }
+fn settings_version() -> u32 {
+    SETTINGS_VERSION
+}
 fn default_image() -> String {
     std::env::var("MTRXAI_AGENT_IMAGE").unwrap_or_else(|_| DEFAULT_SANDBOX_IMAGE.to_string())
 }
@@ -408,9 +419,14 @@ pub fn load() -> AgentHarnessConfig {
 fn parse(s: &str) -> serde_json::Result<AgentHarnessConfig> {
     let raw: serde_json::Value = serde_json::from_str(s)?;
     let has_policy = raw.get("inference").is_some();
+    let old_defaults = raw.get("settings_version").is_none();
     let mut cfg: AgentHarnessConfig = serde_json::from_value(raw)?;
     if !has_policy {
         super::policy::migrate(&mut cfg);
+    }
+    // Every saved file holds the default image of its time, chosen by nobody.
+    if old_defaults && cfg.default_image == FORMER_DEFAULT_IMAGE {
+        cfg.default_image = default_image();
     }
     Ok(cfg)
 }
@@ -468,6 +484,17 @@ mod tests {
         // A saved choice is never overridden.
         let saved = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}, "inference": {}}"#;
         assert!(!parse(saved).unwrap().inference.voice.cloud);
+    }
+
+    #[test]
+    fn the_former_default_image_is_replaced_once() {
+        let image = |s: &str| parse(s).unwrap().default_image;
+        assert_eq!(image(r#"{"default_image": "node:22-bookworm"}"#), DEFAULT_SANDBOX_IMAGE);
+        assert_eq!(image(r#"{"default_image": "python:3.12"}"#), "python:3.12");
+        // Chosen later on purpose.
+        let mut cfg = AgentHarnessConfig::default();
+        cfg.default_image = FORMER_DEFAULT_IMAGE.into();
+        assert_eq!(image(&serde_json::to_string(&cfg).unwrap()), FORMER_DEFAULT_IMAGE);
     }
 
     #[test]

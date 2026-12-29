@@ -16,6 +16,7 @@ pub mod mounts;
 pub mod multi_model;
 pub mod policy;
 pub mod ports;
+pub mod project_sandbox;
 pub mod preferences;
 pub mod remote;
 pub mod runtime;
@@ -136,6 +137,23 @@ fn confinement(workdir: &str, mounts: &[mounts::MountSpec], peer_port: u16) -> R
     Ok(agent_sandbox::Policy { read, write, protected, private: data.join("agent_home"), blocked_ports: vec![peer_port] })
 }
 
+fn validate_network(network: &str) -> Result<(), String> {
+    if !matches!(network, "bridge" | "none") {
+        return Err("network must be 'bridge' or 'none'".into());
+    }
+    Ok(())
+}
+
+fn default_workdir(mounts: &[mounts::MountSpec]) -> String {
+    mounts.first().map_or_else(|| "/workspace".to_string(), |m| m.container.clone())
+}
+
+/// Folder of host sessions without one: shared by the sessions of a project.
+fn scratch_dir(meta: &SessionMeta) -> std::path::PathBuf {
+    let name = meta.project.as_ref().map_or_else(|| meta.id.clone(), |p| format!("project-{p}"));
+    config::workspaces_dir().join(name)
+}
+
 fn validate_image(image: &str) -> Result<(), String> {
     if image.starts_with('-') || image.chars().any(char::is_whitespace) {
         return Err("invalid image name".into());
@@ -155,6 +173,10 @@ pub struct AgentHarness {
     keep_awake: keep_awake::KeepAwake,
     /// Last container CLI that answered (cleared when the settings change or it stops working).
     container_cli: RwLock<Option<runtime::ContainerCli>>,
+    /// See [`AgentHarness::lock_container`].
+    container_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while a new session looks for a container to share, so that two do not miss each other.
+    joining: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -172,6 +194,10 @@ pub struct CreateSessionRequest {
     /// Ports to open on this computer: `3000`, `8080:3000` or `5353/udp`.
     #[serde(default)]
     pub ports: Vec<ports::PortSpec>,
+    /// Project of the user interface. Its sessions share one container: when there is one already,
+    /// its folders, image, network and ports are used instead of the ones above.
+    #[serde(default)]
+    pub project: Option<String>,
     #[serde(default)]
     pub workdir: Option<String>,
     #[serde(default)]
@@ -234,6 +260,8 @@ impl AgentHarness {
             pin_failures: tokio::sync::Mutex::new(HashMap::new()),
             keep_awake: Default::default(),
             container_cli: RwLock::new(None),
+            container_locks: Default::default(),
+            joining: Default::default(),
         }
     }
 
@@ -307,7 +335,7 @@ impl AgentHarness {
                 .join(rest.replace('/', std::path::MAIN_SEPARATOR_STR))
                 .to_string_lossy()
                 .to_string(),
-            None => config::workspaces_dir().join(&meta.id).to_string_lossy().to_string(),
+            None => scratch_dir(meta).to_string_lossy().to_string(),
         }
     }
 
@@ -432,22 +460,8 @@ impl AgentHarness {
             Some(pid) => Some(cfg.model_profile(pid)?),
             None => None,
         };
+        let project = project_sandbox::validate_project(req.project.as_deref())?;
         let workspace = device_workspace()?;
-        let mounts = validate_mounts(
-            &req.mounts,
-            &MountPolicy {
-                allowed_roots: &cfg.allowed_mount_roots,
-                remote: remote_device.is_some(),
-                workspace: workspace.as_deref(),
-            },
-        )?;
-        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
-            Some(w) => validate_container_path(w)?,
-            None => mounts
-                .first()
-                .map(|m| m.container.clone())
-                .unwrap_or_else(|| "/workspace".to_string()),
-        };
         let execution = match req.execution {
             Some(e) => effective_execution(e),
             None => Self::default_execution(&cfg, remote_device.is_some(), self.container_cli().await.is_ok()),
@@ -461,6 +475,27 @@ use a container session or enable it in Agent settings on the desktop"
             require_host_protection(&cfg)?;
             runtime::check_host_shell(cfg.host_shell.as_deref(), host_protection(&cfg).is_some())?;
         }
+        let joining = self.joining.lock().await;
+        let existing = match execution {
+            runtime::ExecutionMode::Container => self.in_project(project.as_deref()).await,
+            runtime::ExecutionMode::Host => None,
+        };
+        let mounts = if existing.is_some() {
+            Vec::new()
+        } else {
+            validate_mounts(
+                &req.mounts,
+                &MountPolicy {
+                    allowed_roots: &cfg.allowed_mount_roots,
+                    remote: remote_device.is_some(),
+                    workspace: workspace.as_deref(),
+                },
+            )?
+        };
+        let workdir = match req.workdir.as_deref().filter(|w| !w.trim().is_empty()) {
+            Some(w) => validate_container_path(w)?,
+            None => default_workdir(&mounts),
+        };
         let network = match execution {
             // Host sessions share the computer's network; there is nothing to cut.
             runtime::ExecutionMode::Host => "host".to_string(),
@@ -470,9 +505,7 @@ use a container session or enable it in Agent settings on the desktop"
                     .clone()
                     .filter(|n| n != "host")
                     .unwrap_or_else(|| cfg.default_network.clone());
-                if !matches!(n.as_str(), "bridge" | "none") {
-                    return Err("network must be 'bridge' or 'none'".into());
-                }
+                validate_network(&n)?;
                 n
             }
         };
@@ -490,7 +523,7 @@ use a container session or enable it in Agent settings on the desktop"
             .or_else(|| req.prompt.as_ref().map(|p| p.chars().take(60).collect()))
             .unwrap_or_else(|| "New agent session".to_string());
         let now = now_secs();
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             container: container_name_for(&id),
             id: id.clone(),
             title,
@@ -500,6 +533,7 @@ use a container session or enable it in Agent settings on the desktop"
             network,
             mounts,
             ports: req.ports.clone(),
+            project,
             workdir,
             execution,
             unprotected: req.unprotected && execution == runtime::ExecutionMode::Host,
@@ -515,13 +549,33 @@ use a container session or enable it in Agent settings on the desktop"
             todos: Vec::new(),
             multi_model,
         };
-        self.check_ports(&cfg, &meta, &[]).await?;
+        let shared = match existing {
+            Some(s) => Some(s),
+            None => self.on_same_folders(&meta).await,
+        };
+        let mut container = None;
+        let mut has_ports = Vec::new();
+        if let Some(s) = shared {
+            // Its settings do not change until this session is listed with them.
+            container = Some(self.lock_container(&s.meta().await.container).await);
+            let with = s.meta().await;
+            if let Some(device) = &meta.origin_device {
+                self.device_may_join(device, &with, &cfg.allowed_mount_roots).await?;
+            }
+            meta.adopt_sandbox(&with);
+            if req.workdir.is_none() {
+                meta.workdir = with.workdir.clone();
+            }
+            has_ports = with.ports;
+        }
+        self.check_ports(&cfg, &meta, &has_ports).await?;
         let session = Arc::new(Session::new(
             SessionData::new(meta.clone()),
             &config::sessions_dir(),
         ));
         session.persist().await;
         self.sessions.write().await.insert(id.clone(), session);
+        drop((container, joining));
         if let Some(prompt) = req.prompt.filter(|p| !p.trim().is_empty()) {
             self.send_message(&id, prompt, false, Vec::new()).await?;
         }
@@ -603,16 +657,14 @@ use a container session or enable it in Agent settings on the desktop"
         let session = self.sessions.write().await.remove(id).ok_or("session not found")?;
         let meta = session.meta().await;
         if meta.execution == runtime::ExecutionMode::Container {
-            if let Ok(cli) = self.container_cli().await {
-                let _ = sandbox::remove(&cli, &meta.container).await;
-                if let Some(image) = &meta.saved_image {
-                    sandbox::remove_image(&cli, image).await;
-                }
-            }
+            self.leave_container(&meta).await;
         } else {
-            // Scratch folder of a host session started without a folder (if any).
-            let scratch = config::workspaces_dir().join(&meta.id);
-            let _ = tokio::fs::remove_dir_all(scratch).await;
+            // Scratch folder of host sessions started without a folder (if any).
+            let scratch = scratch_dir(&meta);
+            let used = self.list_sessions().await.iter().any(|m| m.execution == runtime::ExecutionMode::Host && scratch_dir(m) == scratch);
+            if !used {
+                let _ = tokio::fs::remove_dir_all(scratch).await;
+            }
         }
         let _ = tokio::fs::remove_dir_all(uploads::session_dir(&meta.id)).await;
         session.delete_file().await;
@@ -673,10 +725,12 @@ use a container session or enable it in Agent settings on the desktop"
         if meta.execution == runtime::ExecutionMode::Host {
             return Ok(());
         }
+        let _container = self.lock_container(&meta.container).await;
+        self.require_others_idle(&self.sharing(&meta.container, id).await).await?;
         sandbox::stop(&self.container_cli().await?, &meta.container).await
     }
 
-    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool) -> String {
+    fn system_prompt(meta: &SessionMeta, spec: &SandboxSpec, extra: Option<&str>, rt: &session::SessionRuntime, self_config: bool, shared: bool) -> String {
         let host = spec.is_host();
         let mut mounts = String::new();
         if meta.mounts.is_empty() {
@@ -751,8 +805,14 @@ Never touch credentials, SSH keys or system settings, and do not install softwar
                 "You are a coding agent running on the user's own computer through the mtrxAI peer. \
 Your tools execute inside an isolated container (image `{image}`, network `{net}`).\n\
 Working directory: {wd}\nMounted host folders:\n{mounts}\
-Changes outside mounted read-write folders are lost when the session is deleted; read-only mounts cannot be changed.\n\
-{approval}\n{common}",
+Changes outside mounted read-write folders are lost when the sandbox is deleted; read-only mounts cannot be changed.\n\
+{shared}{approval}\n{common}",
+                shared = if shared {
+                    "The user's other sessions of this project work in this same container: their files, installed tools and running programs \
+are here too. Do not stop programs or delete files that you did not create unless the user asks.\n"
+                } else {
+                    ""
+                },
                 image = meta.image,
                 net = meta.network,
                 wd = meta.workdir,
@@ -918,6 +978,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 req.network = Some(meta.network.clone());
                 req.execution = Some(meta.execution);
                 req.unprotected = Some(meta.unprotected);
+                req.project = meta.project.clone();
+                req.ports = Some(meta.ports.clone());
                 req.mounts = Some(
                     meta.mounts
                         .iter()
@@ -1020,6 +1082,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             (c.max_steps, c.command_timeout_secs)
         };
         session.set_status(SessionStatus::Starting).await;
+        // Another session may be starting, replacing or removing the same container.
+        let container = self.lock_container(&session.meta().await.container).await;
         let meta = session.meta().await;
         let spec = match self.sandbox_spec(&meta).await {
             Ok(s) => s,
@@ -1038,6 +1102,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             session.set_status(SessionStatus::Error).await;
             return;
         }
+        drop(container);
         session.set_status(SessionStatus::Running).await;
         let rt = self.ensure_runtime(&session, &spec).await;
 
@@ -1117,9 +1182,13 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 let c = self.config.read().await;
                 (c.system_prompt_extra.clone(), c.self_configuration)
             };
+            let shared = {
+                let m = session.meta().await;
+                m.project.is_some() || !self.sharing(&m.container, &m.id).await.is_empty()
+            };
             let (mode, messages, session_model) = {
                 let mut d = session.data.lock().await;
-                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
+                let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config, shared);
                 system.push_str(&preferences);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");

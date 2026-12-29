@@ -1,8 +1,8 @@
 # Agent harness (coding agents on your own peer)
 
 The peer ships a coding-agent harness: a chat loop with tools (read/write/edit files,
-bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **each session inside a
-dedicated container** (Docker, Podman or nerdctl) or **directly on the computer**, confined
+bash, grep, web fetch, skills, MCP, todos, scheduling) that runs **the sessions of a project
+in one container of their own** (Docker, Podman or nerdctl) or **directly on the computer**, confined
 to its folders by the operating system. It is a personal desktop/mobile integration and lives
 **outside clusters and swarms**: those stay inference-only. The agent's LLM calls go to the
 peer's own OpenAI-compatible proxy (`/v1/chat/completions`), so any model the peer can
@@ -12,10 +12,11 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
 
 ## Sessions and sandbox
 
-- One container per session: `docker run -d --init` with `--cap-drop ALL` (plus the few
+- One container per project, see [below](#one-sandbox-per-project): `docker run -d --init` with `--cap-drop ALL` (plus the few
   caps needed by package managers), `no-new-privileges`, memory/CPU/pids limits, optional
   `--runtime` (e.g. `runsc` for gVisor), network `bridge` or `none`.
-- Default image `node:22-bookworm` (`MTRXAI_AGENT_IMAGE`, or `default_image` in config).
+- Default image `debian:13` (`MTRXAI_AGENT_IMAGE`, or `default_image` in config), see
+  [Default image](#default-image).
 - `run_as_host_user`: run as the host uid:gid so files written to rw mounts keep your
   ownership.
 - Tools run with `docker exec` (argv, never string-interpolated). Output is capped at 256 KB,
@@ -24,13 +25,47 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
   approval) and `read_only` (only read tools are offered). "Always allow" switches the
   session to `auto`.
 
+### One sandbox per project
+
+All container sessions of a project work in the same container: the same files, installed programs and
+running servers. Each one keeps its own conversation. They also share the memory and CPU limits.
+
+- The container starts with the settings of the project's first session. Later sessions and scheduled runs
+  get its folders, image, network and ports, whatever they ask for. The dashboard sends the project's id as
+  `project` (sessions and schedules).
+- Sessions without a known project, for example from a phone, share a container when folders, image and
+  network are exactly the same. Sessions without folders and without a project have one each.
+- Changing the project's folders, image, network or ports replaces the container for all its sessions:
+  `PUT /api/client/agent/projects/:id/sandbox` with `{mounts, image, network, ports}`, from this computer
+  only. The same happens when the user approves such a change asked for by an agent. Files in the container
+  are kept unless the image changes. It is refused while another session is working.
+- Two projects with exactly the same folders, image and network also share one container.
+- The container is deleted with its last session.
+- Containers made by earlier versions are not merged: those sessions keep theirs.
+- Sessions that run directly on the computer have no container. Those of a project without folders share
+  one scratch folder.
+
+`project_sandbox` in `/agent/info` tells that a peer works like this.
+
+### Default image
+
+`debian:13` is the current stable Debian, supported until August 2028 and then as LTS until June 2030. Plain
+Debian has almost no tools and agents usually run without root, so they could not install any. The peer
+therefore adds Git, curl, a C/C++ toolchain, Python 3, Node.js 20 with npm, ripgrep, jq and a few others from
+Debian's own packages, once, and keeps the result as the local image `mtrxai-agent:debian-13-…`. The first session takes a
+few minutes for this and needs an Internet connection. To get newer packages, delete that image: the next
+new container makes it again. Any other image is used as it is.
+
+Settings saved by earlier versions with the former default, `node:22-bookworm`, move to the new one. Projects
+and sessions that name an image keep it. For another Node.js version set, for example, `node:24-trixie`.
+
 ## Attached files
 
 Files sent with a message (any type, up to 50 MB each) are kept in `<data_dir>/agent_uploads/<session>/`,
 never in the project, and are deleted with the session.
 
-- Host sessions read that folder directly, read-only. Container sessions get a copy in `/tmp/uploads`,
-  made again when the container is replaced.
+- Host sessions read that folder directly, read-only. Container sessions get a copy in
+  `/tmp/uploads/<session>`, made again when the container is replaced.
 - The message tells the agent where the files are. For PDF, Word, Excel and PowerPoint files the
   dashboard also sends the text (`report.pdf.txt`), since most images have no tool to extract it.
 - The latest 4 images (PNG, JPEG, WebP) are also shown to the model, resized to 1280 px. A model
@@ -57,7 +92,8 @@ network button in the session's header. The session shows the addresses. Code: `
 - The program must listen on `0.0.0.0` inside a container, not `127.0.0.1`; the agent is told so.
 - On a protected computer an agent cannot stop a server that one of its earlier commands started, and the
   server goes on when the session is deleted: stop it yourself. In a container it ends with the container.
-- One session at a time can have a port. The message names the session that has it.
+- Only one container at a time can have a port; all sessions of its project use it. The message names the session
+  that has it.
 - Changing ports replaces the container: its files are kept, programs running in it stop.
 - API: `ports: ["3000", "8080:3000", "5353/udp"]` (`computer:container`) when a session is created, or
   `PUT /api/client/agent/sessions/{id}/ports`, only on the computer itself. An agent can ask for ports with
@@ -87,7 +123,7 @@ container fails to start.
 
 `execution: "host"` on a session (or `default_execution: "host"` in settings) skips the
 container: tools run with the host's POSIX `sh` as the peer's user, in the session folder
-(the first mount's host path, or `<data_dir>/agent_workspaces/<id>` without one). On Windows
+(the first mount's host path, or `<data_dir>/agent_workspaces/<id>` without one, `project-<id>` in a project). On Windows
 this needs Git for Windows (`usr\bin\sh.exe` is found automatically; `host_shell` overrides
 it). MCP stdio servers start on the host too.
 

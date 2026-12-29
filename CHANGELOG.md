@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Internet search in Chat**: the model can search the internet when it needs to, and the reply shows the searches and their pages. On by default; Settings, General turns it off. The search words and your IP address go to Exa, free without a key within its daily limit. See [docs/WEB_SEARCH.md](docs/WEB_SEARCH.md).
 - **Change the model of a running agent**: the model at the top of an agent session is now a menu, also from a paired phone. The conversation stays, and while the agent works the new model takes over at its next step. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#changing-the-model-of-a-session).
+- **One sandbox per project**: all container sessions of a project, scheduled ones included, work in the same container, with the same files, installed programs and running servers. Changing the project's folders, image, network or ports applies to all of them. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#one-sandbox-per-project).
 - **Open ports for agents**: choose TCP and UDP ports of a project or session, and open on your computer what the agent starts in its container, such as a web page to try. Only this computer can connect. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#open-ports).
 - **Attach files in Chat and Agents**: with the paperclip, by dropping them on the page or by pasting. Chat reads text and code, PDF, Word, Excel, PowerPoint and images (images need a model that can see them). Agents take any file up to 50 MB, also from a paired phone; the files stay outside the project folder and are deleted with the session. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#attached-files).
 - **My devices** in Settings, Where it runs, also on the phone: choose whether camera and voice may use your paired computer, and pick the computer that analyzes camera images. The Camera page has the same choice. See [docs/WHERE_IT_RUNS.md](docs/WHERE_IT_RUNS.md#my-devices).
@@ -40,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- The default image of agent containers is Debian 13 (`debian:13`) with Git, Python 3, Node.js 20 and other common tools, instead of `node:22-bookworm`. The tools are added on first use, which takes a few minutes. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#default-image).
 - One default public cluster, **Public**, replaces the continent clusters. Memberships move to it at the next start.
 - Swarm peers stay connected between requests, so the first request after a pause no longer has to dial.
 - Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.

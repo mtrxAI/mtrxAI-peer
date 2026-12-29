@@ -44,6 +44,12 @@ pub struct ScheduledTask {
     pub unprotected: bool,
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
+    /// Runs share the container of this project, with its folders, image, network and ports. Those
+    /// above and below only count for the first session of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<super::ports::PortSpec>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
@@ -95,6 +101,10 @@ pub struct ScheduleRequest {
     pub unprotected: Option<bool>,
     #[serde(default)]
     pub mounts: Option<Vec<MountRequest>>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub ports: Option<Vec<super::ports::PortSpec>>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
@@ -253,6 +263,8 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         execution: req.execution,
         unprotected: req.unprotected.unwrap_or(false),
         mounts,
+        project: super::project_sandbox::validate_project(req.project.as_deref())?,
+        ports: req.ports.clone().unwrap_or_default(),
         approval_mode: req.approval_mode.clone(),
         mcp_servers: req.mcp_servers.clone(),
         multi_model: req.multi_model.clone().filter(|m| !m.trim().is_empty()),
@@ -316,6 +328,12 @@ pub async fn update(h: &AgentHarness, id: &str, req: ScheduleRequest, remote_dev
                 workspace: workspace.as_deref(),
             },
         )?;
+    }
+    if let Some(v) = req.project {
+        task.project = super::project_sandbox::validate_project(Some(&v))?;
+    }
+    if let Some(v) = req.ports {
+        task.ports = v;
     }
     if let Some(v) = req.approval_mode {
         task.approval_mode = Some(v);
@@ -399,8 +417,9 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 image: task.image.clone(),
                 network: task.network.clone(),
                 mounts: mount_requests(&task.mounts),
-                // Every run is another session, and only one can have a port.
-                ports: Vec::new(),
+                // Without a project every run may get its own container, and only one can have a port.
+                ports: if task.project.is_some() { task.ports.clone() } else { Vec::new() },
+                project: task.project.clone(),
                 workdir: None,
                 approval_mode: task.approval_mode.clone(),
                 execution: task.execution,

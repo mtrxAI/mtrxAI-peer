@@ -35,6 +35,9 @@ pub struct SessionMeta {
     /// Ports of this computer that lead to the agent's programs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<super::ports::PortSpec>,
+    /// Project of the user interface it belongs to; see [`super::project_sandbox`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub workdir: String,
     /// Container sandbox (default for sessions saved before host mode existed) or host.
     #[serde(default)]
@@ -507,7 +510,7 @@ mod tests {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
             saved_image: None,
-            network: "none".into(), mounts: vec![], ports: vec![], workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
+            network: "none".into(), mounts: vec![], ports: vec![], project: None, workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,
