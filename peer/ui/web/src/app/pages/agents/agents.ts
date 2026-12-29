@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, OnInit, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, afterRenderEffect, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { DomSanitizer } from '@angular/platform-browser';
@@ -48,6 +48,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   private notify = inject(Notify);
   private san = inject(DomSanitizer);
   readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
+  private readonly todoList = viewChild<ElementRef<HTMLElement>>('todoList');
   readonly projects = inject(ProjectsStore);
   readonly UNSORTED = UNSORTED;
   /** Top level: 0 = projects, 1 = devices. Inside a project: 0 = sessions, 1 = schedules. */
@@ -116,6 +117,19 @@ export class AgentsPage implements OnInit, OnDestroy {
     return parts.join(' · ');
   });
   readonly doneTodos = computed(() => this.state.todos().filter((t) => t.status === 'completed').length);
+
+  constructor() {
+    // A long list scrolls: keep the task being worked on, or else the next one, in view.
+    afterRenderEffect(() => {
+      const todos = this.state.todos();
+      const ul = this.todoList()?.nativeElement;
+      if (!ul) return;
+      const active = todos.findIndex((t) => t.status === 'in_progress');
+      const at = active >= 0 ? active : todos.findIndex((t) => t.status !== 'completed');
+      const li = ul.children[at < 0 ? todos.length - 1 : at] as HTMLElement | undefined;
+      if (li) ul.scrollTop = li.offsetTop - (ul.clientHeight - li.offsetHeight) / 2;
+    });
+  }
 
   async ngOnInit() {
     this.state.onEvent = () => this.autoScroll();

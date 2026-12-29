@@ -796,6 +796,8 @@ If it is better done as a single task, reply {{\"subtasks\":[]}}.",
                 "content": format!("Subtask: {}\n\n{}", node.title, node.description),
                 "attachments": attachments.clone(),
             })]);
+            // Every subtask keeps its own list.
+            session.retire_todos().await;
             let calls_before = session.meta().await.tool_calls;
             let outcome = self
                 .agent_steps(

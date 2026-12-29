@@ -182,7 +182,9 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   sandbox* (`docker exec -i`), `http` servers use Streamable HTTP (SSE, `Mcp-Session-Id`,
   protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; they need approval unless
   the server is marked `trusted`.
-- **todo_write**: visible task list in the UI. **web_fetch**: fetched from inside the sandbox
+- **todo_write**: visible task list in the UI. It belongs to one request: a new message to an idle
+  session empties it, and the model is told what was left unfinished. The model is also reminded
+  of the list when you write while it works and after six steps without an update. **web_fetch**: fetched from inside the sandbox
   (follows the session's network policy), HTML converted to text.
 - **Scheduling**: `once`, `interval`, `daily`, `weekly` (local time). Each run starts a new
   session or posts into an existing one. Managed in the UI or by the agent with

@@ -136,6 +136,7 @@ jobs:
           - agent_uploads
           - agent_self_config
           - device_link_relay
+          - agent_todos
           - attestation
           - e2ee_security
           - llm_backend

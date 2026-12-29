@@ -25,6 +25,7 @@ pub mod self_config;
 pub mod session;
 pub mod settings;
 pub mod speech;
+pub mod todos;
 pub mod tools;
 pub mod uploads;
 pub mod vision;
@@ -538,6 +539,7 @@ use a container session or enable it in Agent settings on the desktop"
         let mut task = session.task.lock().await;
         let running = task.as_ref().map(|h| !h.is_finished()).unwrap_or(false);
         if !running {
+            session.retire_todos().await;
             let me = self.clone();
             let s = session.clone();
             *task = Some(me.spawn_run(s));
@@ -720,7 +722,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 uploads::visible_dir(&meta.id, host)
             ));
         }
-        p.push_str("\nFor work with several steps, keep a task list with todo_write and update it as you go.");
+        p.push_str("\nFor work with several steps, keep a task list with todo_write: update it whenever a task starts or finishes, and write a new one when the user asks for something new.");
         if self_config {
             p.push_str(self_config::PROMPT);
         }
@@ -835,18 +837,13 @@ Changes outside mounted read-write folders are lost when the session is deleted;
     ) -> tools::ToolOutcome {
         match name {
             "todo_write" => {
-                let todos: Vec<session::Todo> = args
-                    .get("todos")
-                    .and_then(|t| serde_json::from_value(t.clone()).ok())
-                    .unwrap_or_default();
-                let summary = todos
-                    .iter()
-                    .map(|t| format!("[{}] {}", t.status, t.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                session.data.lock().await.meta.todos = todos.clone();
-                session.emit(EventKind::Todos { todos }).await;
-                tools::ToolOutcome { ok: true, output: format!("Task list updated:\n{summary}") }
+                let todos = match todos::parse(args) {
+                    Ok(t) => t,
+                    Err(e) => return tools::ToolOutcome { ok: false, output: e },
+                };
+                let output = format!("Task list updated:\n{}", todos::render(&todos));
+                session.set_todos(todos).await;
+                tools::ToolOutcome { ok: true, output }
             }
             "load_skill" => {
                 let wanted = args.get("name").and_then(|n| n.as_str()).unwrap_or("");
@@ -1091,6 +1088,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                         session::repair_tool_messages(&mut d.messages);
                         session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
                         msgs.extend(d.messages.iter().cloned());
+                        todos::remind(&mut msgs, &d.meta.todos, &d.earlier_todos);
                     }
                     Transcript::Sub(v) => {
                         session::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
