@@ -40,6 +40,29 @@ never in the project, and are deleted with the session.
   `attachments: [{name}]` of the message. Keep chunks at 512 KB: calls over the device link are
   limited to 1 MB. `max_upload_bytes` in `/agent/info` tells that a peer supports this.
 
+## Open ports
+
+A program an agent starts, such as a web server, can be reached from the computer on the TCP and UDP ports
+you choose: in the settings of a project, when you start a session without a project, or later with the
+network button in the session's header. The session shows the addresses. Code: `agent_harness/ports.rs`.
+
+| Session runs in | What a port does |
+| --- | --- |
+| Container | It is published (`docker run -p 127.0.0.1:<computer>:<container>`). Without it nothing in the container can be reached. Needs a session with network access. |
+| The computer (Linux, macOS, or unprotected) | The agent is told to use it. Nothing is opened or closed: its programs share the computer's network, so they can listen on other ports too. |
+| The computer, protected, on Windows | Not available, the session is refused: use a container. Protected agents cannot accept connections there. |
+
+- Container ports can be reached from this computer only, not from other devices on the network or from a
+  paired phone. Docker Engine before 28 does not fully keep out other devices on the same network.
+- The program must listen on `0.0.0.0` inside a container, not `127.0.0.1`; the agent is told so.
+- On a protected computer an agent cannot stop a server that one of its earlier commands started, and the
+  server goes on when the session is deleted: stop it yourself. In a container it ends with the container.
+- One session at a time can have a port. The message names the session that has it.
+- Changing ports replaces the container: its files are kept, programs running in it stop.
+- API: `ports: ["3000", "8080:3000", "5353/udp"]` (`computer:container`) when a session is created, or
+  `PUT /api/client/agent/sessions/{id}/ports`, only on the computer itself. An agent can ask for ports with
+  `update_session`; you approve. Scheduled tasks have none.
+
 ## Container engines
 
 `container_engine` picks the engine: `auto` (default: Docker, then Podman, then nerdctl, first
@@ -233,7 +256,7 @@ for example a folder they cannot see. Its tools (`mcp__mtrxai__<tool>`) run insi
 | --- | --- |
 | `get_configuration` | Read this session, the settings, models, MCP servers, model profiles, skills, schedules, sessions or devices. No approval; secrets are never shown. |
 | `add_folder`, `remove_folder` | Folders of this session (read-only unless `rw` is asked for). |
-| `update_session` | Title, model, model profile, approvals, container or host, image, network, MCP servers. |
+| `update_session` | Title, model, model profile, approvals, container or host, image, network, ports, MCP servers. |
 | `update_settings` | Every other agent setting of the peer, including voice, camera and where data is processed. |
 | `save_mcp_server`, `save_model_profile`, `save_skill` | Add or change one. |
 | `update_schedule`, `start_session` | Change, pause or run a scheduled task; start another session. |

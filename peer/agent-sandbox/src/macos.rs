@@ -10,7 +10,7 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 pub fn support() -> Result<Support, String> {
     if Path::new(SANDBOX_EXEC).is_file() {
-        Ok(Support { name: "Seatbelt", network: true })
+        Ok(Support { name: "Seatbelt", network: true, listen: true })
     } else {
         Err("this version of macOS no longer includes sandbox-exec".into())
     }

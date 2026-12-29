@@ -1,5 +1,6 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { AgentsState, Mount, Schedule, SessionMeta } from './agents.state';
+import type { PortRow } from './ports-editor';
 
 /**
  * A project groups agent sessions and scheduled tasks that work on the same folders, and holds the
@@ -21,6 +22,7 @@ export interface AgentProject {
   execution?: 'container' | 'host';
   /** On the computer without its protection. */
   unprotected?: boolean;
+  ports?: PortRow[];
   approval_mode: string;
   model?: string;
   multi_model?: string;

@@ -32,6 +32,9 @@ pub struct SessionMeta {
     pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
+    /// Ports of this computer that lead to the agent's programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<super::ports::PortSpec>,
     pub workdir: String,
     /// Container sandbox (default for sessions saved before host mode existed) or host.
     #[serde(default)]
@@ -85,6 +88,7 @@ impl SessionMeta {
         self.image = new.image.clone();
         self.network = new.network.clone();
         self.mounts = new.mounts.clone();
+        self.ports = new.ports.clone();
         self.workdir = new.workdir.clone();
     }
 }
@@ -503,7 +507,7 @@ mod tests {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
             saved_image: None,
-            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
+            network: "none".into(), mounts: vec![], ports: vec![], workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,

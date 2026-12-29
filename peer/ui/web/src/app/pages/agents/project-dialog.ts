@@ -10,12 +10,13 @@ import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { AgentsState, blankMount } from './agents.state';
 import { AgentProject, ProjectsStore } from './projects';
 import { MountsEditor } from './mounts-editor';
+import { PortsEditor } from './ports-editor';
 import { Notify } from '../../core/notify';
 
 /** Create or edit a project: the settings every session and schedule in it starts from. */
 @Component({
   selector: 'app-project-dialog',
-  imports: [FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatButtonToggleModule, MountsEditor],
+  imports: [FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatButtonToggleModule, MountsEditor, PortsEditor],
   template: `
     <h2 mat-dialog-title>{{ editing ? 'Project settings' : 'New project' }} · {{ state.targetName() }}</h2>
     <mat-dialog-content class="stack">
@@ -69,6 +70,7 @@ import { Notify } from '../../core/notify';
         } @else if (p.execution === 'host') {
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
+        @if (state.info()?.ports) { <app-ports-editor [ports]="p.ports!" [host]="p.execution === 'host'" [unprotected]="!!p.unprotected" /> }
       </section>
       }
 
@@ -152,6 +154,7 @@ export class ProjectDialog {
   readonly profile = computed(() => { this.mode(); return this.state.profiles().find((x) => x.id === this.p.multi_model) ?? null; });
 
   constructor() {
+    this.p.ports ??= [];
     if (!this.state.models().length) void this.state.loadModels();
   }
 
@@ -169,6 +172,7 @@ export class ProjectDialog {
   save() {
     this.p.name = this.p.name.trim();
     this.p.mounts = this.p.mounts.filter((m) => m.host.trim());
+    this.p.ports = this.p.ports!.filter((r) => r.inside);
     if (this.state.onDevice()) {
       this.p.execution = 'host';
       if (!this.p.mounts.length) {

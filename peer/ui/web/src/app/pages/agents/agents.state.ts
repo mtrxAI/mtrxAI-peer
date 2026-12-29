@@ -21,17 +21,21 @@ export interface AgentInfo {
   max_upload_bytes?: number;
   /** Missing on peers whose sessions keep the model they started with. */
   switch_model?: boolean;
+  /** Sessions can open ports; missing on peers that do not know them. */
+  ports?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
   /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
-  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean } | null };
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean; /** Whether protected agents can open ports. */ listen?: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
   updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { id: string; name: string } | null; execution?: string;
   /** Runs on the computer without "Protect this computer". */
   unprotected?: boolean;
+  /** Open ports, as `8080:3000/tcp` (computer:sandbox). */
+  ports?: string[];
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
@@ -399,6 +403,11 @@ export class AgentsState {
   async setModel(choice: { model: string } | { multi_model: string }) {
     const id = this.current()!.id;
     const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/model', choice);
+    if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  async setPorts(id: string, ports: string[]) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/ports', { ports });
     if (this.current()?.id === id) this.current.set(d.session);
   }
 

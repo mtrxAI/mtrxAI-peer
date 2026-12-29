@@ -63,6 +63,8 @@ pub struct Support {
     pub name: &'static str,
     /// Whether confined commands have network access.
     pub network: bool,
+    /// Whether programs on this computer can connect to a confined command.
+    pub listen: bool,
 }
 
 /// Whether commands can be confined here, or why not (worded for the user).

@@ -399,6 +399,8 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 image: task.image.clone(),
                 network: task.network.clone(),
                 mounts: mount_requests(&task.mounts),
+                // Every run is another session, and only one can have a port.
+                ports: Vec::new(),
                 workdir: None,
                 approval_mode: task.approval_mode.clone(),
                 execution: task.execution,

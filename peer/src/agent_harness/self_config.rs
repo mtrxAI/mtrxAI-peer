@@ -16,6 +16,7 @@
 use super::config::{AgentHarnessConfig, ApprovalMode};
 use super::mcp::{McpServerConfig, McpTransport, BUILTIN_SERVER};
 use super::mounts::{self, MountMode, MountPolicy, MountRequest, MountSpec};
+use super::ports::{self, PortSpec};
 use super::runtime::{self, ExecutionMode};
 use super::schedule::{self, ScheduleRequest, ScheduledTask};
 use super::session::{EventKind, Session, SessionMeta};
@@ -160,6 +161,8 @@ pub fn definitions(containers: bool) -> Vec<Value> {
         session["protected"] = json!({"type": "boolean", "description": "Host sessions: false = without the protection that keeps commands inside the folders"});
         session["image"] = json!({"type": "string", "description": "Container image"});
         session["network"] = json!({"type": "string", "enum": ["bridge", "none"]});
+        session["ports"] = json!({"type": "array", "items": {"type": "string"},
+            "description": "All ports of this session the user can open on the computer, replacing the current ones: \"3000\", \"8080:3000\" (computer:sandbox) or \"5353/udp\""});
     }
     let folder = if containers {
         "Folder on the user's computer: absolute path or ~/..."
@@ -510,6 +513,7 @@ impl AgentHarness {
                     "protected": host.then(|| super::host_protection(&super::for_session(cfg.clone(), meta.unprotected)).is_some()),
                     "image": (!host).then_some(&meta.image),
                     "network": meta.network,
+                    "ports": meta.ports,
                     "folders": meta.mounts.iter().map(|m| json!({
                         "folder": m.host,
                         "path_for_tools": if host { &m.host } else { &m.container },
@@ -692,6 +696,14 @@ impl AgentHarness {
             }
         }
 
+        if let Some(p) = typed::<Vec<PortSpec>>(args, "ports")? {
+            new.ports = p;
+        }
+        if new.ports != old.ports || new.execution != old.execution || new.network != old.network || new.unprotected != old.unprotected {
+            let had: &[PortSpec] = if old.execution == ExecutionMode::Container { &old.ports } else { &[] };
+            self.check_ports(&of_session, &new, had).await?;
+        }
+
         rq.row("Title", Some(old.title.clone()), Some(new.title.clone()));
         rq.row("Model", Some(old.model.clone()), Some(new.model.clone()));
         let profile = |m: &SessionMeta| m.multi_model.as_ref().map(|p| p.name.clone());
@@ -706,6 +718,8 @@ impl AgentHarness {
             rq.row("Image", Some(old.image.clone()), Some(new.image.clone()));
         }
         rq.row("Network", Some(old.network.clone()), Some(new.network.clone()));
+        let ports = |m: &SessionMeta| Some(ports::show(&m.ports, new.execution == ExecutionMode::Host)).filter(|p| !p.is_empty());
+        rq.row("Ports open on this computer", ports(&old), ports(&new));
         let servers = |m: &SessionMeta| Some(m.mcp_servers.as_ref().map_or("all".into(), |l| format!("[{}]", l.join(", "))));
         rq.row("MCP servers", servers(&old), servers(&new));
 
@@ -720,7 +734,7 @@ impl AgentHarness {
         }
         if old.execution == ExecutionMode::Container && (new.execution != old.execution || new.image != old.image) {
             rq.warn("The current sandbox is removed: files outside the shared folders are lost.");
-        } else if old.execution == ExecutionMode::Container && new.network != old.network {
+        } else if old.execution == ExecutionMode::Container && (new.network != old.network || new.ports != old.ports) {
             rq.warn(WARN_RESTART);
         }
         Ok(Plan { request: rq, action: Action::Session(Box::new(new)) })
@@ -805,6 +819,9 @@ impl AgentHarness {
                     let path = if host { &m.host } else { &m.container };
                     out.push_str(&format!(" The folder is available at {path} ({}).", access(m.mode)));
                 }
+                if new.ports != old.ports {
+                    out.push_str(&ports::prompt(&new.ports, host));
+                }
                 if new.multi_model != old.multi_model {
                     out.push_str(" The model profile applies from the user's next message.");
                 }
@@ -874,7 +891,8 @@ impl AgentHarness {
             || old.execution != new.execution
             || old.unprotected != new.unprotected
             || old.image != new.image
-            || old.network != new.network;
+            || old.network != new.network
+            || old.ports != new.ports;
         if sandbox_changed {
             self.rebuild_sandbox(session, old, new).await?;
         } else {
@@ -927,7 +945,7 @@ impl AgentHarness {
             if let Ok(spec) = self.sandbox_spec(&old).await {
                 let _ = sandbox::ensure_running(&spec).await;
             }
-            return Err(format!("The change was approved but the sandbox could not start with it, so it was undone: {e}"));
+            return Err(format!("The sandbox could not start with this change, so it was undone: {e}"));
         }
         {
             let mut d = session.data.lock().await;
@@ -1392,6 +1410,8 @@ fn plan_start(cfg: &AgentHarnessConfig, meta: &SessionMeta, args: &Value) -> Res
         image: Some(meta.image.clone()),
         network: Some(meta.network.clone()),
         mounts: schedule::mount_requests(&meta.mounts),
+        // This session has them already.
+        ports: Vec::new(),
         workdir: Some(meta.workdir.clone()),
         approval_mode: Some(meta.approval_mode.clone()),
         execution: Some(meta.execution),

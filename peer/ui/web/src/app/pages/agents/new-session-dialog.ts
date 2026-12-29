@@ -11,6 +11,7 @@ import { MatExpansionModule } from '@angular/material/expansion';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { AgentsState, Mount, blankMount } from './agents.state';
 import { MountsEditor } from './mounts-editor';
+import { PortRow, PortsEditor, portList } from './ports-editor';
 import { AgentProject, ProjectsStore } from './projects';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { Notify } from '../../core/notify';
@@ -18,7 +19,7 @@ import { errMsg } from '../../core/api';
 
 @Component({
   selector: 'app-new-session-dialog',
-  imports: [NgTemplateOutlet, FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor, AttachButton, FileChips, FileDrop],
+  imports: [NgTemplateOutlet, FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatExpansionModule, MatTooltipModule, MountsEditor, PortsEditor, AttachButton, FileChips, FileDrop],
   template: `
     <h2 mat-dialog-title>New agent session · {{ project?.name || state.targetName() }}</h2>
     <mat-dialog-content class="stack" (appFileDrop)="attach($event)" [dropDisabled]="!canAttach">
@@ -98,6 +99,7 @@ import { errMsg } from '../../core/api';
       } @else if (execution === 'host') {
         <div class="warnbox">The agent runs as your user with no isolation: commands can read and change anything you can, and read-only folders are not enforced. Keep approvals on unless you trust the task.</div>
       }
+      @if (state.info()?.ports && !project) { <app-ports-editor [ports]="ports" [host]="execution === 'host'" [unprotected]="unprotected" /> }
       </ng-template>
       <mat-expansion-panel class="adv">
         <mat-expansion-panel-header><mat-panel-title>Advanced</mat-panel-title></mat-expansion-panel-header>
@@ -143,6 +145,7 @@ export class NewSessionDialog {
   execution = this.info?.execution?.default === 'host' && this.info?.execution?.host_available ? 'host' : 'container';
   unprotected = false;
   mounts: Mount[] = [this.state.firstMount()];
+  ports: PortRow[] = [];
   readonly busy = signal(false);
   readonly error = signal('');
 
@@ -157,6 +160,7 @@ export class NewSessionDialog {
       this.unprotected = this.execution === 'host' && !!p.unprotected && this.state.mayUnprotect();
       this.image = p.image || '';
       if (this.state.onDevice()) this.execution = 'host';
+      this.ports = structuredClone(p.ports ?? []);
       this.mounts = p.mounts.length ? structuredClone(p.mounts) : [blankMount(0)];
     }
     void this.state.loadModels().then(() => { if (!this.model) this.model = this.state.models()[0] ?? ''; });
@@ -168,7 +172,8 @@ export class NewSessionDialog {
     const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     const approvals: Record<string, string> = { ask_writes: 'asks before writes', auto: 'runs unattended', read_only: 'read-only' };
     return [prof ? 'model per task: ' + prof.name : (p.model || 'default model'), folders || 'no folders', approvals[p.approval_mode] || p.approval_mode,
-      p.network === 'none' && !this.state.onDevice() ? 'no network' : '', this.unprotected ? 'without protection' : ''].filter(Boolean).join(' · ');
+      p.network === 'none' && !this.state.onDevice() ? 'no network' : '', this.unprotected ? 'without protection' : '',
+      this.state.info()?.ports && p.ports?.length ? 'ports ' + p.ports.map((r) => r.outside || r.inside).join(', ') : ''].filter(Boolean).join(' · ');
   }
 
   get runIn() { return this.execution === 'host' && this.unprotected ? 'unprotected' : this.execution; }
@@ -200,6 +205,7 @@ export class NewSessionDialog {
         title: this.title || (files.length ? this.prompt.trim().slice(0, 60) || files[0].name : undefined), model: this.model, multi_model: this.multi || undefined, approval_mode: this.approval,
         network: this.execution === 'host' ? undefined : this.network, execution: this.hasExecution() ? this.execution : undefined,
         unprotected: this.unprotected || undefined,
+        ports: this.state.info()?.ports ? portList(this.ports, this.execution === 'host') : undefined,
         image: this.image || undefined, prompt: files.length ? undefined : this.prompt || undefined,
         mounts: this.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
       });
