@@ -32,6 +32,11 @@ pub struct MountSpec {
 }
 
 impl MountSpec {
+    /// Added by the peer (skills, uploaded files), not a folder the user chose.
+    pub fn is_builtin(&self) -> bool {
+        [super::context::SKILLS_MOUNT, super::uploads::CONTAINER_DIR].contains(&self.container.as_str())
+    }
+
     /// `--mount` argument (avoids `-v` colon ambiguity with Windows drive letters).
     pub fn docker_mount_arg(&self) -> String {
         let mut s = format!(

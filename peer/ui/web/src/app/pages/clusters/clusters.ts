@@ -22,7 +22,7 @@ import { JoinClusterDialog } from '../../dialogs/join-cluster-dialog';
         @for (c of store.clusters(); track c.cluster_id) {
           <app-network-card [entry]="c" kind="cluster" [focused]="focus() === c.cluster_id" />
         } @empty {
-          <mat-card appearance="outlined"><app-empty icon="hub" heading="Not in any cluster" text="Join a public continent cluster to reach models shared by other peers, or create a private one for your team.">
+          <mat-card appearance="outlined"><app-empty icon="hub" heading="Not in any cluster" text="Join the public cluster to reach models shared by other peers, or create a private one for your team.">
             <button mat-flat-button (click)="add()">Join a cluster</button></app-empty></mat-card>
         }
       </div>

@@ -98,3 +98,6 @@ jobs:
         with:
           workspaces: mtrxAI-peer
       - run: cargo test -p peer-tests --test agent_git -- --nocapture
+      - name: Find Docker Desktop on Windows
+        if: runner.os == 'Windows'
+        run: cargo test -p peer --lib -- agent_harness::runtime

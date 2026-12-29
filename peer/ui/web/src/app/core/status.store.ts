@@ -197,6 +197,10 @@ export class StatusStore {
     await this.afterMembershipChange();
     return d.cluster_id;
   }
+  async setClusterRules(id: string, required_attestation_flags: number) {
+    await put('/api/client/clusters/' + enc(id) + '/rules', { required_attestation_flags });
+    await this.refresh();
+  }
   async leaveCluster(id: string) {
     await del('/api/client/clusters/' + enc(id));
     await this.afterMembershipChange();
@@ -216,8 +220,8 @@ export class StatusStore {
   }
 
   // ---- swarms ----
-  async createSwarm(name: string | null): Promise<{ swarm_id: string; p2p_token: string; name?: string }> {
-    const d = await post('/api/client/swarms', { name });
+  async createSwarm(name: string | null, required_attestation_flags: number): Promise<{ swarm_id: string; p2p_token: string; name?: string }> {
+    const d = await post('/api/client/swarms', { name, required_attestation_flags });
     await this.afterMembershipChange();
     return d;
   }

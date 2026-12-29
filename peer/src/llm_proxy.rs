@@ -129,6 +129,8 @@ pub struct ProxyState {
     pub agent_debug: Arc<Mutex<AgentDebugSnapshot>>,
     pub client_config: Arc<tokio::sync::RwLock<ClientConfig>>,
     pub lobby_host: String,
+    /// What the lobby says about swarm peers (key, attestation).
+    pub swarm_directory: Arc<crate::swarm_identity::Directory>,
     pub proxy_port: u16,
     pub proxy_bind: String,
     pub runtime_event_tx: RuntimeEventTx,
@@ -145,6 +147,8 @@ pub struct ProxyState {
     pub ice_servers: Arc<tokio::sync::RwLock<Vec<mtrxai_protocol::IceServerConfig>>>,
     /// Last successful service-credits fetch from the lobby (dashboard status path).
     pub last_credits_fetch: Arc<std::sync::Mutex<Option<Instant>>>,
+    /// Progress of starting the inference cell this peer runs in a container.
+    pub cell_job: Arc<crate::managed_cell::JobSlot>,
 }
 
 impl ProxyState {
@@ -168,10 +172,15 @@ impl ProxyState {
         let ollama_http_client = crate::lobby_url::build_ollama_http_client(insecure_tls)
             .unwrap_or_else(|_| reqwest::Client::new());
         let ollama_http_client = Arc::new(tokio::sync::RwLock::new(ollama_http_client));
+        let http_client =
+            crate::lobby_url::build_lobby_http_client().unwrap_or_else(|_| reqwest::Client::new());
         Self {
             llm_registry: RegistryHandle::new(ollama_http_client.clone(), tx_store.clone()),
-            http_client: crate::lobby_url::build_lobby_http_client()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            swarm_directory: Arc::new(crate::swarm_identity::Directory::new(
+                http_client.clone(),
+                &lobby_host,
+            )),
+            http_client,
             ollama_http_client,
             shared_state,
             agent_debug: Arc::new(Mutex::new(AgentDebugSnapshot::default())),
@@ -191,6 +200,7 @@ impl ProxyState {
             peer_moderation_tx,
             ice_servers: Arc::new(tokio::sync::RwLock::new(Vec::new())),
             last_credits_fetch: Arc::new(std::sync::Mutex::new(None)),
+            cell_job: Arc::default(),
         }
     }
 
@@ -607,11 +617,16 @@ pub async fn run_proxy_server(host: &str, port: u16, state: ProxyState) -> Resul
         .map_err(|e| anyhow!("Server error: {}", e))
 }
 
+/// Chats carry pictures and the text of documents, with the whole conversation in every request.
+pub fn chat_body_limit() -> axum::extract::DefaultBodyLimit {
+    axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)
+}
+
 pub fn proxy_router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/tags", get(list_models))
         .route("/api/tags/", get(list_models))
-        .route("/api/chat", post(chat_completion))
+        .route("/api/chat", post(chat_completion).layer(chat_body_limit()))
         .route("/api/generate", post(generate))
         .route("/api/embed", post(embed))
         .route("/api/embeddings", post(embeddings))
@@ -623,7 +638,7 @@ pub fn proxy_router(state: ProxyState) -> Router {
         .route("/api/version", get(version_info))
         .route("/v1/models", get(v1_models))
         .route("/v1/embeddings", post(v1_embeddings))
-        .route("/v1/chat/completions", post(v1_chat_completions))
+        .route("/v1/chat/completions", post(v1_chat_completions).layer(chat_body_limit()))
         .route("/v1/responses", post(v1_responses))
         .route("/debug/agent", get(debug_agent))
         .route("/health", get(health_check))

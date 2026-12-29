@@ -86,7 +86,7 @@ pub fn skill_roots(spec: &SandboxSpec) -> Vec<String> {
         None => {}
     }
     for m in &spec.mounts {
-        if m.container == SKILLS_MOUNT {
+        if m.is_builtin() {
             continue;
         }
         let base = spec.visible_path(m);

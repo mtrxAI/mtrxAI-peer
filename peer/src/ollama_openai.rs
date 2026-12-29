@@ -131,7 +131,14 @@ fn ollama_message_to_openai(msg: &Value) -> Value {
                 let url = if img.starts_with("data:") || img.starts_with("http") {
                     img.to_string()
                 } else {
-                    format!("data:image/png;base64,{img}")
+                    // Ollama images carry no type; it shows in their first bytes.
+                    let mime = match img.get(..4) {
+                        Some("/9j/") => "jpeg",
+                        Some("UklG") => "webp",
+                        Some("R0lG") => "gif",
+                        _ => "png",
+                    };
+                    format!("data:image/{mime};base64,{img}")
                 };
                 parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
             }

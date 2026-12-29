@@ -444,6 +444,18 @@ async fn device_link_between_processes(http: &reqwest::Client, phone_base: &str,
     // Remote sessions may only mount under the desktop's allowed roots (none configured).
     let (st, _) = call("POST", "/api/client/agent/sessions", json!({"model": "m", "mounts": ["/tmp:/workspace"]})).await;
     assert_eq!(st, 400);
+    // A file for the agent crosses the link in chunks (each call may carry 1 MB).
+    let (st, body) = call("POST", "/api/client/agent/sessions", json!({"model": "m"})).await;
+    assert_eq!(st, 200, "{body}");
+    let uploads: &'static str =
+        Box::leak(format!("/api/client/agent/sessions/{}/uploads", body["session"]["id"].as_str().unwrap()).into_boxed_str());
+    let part = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![7u8; 512 * 1024]);
+    let (st, body) = call("POST", uploads, json!({"name": "photo.jpg", "data_b64": part})).await;
+    assert_eq!(st, 200, "{body}");
+    let next = json!({"name": "photo.jpg", "upload_id": body["upload_id"], "offset": 512 * 1024, "data_b64": part, "done": true});
+    let (st, body) = call("POST", uploads, next).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["file"], json!({"name": "photo.jpg", "size": 1024 * 1024}));
     // Management endpoints are never reachable remotely.
     let (st, _) = call("PUT", "/api/client/agent/config", json!({})).await;
     assert_eq!(st, 403);

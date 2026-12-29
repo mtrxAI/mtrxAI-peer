@@ -189,7 +189,8 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
         return match (m.as_str(), &parts[1..]) {
             ("GET" | "DELETE", []) => true,
             ("GET", ["events"]) => true,
-            ("POST", ["messages"]) | ("POST", ["cancel"]) | ("POST", ["stop"]) => true,
+            ("POST", ["messages" | "uploads" | "cancel" | "stop"]) => true,
+            ("PUT", ["model"]) => true,
             ("POST", ["approvals", id]) => !id.is_empty(),
             _ => false,
         };
@@ -436,6 +437,7 @@ pub async fn create_pairing(state: &ProxyState, device_name: Option<String>) -> 
         .retain(|d| d.claimed || now.saturating_sub(d.created_at) <= PAIRING_TTL_SECS);
     cfg.paired_devices.push(device.clone());
     h.save_config(cfg).await?;
+    link.refresh_relays();
     Ok((encode_pairing(&payload), device))
 }
 
@@ -459,7 +461,12 @@ pub async fn add_remote(state: &ProxyState, code: &str, name: Option<String>) ->
         created_at: now_secs(),
     };
     let mut cfg = h.config.read().await.clone();
-    cfg.remotes.retain(|r| r.link_peer_id != remote.link_peer_id);
+    // Pairing the same computer again gives it a new id: keep it as the camera's chosen device.
+    let same = |r: &RemotePeer| r.link_peer_id == remote.link_peer_id;
+    if cfg.remotes.iter().any(|r| same(r) && cfg.vision.run_on_remote.as_ref() == Some(&r.remote_id)) {
+        cfg.vision.run_on_remote = Some(remote.remote_id.clone());
+    }
+    cfg.remotes.retain(|r| !same(r));
     cfg.remotes.push(remote.clone());
     h.save_config(cfg).await?;
     // Claim the code right away so it cannot be reused by anyone else.
@@ -755,6 +762,11 @@ mod tests {
         assert!(remote_route_allowed("GET", "/api/client/agent/sessions/abc/events?after=3", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/sessions/abc/approvals/c1", true));
         assert!(remote_route_allowed("DELETE", "/api/client/agent/sessions/abc", true));
+        assert!(remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", true));
+        assert!(!remote_route_allowed("POST", "/api/client/agent/sessions/abc/uploads", false));
+        assert!(remote_route_allowed("PUT", "/api/client/agent/sessions/abc/model", true));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/model", false));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/protection", true));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/config", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));

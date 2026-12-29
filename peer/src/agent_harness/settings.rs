@@ -69,6 +69,7 @@ pub struct ConfigUpdate {
     pub inference: Option<InferencePolicy>,
     pub mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
     pub skills_dir: Option<String>,
+    pub lobby_relay: Option<bool>,
     pub relay_addrs: Option<Vec<String>>,
     pub keep_awake: Option<super::keep_awake::KeepAwakeConfig>,
     pub multi_model_profiles: Option<Vec<super::multi_model::MultiModelProfile>>,
@@ -201,6 +202,8 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
         for m in [&mut vi.chat_model, &mut vi.text_model] {
             *m = m.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         }
+        // Forget a device that is no longer paired.
+        vi.run_on_remote = vi.run_on_remote.filter(|id| cfg.remotes.iter().any(|r| &r.remote_id == id));
         cfg.vision = vi;
     }
     if let Some(inf) = u.inference {
@@ -226,6 +229,9 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     }
     if let Some(d) = u.skills_dir {
         cfg.skills_dir = Some(d.trim().to_string()).filter(|d| !d.is_empty());
+    }
+    if let Some(v) = u.lobby_relay {
+        cfg.lobby_relay = v;
     }
     if let Some(r) = u.relay_addrs {
         for a in &r {

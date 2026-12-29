@@ -62,7 +62,13 @@ curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
 
 `GET /api/client/llm/servers` lists servers. `POST .../detach` and `DELETE .../SERVER_ID` remove one from use. `PATCH` with `{"advertise_to_cluster": false}` keeps that server's models off the cluster catalog.
 
+## Inference cell
+
+`GET /api/client/llm/cell` shows the icell run from the dashboard, `POST` starts one, and `POST /api/client/llm/cell/start` and `/stop` control it. See [Running a cell from the dashboard](SEALED_INFERENCE.md#running-a-cell-from-the-dashboard).
+
 ## Clusters
+
+The lobby has one default public cluster, **Public**. This client can create private clusters only. The service that created a cluster can change who it accepts with `PUT /api/client/clusters/CLUSTER_ID/rules`; see [Cluster and swarm rules](ATTESTATION.md#cluster-and-swarm-rules).
 
 ```bash
 # Public clusters the lobby is advertising
@@ -71,7 +77,7 @@ curl http://127.0.0.1:11345/api/client/clusters/public
 # Join a public cluster by name
 curl -X POST http://127.0.0.1:11345/api/client/clusters/join \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"europe\"}"
+  -d "{\"name\":\"Public\"}"
 
 # Join a private cluster (id and name together)
 curl -X POST http://127.0.0.1:11345/api/client/clusters/join \
@@ -106,7 +112,7 @@ For containers and scripts, set both `MTRXAI_SERVICE_NAME` and `MTRXAI_SERVICE_P
 | `MTRXAI_LOBBY_HOST` | `127.0.0.1:8080` (CLI). Desktop defaults to `api.mtrxai.net`. | Lobby address. `*.mtrxai.net` uses HTTPS. Second CLI argument. |
 | `MTRXAI_LOBBY_TLS` | off, except port 443 and `*.mtrxai.net` | Set to `1` to force HTTPS. |
 | `MTRXAI_OLLAMA_HOST` | unset | Ollama-compatible URL to attach at startup. Third CLI argument. |
-| `MTRXAI_CLUSTER_NAME` | unset | Public cluster name to join at startup. |
+| `MTRXAI_CLUSTER_NAME` | unset | Public cluster to join at startup, for example `Public`. `MTRXAI_ROOM_NAME` is its older name. |
 | `MTRXAI_SERVICE_NAME` and `MTRXAI_SERVICE_PASSWORD` | unset | Register on boot when both are set. |
 | `MTRXAI_PROXY_BIND` | `127.0.0.1` (`0.0.0.0` in the Docker image) | Address the port listens on. |
 | `MTRXAI_PROXY_TOKEN` | unset | Bearer token required on the model API. |

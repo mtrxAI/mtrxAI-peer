@@ -26,6 +26,8 @@ interface Detection { label: string; score: number; box: [number, number, number
 interface VisionStatus {
   local_available?: boolean; use_paired_remotes?: boolean; endpoint?: string | null;
   paired_remotes?: { remote_id: string; name: string }[];
+  /** The paired device that runs everything, when the user picked one. */
+  run_on_remote?: string | null;
   /** Places outside the user's devices that may receive frames. */
   where?: { private_peers: boolean; cloud: boolean; networks: unknown[] };
   engine?: { detect?: { downloaded?: boolean }; ocr?: { downloaded?: boolean }; detect_models?: { id: string; name: string }[] };
@@ -95,9 +97,16 @@ export class CameraPage implements OnInit, OnDestroy {
   readonly result = signal<AnalyzeResult | null>(null);
   readonly sheetError = signal('');
 
+  /** The user's paired computers, when the camera may use them. */
+  readonly devices = computed(() => { const s = this.status(); return s?.use_paired_remotes ? s.paired_remotes ?? [] : []; });
+  readonly runOn = computed(() => this.status()?.run_on_remote ?? '');
+  readonly savingRunOn = signal(false);
+
   readonly engineSummary = computed(() => {
     const s = this.status();
     if (!s) return { text: this.statusError() || 'Checking engines…', tone: 'neutral' as const };
+    const picked = this.devices().find((d) => d.remote_id === s.run_on_remote);
+    if (picked) return { text: 'Runs on ' + picked.name + ' (paired)', tone: 'info' as const };
     if (s.endpoint) return { text: 'External vision endpoint', tone: 'info' as const };
     if (s.local_available) {
       const ready = s.engine?.detect?.downloaded && s.engine?.ocr?.downloaded;
@@ -177,14 +186,17 @@ export class CameraPage implements OnInit, OnDestroy {
     let list: ChatModel[] = [];
     try {
       const s = this.status();
-      if (s && !s.local_available && s.use_paired_remotes && s.paired_remotes?.length) {
-        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(s.paired_remotes[0].remote_id) + '/call', { method: 'GET', path: '/api/client/chat/models?data=camera', body: null });
+      const device = this.runOn() || (s?.local_available ? '' : this.devices()[0]?.remote_id);
+      if (device) {
+        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(device) + '/call', { method: 'GET', path: '/api/client/chat/models?data=camera', body: null });
         list = d?.models ?? [];
       } else {
         list = (await api<{ models: ChatModel[] }>('GET', '/api/client/chat/models?data=camera')).models ?? [];
       }
     } catch { /* ignore */ }
     this.models.set(list);
+    // A model of another device: go back to automatic instead of an empty choice.
+    if (list.length && this.model && !list.some((m) => m.name === this.model)) this.setModel('');
   }
 
   async start() {
@@ -337,6 +349,18 @@ export class CameraPage implements OnInit, OnDestroy {
   }
 
   setMode(m: string) { this.mode = m; localStorage.setItem('mtrxai_camera_mode', m); }
+
+  /** Saved on this device (same choice as Settings, Where it runs). */
+  async setRunOn(id: string) {
+    this.savingRunOn.set(true);
+    await this.notify.run(async () => {
+      const cfg = await api<{ vision: Record<string, unknown> }>('GET', '/api/client/agent/config');
+      await api('PUT', '/api/client/agent/config', { vision: { ...cfg.vision, run_on_remote: id } });
+    }, 'Saved');
+    await this.refreshStatus();
+    this.savingRunOn.set(false);
+  }
+
   setModel(m: string) { this.model = m; localStorage.setItem('mtrxai_camera_model', m); }
 
   async analyze() {

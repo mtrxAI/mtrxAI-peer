@@ -6,13 +6,14 @@ import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatIconModule } from '@angular/material/icon';
+import { AttestationRule } from '../shared/attestation-rule';
 import { StatusStore } from '../core/status.store';
 import { Notify } from '../core/notify';
 import { errMsg } from '../core/api';
 
 @Component({
   selector: 'app-swarm-dialog',
-  imports: [FormsModule, MatDialogModule, MatButtonModule, MatButtonToggleModule, MatFormFieldModule, MatInputModule, MatIconModule],
+  imports: [FormsModule, MatDialogModule, MatButtonModule, MatButtonToggleModule, MatFormFieldModule, MatInputModule, MatIconModule, AttestationRule],
   template: `
     <h2 mat-dialog-title>Add a swarm</h2>
     <mat-dialog-content class="stack">
@@ -25,6 +26,10 @@ import { errMsg } from '../core/api';
         <mat-form-field><mat-label>Swarm token</mat-label><input matInput class="mono" [(ngModel)]="token" placeholder="P2P_TOKEN" /></mat-form-field>
       }
       <mat-form-field><mat-label>Name (optional)</mat-label><input matInput [(ngModel)]="name" /></mat-form-field>
+      @if (mode === 'create') {
+        <app-attestation-rule [(flags)]="flags" />
+        <p class="small muted">The rule is part of the token, so it cannot be changed later.</p>
+      }
       @if (created(); as c) {
         <div class="ok">
           <div class="label">Swarm created: share this token with the peers you want in it</div>
@@ -49,6 +54,7 @@ export class SwarmDialog {
   mode: 'join' | 'create' = 'join';
   token = '';
   name = '';
+  readonly flags = signal(1);
   readonly busy = signal(false);
   readonly error = signal('');
   readonly created = signal('');
@@ -68,7 +74,7 @@ export class SwarmDialog {
     this.busy.set(true);
     this.error.set('');
     try {
-      const d = await this.store.createSwarm(this.name.trim() || null);
+      const d = await this.store.createSwarm(this.name.trim() || null, this.flags());
       this.created.set(d.p2p_token);
     } catch (e) { this.error.set(errMsg(e)); } finally { this.busy.set(false); }
   }

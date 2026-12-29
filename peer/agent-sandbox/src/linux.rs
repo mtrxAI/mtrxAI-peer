@@ -74,7 +74,7 @@ pub fn support() -> Result<Support, String> {
     }
     match abi() {
         0 => Err("this Linux system does not offer Landlock (it needs kernel 5.13 or later with Landlock turned on)".into()),
-        v => Ok(Support { name: "Landlock", network: v >= ABI_NET }),
+        v => Ok(Support { name: "Landlock", network: v >= ABI_NET, listen: v >= ABI_NET }),
     }
 }
 

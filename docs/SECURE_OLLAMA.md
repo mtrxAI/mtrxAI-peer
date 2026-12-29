@@ -16,16 +16,16 @@ Related docs:
 
 Today the production peer stack ([`mtrxAI-infra/deploy/production/peer/docker-compose.yml`](../../mtrxAI-infra/deploy/production/peer/docker-compose.yml)) runs:
 
-- **Sealed icell** (`docker.io/mtrxai/mtrx-icell-ollama`) on HTTPS `:8443` (Ollama engine loopback-only inside the cell)
+- **Sealed icell** (`docker.io/mtrxai/mtrx-icell`) on HTTPS `:8443` (llama.cpp engine loopback-only inside the cell)
 - **mtrxAI peer** calling `https://ollama:8443` via `MTRXAI_INFERENCE_CELL_URL`
-- Engine port `:11434` is **not** published to the host
+- The engine port is **not** published to the host
 
 ```mermaid
 flowchart LR
   subgraph today [Today]
     App[Agents / OpenWebUI] -->|HTTP| Proxy[mtrxAI peer :11345]
-    Proxy -->|HTTPS| Icell[mtrx-icell-ollama :8443]
-    Icell -->|loopback| Engine[Ollama :11434]
+    Proxy -->|HTTPS| Icell[mtrx-icell :8443]
+    Icell -->|loopback| Engine[llama-server :8080]
   end
 ```
 

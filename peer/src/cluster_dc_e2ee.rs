@@ -579,6 +579,7 @@ pub async fn dispatch_cluster_encrypted_proxy_request(
         ciphertext,
         aad_version,
         auth,
+        ..
     } = msg
     else {
         return;
@@ -663,6 +664,7 @@ async fn dispatch_cluster_encrypted_proxy_body(
             ciphertext: vec![],
             aad_version,
             auth,
+            identity: None,
         };
         tokio::spawn(async move {
             match crate::inference_ipc::InferenceIpcClient::forward_request(

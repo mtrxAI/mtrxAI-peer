@@ -7,7 +7,12 @@ use super::runtime::{Engine, ExecutionMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const DEFAULT_SANDBOX_IMAGE: &str = "node:22-bookworm";
+/// The latest stable Debian, with long term support until June 2030. The peer adds the usual tools to
+/// it, see `sandbox::prepared_image`.
+pub const DEFAULT_SANDBOX_IMAGE: &str = "debian:13";
+/// Default up to 0.7.0, found in settings saved by those versions.
+const FORMER_DEFAULT_IMAGE: &str = "node:22-bookworm";
+const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +28,9 @@ pub enum ApprovalMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHarnessConfig {
+    /// Which defaults the file was saved with, see [`parse`].
+    #[serde(default = "settings_version")]
+    pub settings_version: u32,
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -101,7 +109,10 @@ pub struct AgentHarnessConfig {
     /// Remote peers (e.g. the user's desktop) this peer can drive.
     #[serde(default)]
     pub remotes: Vec<RemotePeer>,
-    /// libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
+    /// Use the lobby's relay so that paired devices reach each other from different networks.
+    #[serde(default = "default_true")]
+    pub lobby_relay: bool,
+    /// More libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
     /// devices cannot reach each other directly.
     #[serde(default)]
     pub relay_addrs: Vec<String>,
@@ -131,6 +142,11 @@ impl AgentHarnessConfig {
             .filter(|d| !d.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir().join("skills"))
+    }
+
+    pub fn model_profile(&self, id: &str) -> Result<super::multi_model::MultiModelProfile, String> {
+        let found = self.multi_model_profiles.iter().find(|p| p.id == id).cloned();
+        found.ok_or_else(|| format!("unknown multi-model profile '{id}'"))
     }
 }
 
@@ -267,6 +283,10 @@ pub struct VisionConfig {
     /// Fall back to paired remotes (e.g. the desktop) when this peer cannot serve a request.
     #[serde(default = "default_true")]
     pub use_paired_remotes: bool,
+    /// `remote_id` of the paired remote that handles every camera request of this device, with no
+    /// fallback. Empty: this peer first, then any paired remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on_remote: Option<String>,
 }
 
 impl Default for VisionConfig {
@@ -314,6 +334,9 @@ fn default_true() -> bool {
 }
 fn default_docker_bin() -> String {
     std::env::var("MTRXAI_AGENT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
+}
+fn settings_version() -> u32 {
+    SETTINGS_VERSION
 }
 fn default_image() -> String {
     std::env::var("MTRXAI_AGENT_IMAGE").unwrap_or_else(|_| DEFAULT_SANDBOX_IMAGE.to_string())
@@ -365,12 +388,17 @@ pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
 }
 
+/// What single agents remember, one file each.
+pub fn memory_dir() -> PathBuf {
+    data_dir().join("agent_memory")
+}
+
 /// Files of this peer that agents must never see, wherever they are. Most of them live in
 /// [`data_dir`], which is closed as a whole when it is a folder of its own.
 pub fn secret_files() -> Vec<PathBuf> {
     let client = PathBuf::from(crate::client_config::client_config_path());
     let beside_client = ["peer_config.json", "sealed_cell_pins.json"].map(|f| client.with_file_name(f));
-    let mut out = vec![config_path(), sessions_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
+    let mut out = vec![config_path(), sessions_dir(), memory_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
     out.extend(beside_client);
     out.push(client);
     out.push(PathBuf::from(crate::tx_db::TX_DB_PATH));
@@ -396,9 +424,14 @@ pub fn load() -> AgentHarnessConfig {
 fn parse(s: &str) -> serde_json::Result<AgentHarnessConfig> {
     let raw: serde_json::Value = serde_json::from_str(s)?;
     let has_policy = raw.get("inference").is_some();
+    let old_defaults = raw.get("settings_version").is_none();
     let mut cfg: AgentHarnessConfig = serde_json::from_value(raw)?;
     if !has_policy {
         super::policy::migrate(&mut cfg);
+    }
+    // Every saved file holds the default image of its time, chosen by nobody.
+    if old_defaults && cfg.default_image == FORMER_DEFAULT_IMAGE {
+        cfg.default_image = default_image();
     }
     Ok(cfg)
 }
@@ -456,6 +489,17 @@ mod tests {
         // A saved choice is never overridden.
         let saved = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}, "inference": {}}"#;
         assert!(!parse(saved).unwrap().inference.voice.cloud);
+    }
+
+    #[test]
+    fn the_former_default_image_is_replaced_once() {
+        let image = |s: &str| parse(s).unwrap().default_image;
+        assert_eq!(image(r#"{"default_image": "node:22-bookworm"}"#), DEFAULT_SANDBOX_IMAGE);
+        assert_eq!(image(r#"{"default_image": "python:3.12"}"#), "python:3.12");
+        // Chosen later on purpose.
+        let mut cfg = AgentHarnessConfig::default();
+        cfg.default_image = FORMER_DEFAULT_IMAGE.into();
+        assert_eq!(image(&serde_json::to_string(&cfg).unwrap()), FORMER_DEFAULT_IMAGE);
     }
 
     #[test]

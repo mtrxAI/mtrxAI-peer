@@ -8,6 +8,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { MatExpansionModule } from '@angular/material/expansion';
+import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { StatusStore } from '../../core/status.store';
 import { Notify } from '../../core/notify';
 import { LlmServer } from '../../core/types';
@@ -20,21 +21,43 @@ import { ModelActions } from '../../shared/model-actions';
 import { AddServerDialog } from '../../dialogs/add-server-dialog';
 import { EditServerDialog } from '../../dialogs/edit-server-dialog';
 import { CatalogDialog } from '../../dialogs/catalog-dialog';
+import { RunCellDialog } from '../../dialogs/run-cell-dialog';
+import { CellStore, runtimeName } from '../../core/cell.store';
 
 @Component({
   selector: 'app-servers',
-  imports: [FormsModule, MatCardModule, MatButtonModule, MatIconModule, MatMenuModule, MatSlideToggleModule, MatTooltipModule, MatExpansionModule,
+  imports: [FormsModule, MatCardModule, MatButtonModule, MatIconModule, MatMenuModule, MatSlideToggleModule, MatTooltipModule, MatExpansionModule, MatProgressBarModule,
     PageHeader, Pill, EmptyState, JobsList, ModelActions],
   templateUrl: './servers.html',
   styleUrl: './servers.scss',
 })
 export class ServersPage {
   readonly store = inject(StatusStore);
+  readonly cell = inject(CellStore);
   private dialog = inject(MatDialog);
   private notify = inject(Notify);
   readonly filter = signal<Record<string, string>>({});
   runtime = runtimeBadge;
   cap = capabilityBadge;
+  runtimeName = runtimeName;
+  /** One cell at a time, and not from a phone. */
+  readonly canRunCell = computed(() => {
+    const i = this.cell.info();
+    return !this.store.mobile && !!i?.supported && !i.cell && !i.job.running;
+  });
+
+  constructor() { void this.cell.refresh(); }
+
+  /** The container of this server, when this peer runs it. */
+  isCell(srv: LlmServer) { return ['inference-cell', 'inference_cell', 'cell', 'icell'].includes(srv.kind.toLowerCase()); }
+
+  cellOf(srv: LlmServer) {
+    const c = this.cell.info()?.cell;
+    return c?.server_id === srv.id ? c : null;
+  }
+  runCell() { this.dialog.open(RunCellDialog, { width: '560px', maxWidth: '96vw' }); }
+  startCell() { void this.notify.run(() => this.cell.start()); }
+  stopCell() { void this.notify.run(() => this.cell.stop(), 'icell stopped'); }
 
   readonly servers = computed(() => this.store.servers().slice().sort((a, b) => Number(b.attached) - Number(a.attached) || a.order - b.order));
 
@@ -57,7 +80,10 @@ export class ServersPage {
     void this.notify.run(() => this.store.setAdvertise(srv.id, on), on ? 'Models shared with your clusters and swarms' : 'Server is now local-only');
   }
   async remove(srv: LlmServer) {
-    if (!(await this.notify.confirm({ title: 'Remove this server?', message: srv.url + ' is forgotten by this peer. Nothing is deleted on the server itself.', confirm: 'Remove', danger: true }))) return;
-    void this.notify.run(() => this.store.removeServer(srv.id), 'Server removed');
+    if (!(await this.notify.confirm({ title: 'Remove this server?', message: this.cellOf(srv)
+      ? 'The icell container is deleted. Its models stay on this computer, for the next icell you run with the same container runtime.'
+      : srv.url + ' is forgotten by this peer. Nothing is deleted on the server itself.', confirm: 'Remove', danger: true }))) return;
+    await this.notify.run(() => this.store.removeServer(srv.id), 'Server removed');
+    void this.cell.refresh();
   }
 }

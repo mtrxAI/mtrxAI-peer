@@ -2,8 +2,24 @@
 @if (policy(); as p) {
   <form class="stack narrow" (ngSubmit)="save()">
     <mat-card appearance="outlined" class="panel">
-      <div class="panel-head"><h3>Camera</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-head"><h3>Camera</h3><span class="spacer"></span><app-pill tone="good" icon="lock">{{ here }}: always</app-pill></div>
       <div class="panel-body stack">
+        <div class="setting">
+          <div><div>Use my devices</div><div class="small muted">Images go to your paired computer over an encrypted link. Only you control it.</div></div>
+          <mat-slide-toggle name="cd" [(ngModel)]="vision.use_paired_remotes" aria-label="Camera: use my devices" />
+        </div>
+        @if (vision.use_paired_remotes) {
+          @if (remotes().length) {
+            <mat-form-field class="full"><mat-label>Analyze images on</mat-label>
+              <mat-select name="cr" [(ngModel)]="vision.run_on_remote">
+                <mat-option value="">Automatic</mat-option>
+                @for (r of remotes(); track r.remote_id) { <mat-option [value]="r.remote_id">{{ r.name }}</mat-option> }
+              </mat-select>
+              <mat-hint>{{ vision.run_on_remote ? 'Only this computer. If it is off, the analysis fails.' : here + ' first, then your other devices.' }}</mat-hint></mat-form-field>
+          } @else {
+            <div class="note"><mat-icon svgIcon="info" /><span>No computer is paired yet. <a routerLink="/agents" class="link">Pair one in Agents, Devices</a>.</span></div>
+          }
+        }
         <div class="setting">
           <div><div>Use peers in my private networks</div><div class="small muted">Images go to members of the networks you tick below. Whoever runs that peer could see them.</div></div>
           <mat-slide-toggle name="cp" [(ngModel)]="p.camera.private_peers" aria-label="Camera: use peers in my private networks" />
@@ -17,8 +33,12 @@
     </mat-card>
 
     <mat-card appearance="outlined" class="panel">
-      <div class="panel-head"><h3>Voice</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-head"><h3>Voice</h3><span class="spacer"></span><app-pill tone="good" icon="lock">{{ here }}: always</app-pill></div>
       <div class="panel-body stack">
+        <div class="setting">
+          <div><div>Use my devices</div><div class="small muted">When no voice server is set here, use the one on your paired computer.</div></div>
+          <mat-slide-toggle name="vd" [(ngModel)]="speech.use_paired_remotes" aria-label="Voice: use my devices" />
+        </div>
         <div class="setting">
           <div><div>Use peers in my private networks</div><div class="small muted">Recordings and spoken text go to members of the networks you tick below.</div></div>
           <mat-slide-toggle name="vp" [(ngModel)]="p.voice.private_peers" aria-label="Voice: use peers in my private networks" />
@@ -48,10 +68,10 @@
     </mat-card>
 
     <mat-card appearance="outlined" class="panel">
-      <div class="panel-head"><h3>Chat and agents</h3><span class="spacer"></span><app-pill tone="good" icon="lock">Your devices: always</app-pill></div>
+      <div class="panel-head"><h3>Chat and agents</h3><span class="spacer"></span><app-pill tone="good" icon="lock">{{ here }}: always</app-pill></div>
       <div class="panel-body stack">
         <div class="setting">
-          <div><div>Use private clusters and swarms</div><div class="small muted">Turn all three off to force models on this peer.</div></div>
+          <div><div>Use private clusters and swarms</div><div class="small muted">Turn all three off to force models on {{ here.toLowerCase() }}.</div></div>
           <mat-slide-toggle name="tp" [(ngModel)]="p.text.private_peers" aria-label="Chat: use private clusters and swarms" />
         </div>
         <div class="setting">

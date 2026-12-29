@@ -13,6 +13,8 @@
 //! 3. The consumer verifies the quote, replays the log, checks the pinned TPM identity and
 //!    boot state, the measured `mtrxai-icell` / `llama-server` digests (pinned on first use
 //!    or `MTRXAI_CELL_ALLOWED_DIGESTS`), and that no debugger ran on the host.
+//!    Where attestation is required, the TPM must also be registered as genuine at the lobby
+//!    (`genuine_tpm`): a software TPM signs whatever its owner wants.
 //! 4. Evidence that proves tampering puts the provider in quarantine (persisted in
 //!    `sealed_cell_quarantine.json`): no request is sent to it until the entry is removed.
 //! 5. The provider signs the answer it relays with its own peer key, so the consumer can hand
@@ -151,25 +153,41 @@ fn ttl() -> Duration {
     )
 }
 
-/// Provider → (verified at, key id) of the last successful challenge.
-static FRESH: Mutex<Option<HashMap<String, (Instant, String)>>> = Mutex::new(None);
+/// The last challenge a provider passed.
+struct Fresh {
+    at: Instant,
+    key_id: String,
+    /// Passed under [`SealPolicy::Attested`]. The other policies also let through cells that
+    /// could not be attested, which must not count where attestation is required.
+    strict: bool,
+}
 
-fn is_fresh(provider: &str, key_id: &str) -> bool {
+static FRESH: Mutex<Option<HashMap<String, Fresh>>> = Mutex::new(None);
+
+fn is_fresh(policy: SealPolicy, provider: &str, key_id: &str) -> bool {
     FRESH
         .lock()
         .ok()
         .and_then(|m| {
-            m.as_ref()?
-                .get(provider)
-                .map(|(at, k)| k == key_id && at.elapsed() < ttl())
+            m.as_ref()?.get(provider).map(|f| {
+                f.key_id == key_id
+                    && f.at.elapsed() < ttl()
+                    && (f.strict || policy != SealPolicy::Attested)
+            })
         })
         .unwrap_or(false)
 }
 
-fn mark_fresh(provider: &str, key_id: &str) {
+fn mark_fresh(policy: SealPolicy, provider: &str, key_id: &str) {
     if let Ok(mut m) = FRESH.lock() {
-        m.get_or_insert_with(HashMap::new)
-            .insert(provider.to_string(), (Instant::now(), key_id.to_string()));
+        m.get_or_insert_with(HashMap::new).insert(
+            provider.to_string(),
+            Fresh {
+                at: Instant::now(),
+                key_id: key_id.to_string(),
+                strict: policy == SealPolicy::Attested,
+            },
+        );
     }
 }
 
@@ -206,12 +224,12 @@ pub fn gate(
         if policy == SealPolicy::Attested {
             return Err(format!(
                 "provider {provider} cell does not answer fresh attestation challenges \
-                 (MTRXAI_SEALED_INFERENCE=attested needs icell with /mtrxai/v1/attest)"
+                 (this network or MTRXAI_SEALED_INFERENCE requires an attested icell)"
             ));
         }
         return Ok(Gate::Proceed);
     }
-    if is_fresh(provider, &advert.e2ee.key_id) {
+    if is_fresh(policy, provider, &advert.e2ee.key_id) {
         return Ok(Gate::Proceed);
     }
     Ok(Gate::Challenge)
@@ -377,9 +395,17 @@ pub async fn complete_challenge(
     })
     .await
     .map_err(|e| ChallengeError::Unavailable(e.to_string()))?;
+    // Any software can sign evidence like a TPM does: where attestation is required, the lobby
+    // must know the key as one of a manufacturer-certified TPM.
+    let result = match (result, policy) {
+        (Ok(Some(ak)), SealPolicy::Attested) => crate::genuine_tpm::require_genuine(&ak)
+            .await
+            .map_err(ChallengeError::Unavailable),
+        (other, _) => other.map(|_| ()),
+    };
     match result {
         Ok(()) => {
-            mark_fresh(provider, &advert.e2ee.key_id);
+            mark_fresh(policy, provider, &advert.e2ee.key_id);
             Ok(())
         }
         Err(ChallengeError::Tampered(reason)) => {
@@ -401,7 +427,7 @@ pub async fn complete_challenge(
                 "⚠️ Provider {provider} cell could not be attested ({reason}); sending anyway \
                  (MTRXAI_SEALED_INFERENCE=attested would refuse)"
             );
-            mark_fresh(provider, &advert.e2ee.key_id);
+            mark_fresh(policy, provider, &advert.e2ee.key_id);
             Ok(())
         }
         Err(e) => {
@@ -440,6 +466,10 @@ fn parse_answer(
 
 /// What a consumer needs to report to the lobby: set once at startup.
 static REPORTER: OnceLock<Arc<ProxyState>> = OnceLock::new();
+
+pub(crate) fn lobby_client() -> Option<Arc<ProxyState>> {
+    REPORTER.get().cloned()
+}
 
 /// Let this peer report tampered cells to its lobby.
 pub fn install_reporter(state: Arc<ProxyState>) {
@@ -587,13 +617,14 @@ fn require_ima(policy: SealPolicy) -> bool {
     }
 }
 
+/// Returns the fingerprint of the TPM key that signed the evidence, if a TPM did.
 fn verify_answer(
     policy: SealPolicy,
     provider: &str,
     advert: &SealedCellAdvert,
     nonce: &[u8; 32],
     answer: &AttestResponse,
-) -> Result<(), ChallengeError> {
+) -> Result<Option<String>, ChallengeError> {
     use ChallengeError::{Tampered, Unavailable};
 
     if answer.key_id != advert.e2ee.key_id || answer.public_key != advert.e2ee.public_key {
@@ -615,7 +646,7 @@ fn verify_answer(
                 answer.attestation.provider
             )));
         }
-        return Ok(());
+        return Ok(None);
     }
     let raw = B64
         .decode(&answer.attestation.evidence)
@@ -709,7 +740,8 @@ fn verify_answer(
     .map_err(|e| match e {
         sealed_cell::PinUpdateError::Rejected(c) => c,
         sealed_cell::PinUpdateError::Store(s) => Unavailable(s),
-    })
+    })?;
+    Ok(Some(verified.ak_fingerprint))
 }
 
 /// Per-provider lock so concurrent requests share one challenge.
@@ -736,7 +768,7 @@ pub async fn challenge_then_send(
 ) {
     let lock = provider_lock(&provider);
     let _one = lock.lock().await;
-    if !is_fresh(&provider, &advert.e2ee.key_id) {
+    if !is_fresh(policy, &provider, &advert.e2ee.key_id) {
         let (challenge, rx, nonce) = challenge_command(&provider, &advert, &cmd);
         if sender.send(challenge).await.is_err() {
             let _ = cmd
@@ -803,7 +835,18 @@ mod tests {
             gate(SealPolicy::Auto, "p1", Some(&advert(true)), &body).unwrap(),
             Gate::Challenge
         );
-        mark_fresh("p1", "kid");
+        // A pass under a lenient policy does not count where attestation is required.
+        mark_fresh(SealPolicy::Auto, "p1", "kid");
+        for (policy, expected) in [
+            (SealPolicy::Auto, Gate::Proceed),
+            (SealPolicy::Attested, Gate::Challenge),
+        ] {
+            assert_eq!(
+                gate(policy, "p1", Some(&advert(true)), &body).unwrap(),
+                expected
+            );
+        }
+        mark_fresh(SealPolicy::Attested, "p1", "kid");
         assert_eq!(
             gate(SealPolicy::Attested, "p1", Some(&advert(true)), &body).unwrap(),
             Gate::Proceed

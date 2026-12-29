@@ -57,9 +57,13 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id", get(get_session).delete(delete_session))
         .route("/api/client/agent/sessions/:id/events", get(get_events))
         .route("/api/client/agent/sessions/:id/messages", post(post_message))
+        .route("/api/client/agent/sessions/:id/uploads", post(post_upload))
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
+        .route("/api/client/agent/sessions/:id/model", put(put_model))
+        .route("/api/client/agent/sessions/:id/ports", put(put_ports))
+        .route("/api/client/agent/projects/:id/sandbox", put(put_project_sandbox))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -149,6 +153,14 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "enabled": cfg.enabled,
         "peer_id": peer_id,
         "remote_caller": remote,
+        // Peers that cannot take files for an agent do not send this.
+        "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
+        // Sessions can change model after they started; missing on older peers.
+        "switch_model": true,
+        // Whether sessions can open ports. Peers that do not know them do not send this.
+        "ports": workspace.is_none(),
+        // The sessions of a project share one container. Peers that make one per session do not send this.
+        "project_sandbox": workspace.is_none(),
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -219,6 +231,9 @@ async fn put_config(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     h.update_keep_awake().await;
+    if let Some(link) = super::link::get() {
+        link.refresh_relays();
+    }
     // What this peer offers may have changed: announce it again.
     state.bump_cluster_state();
     Ok(Json(redacted_config(&cfg)))
@@ -315,6 +330,47 @@ async fn put_protection(
     Ok(Json(json!({"session": meta})))
 }
 
+/// Another model for a session that already started. Paired devices may choose it, as they do for
+/// the sessions they create.
+async fn put_model(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(req): Json<super::SetModelRequest>,
+) -> ApiResult {
+    let meta = harness(&state).set_model(&id, req).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+#[derive(Deserialize)]
+struct Ports {
+    ports: Vec<super::ports::PortSpec>,
+}
+
+/// Choose which ports of this computer lead to a session.
+async fn put_ports(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Ports>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_ports(&id, p.ports).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+/// Change the folders, image, network and ports of a project's container. `session` is null when the
+/// project has no container yet.
+async fn put_project_sandbox(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<super::project_sandbox::ProjectSandboxRequest>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_project_sandbox(&id, req).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
     let h = harness(&state);
     h.delete(&id).await.map_err(|e| err(StatusCode::NOT_FOUND, e))?;
@@ -356,6 +412,23 @@ struct MessageBody {
     text: String,
     #[serde(default)]
     via_voice: bool,
+    /// Files sent to `/uploads` before.
+    #[serde(default)]
+    attachments: Vec<super::uploads::Attachment>,
+}
+
+/// One chunk of a file for the agent (see [`super::uploads`]).
+async fn post_upload(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(chunk): Json<super::uploads::Chunk>,
+) -> ApiResult {
+    let session = harness(&state).get(&id).await.ok_or_else(|| err(StatusCode::NOT_FOUND, "session not found"))?;
+    let dir = super::uploads::session_dir(&session.id);
+    let saved = tokio::task::spawn_blocking(move || super::uploads::receive(&dir, &chunk))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(saved.map_err(bad)?))
 }
 
 async fn post_message(
@@ -364,7 +437,7 @@ async fn post_message(
     Json(b): Json<MessageBody>,
 ) -> ApiResult {
     let h = harness(&state);
-    h.send_message(&id, b.text, b.via_voice).await.map_err(bad)?;
+    h.send_message(&id, b.text, b.via_voice, b.attachments).await.map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -485,7 +558,11 @@ async fn get_devices(State(state): State<ProxyState>, headers: HeaderMap) -> Api
     for (d, device) in cfg.paired_devices.iter().enumerate() {
         v["paired_devices"][d]["approvals"] = json!(pin_state(device));
     }
-    Ok(Json(json!({"devices": v["paired_devices"]})))
+    Ok(Json(json!({
+        "devices": v["paired_devices"],
+        // Whether they reach this computer from another network.
+        "relay": super::link::get().map(|l| l.relay_status()),
+    })))
 }
 
 #[derive(Deserialize)]

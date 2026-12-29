@@ -50,6 +50,7 @@ fn sample_cluster() -> ClusterMembership {
         schedule_enabled: None,
         schedule_start: None,
         schedule_end: None,
+        created_by: None,
     }
 }
 

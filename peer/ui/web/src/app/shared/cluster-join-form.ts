@@ -4,18 +4,18 @@ import { MatButtonToggleModule } from '@angular/material/button-toggle';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
-import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { StatusStore } from '../core/status.store';
 import { Notify } from '../core/notify';
-import { displayClusterName } from '../core/format';
+import { AttestationRule } from './attestation-rule';
+import { displayClusterName, attestationRule, clusterCreator } from '../core/format';
 import { errMsg } from '../core/api';
 
 /** Join a public cluster, join a private one by id, or create a private cluster. */
 @Component({
   selector: 'app-cluster-join-form',
-  imports: [FormsModule, MatButtonToggleModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatCheckboxModule, MatButtonModule, MatIconModule],
+  imports: [FormsModule, MatButtonToggleModule, MatFormFieldModule, MatInputModule, MatSelectModule, AttestationRule, MatButtonModule, MatIconModule],
   template: `
     <mat-button-toggle-group [(ngModel)]="mode" hideSingleSelectionIndicator class="modes" aria-label="How to add a cluster">
       <mat-button-toggle value="public"><mat-icon svgIcon="public" /> Join public</mat-button-toggle>
@@ -25,13 +25,14 @@ import { errMsg } from '../core/api';
 
     @switch (mode) {
       @case ('public') {
-        <p class="muted small">Public clusters are open to everyone and grouped by continent.</p>
+        <p class="muted small">Public clusters are open to everyone who meets their rules.</p>
         <mat-form-field><mat-label>Public cluster</mat-label>
           <mat-select [(ngModel)]="publicName">
             @for (c of store.publicClusters(); track c.name) {
-              <mat-option [value]="c.name">{{ label(c.continent || 'public') }} · {{ label(c.name) }}</mat-option>
+              <mat-option [value]="c.name">{{ label(c.name) }}</mat-option>
             }
           </mat-select>
+          @if (selected(); as c) { <mat-hint>{{ rule(c.required_attestation_flags) }}. Created by {{ creator(c) }}.</mat-hint> }
         </mat-form-field>
         <mat-form-field><mat-label>Password (if required)</mat-label><input matInput type="password" [(ngModel)]="publicPassword" autocomplete="off" /></mat-form-field>
         <button mat-flat-button (click)="joinPublic()" [disabled]="busy() || !publicName">{{ busy() ? 'Joining…' : 'Join cluster' }}</button>
@@ -48,7 +49,7 @@ import { errMsg } from '../core/api';
         <mat-form-field><mat-label>Cluster name</mat-label><input matInput [(ngModel)]="createName" placeholder="My team cluster" /></mat-form-field>
         <mat-form-field><mat-label>Password (optional)</mat-label><input matInput type="password" [(ngModel)]="createPassword" autocomplete="off" />
           <mat-hint>Setting a password enables end-to-end encryption inside the cluster.</mat-hint></mat-form-field>
-        <mat-checkbox [(ngModel)]="requireAttested">Only allow attested client builds to join</mat-checkbox>
+        <app-attestation-rule [(flags)]="createFlags" />
         <button mat-flat-button (click)="create()" [disabled]="busy()">{{ busy() ? 'Creating…' : 'Create cluster' }}</button>
         @if (created()) {
           <div class="created">
@@ -75,18 +76,21 @@ export class ClusterJoinForm {
   readonly notify = inject(Notify);
   readonly done = output<void>();
   mode: 'public' | 'private' | 'create' = 'public';
-  publicName = this.store.publicClusters()[0]?.name || 'europe';
+  publicName = this.store.publicClusters()[0]?.name || 'Public';
   publicPassword = '';
   privateName = '';
   privateId = '';
   privatePassword = '';
   createName = '';
   createPassword = '';
-  requireAttested = false;
+  readonly createFlags = signal(1);
   readonly busy = signal(false);
   readonly error = signal('');
   readonly created = signal('');
   label = displayClusterName;
+  rule = attestationRule;
+  creator = clusterCreator;
+  selected = () => this.store.publicClusters().find((c) => c.name === this.publicName);
 
   private async exec(fn: () => Promise<unknown>, ok: string) {
     this.busy.set(true);
@@ -111,7 +115,7 @@ export class ClusterJoinForm {
   }
   create() {
     void this.exec(async () => {
-      const id = await this.store.createCluster({ name: this.createName.trim() || null, password: this.createPassword.trim() || undefined, required_attestation_flags: this.requireAttested ? 1 : undefined });
+      const id = await this.store.createCluster({ name: this.createName.trim() || null, password: this.createPassword.trim() || undefined, required_attestation_flags: this.createFlags() });
       this.created.set(id);
       this.createName = '';
       this.createPassword = '';

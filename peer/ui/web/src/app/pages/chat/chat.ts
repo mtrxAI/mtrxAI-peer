@@ -10,6 +10,8 @@ import { MatProgressBarModule } from '@angular/material/progress-bar';
 import { ChatState } from './chat.state';
 import { ModelPicker } from './model-picker';
 import { MarkdownPipe } from '../../shared/markdown';
+import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
+import { readForChat } from '../../core/files';
 import { EmptyState } from '../../shared/empty-state';
 import { StatusStore } from '../../core/status.store';
 import { Notify } from '../../core/notify';
@@ -17,7 +19,7 @@ import { formatRelative } from '../../core/format';
 
 @Component({
   selector: 'app-chat',
-  imports: [FormsModule, MatButtonModule, MatIconModule, MatTooltipModule, MatProgressBarModule, ModelPicker, MarkdownPipe, EmptyState],
+  imports: [FormsModule, MatButtonModule, MatIconModule, MatTooltipModule, MatProgressBarModule, ModelPicker, MarkdownPipe, EmptyState, AttachButton, FileChips, FileDrop],
   templateUrl: './chat.html',
   styleUrl: './chat.scss',
 })
@@ -29,6 +31,7 @@ export class ChatPage implements OnInit {
   readonly compact = toSignal(this.bp.observe('(max-width: 820px)').pipe(map((r) => r.matches || this.store.mobile)), { initialValue: this.store.mobile });
   readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   readonly input = signal('');
+  readonly reading = signal(false);
   private stick = true;
   rel = formatRelative;
 
@@ -63,11 +66,24 @@ export class ChatPage implements OnInit {
 
   async send(text?: string) {
     const t = (text ?? this.input()).trim();
-    if (!t) return;
+    if ((!t && !this.chat.files().length) || this.chat.streaming() || !this.chat.model() || this.reading() || this.chat.filesProblem()) return;
     this.input.set('');
     this.stick = true;
     await this.chat.send(t, () => this.scrollBottom());
   }
+
+  async attach(files: File[]) {
+    this.reading.set(true);
+    for (const f of files) {
+      try {
+        const a = await readForChat(f);
+        this.chat.files.update((l) => [...l, a]);
+      } catch (e) { this.notify.error(e); }
+    }
+    this.reading.set(false);
+  }
+
+  detach(i: number) { this.chat.files.update((l) => l.filter((_, n) => n !== i)); }
 
   onKey(ev: KeyboardEvent) {
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !this.store.mobile) {
