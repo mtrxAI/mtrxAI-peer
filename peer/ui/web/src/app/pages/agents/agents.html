@@ -30,7 +30,7 @@
         }
       </div>
       @if (showTodos() && state.todos().length) {
-        <ul class="todos">
+        <ul class="todos" #todoList>
           @for (t of state.todos(); track $index) {
             <li [class]="t.status"><mat-icon [svgIcon]="t.status === 'completed' ? 'check_circle' : t.status === 'in_progress' ? 'pending' : 'radio_button_unchecked'" />{{ t.content }}</li>
           }

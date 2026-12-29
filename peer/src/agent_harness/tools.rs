@@ -110,7 +110,7 @@ pub fn tool_definitions(mode: &ApprovalMode) -> Vec<Value> {
         ),
         function(
             "todo_write",
-            "Replace the session's task list. Use it to plan multi-step work and keep the user (often on a phone) informed. Mark exactly one item in_progress while working.",
+            "Replace the task list the user sees (often on a phone). Use it to plan multi-step work: always send the whole list, call it again whenever a task starts or finishes, and send a new list when the user asks for something new. Mark exactly one item in_progress while working.",
             json!({
                 "type": "object",
                 "properties": {

@@ -177,11 +177,14 @@ pub struct SessionData {
     /// Multi-model mode: subtask trees of the latest requests (oldest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<super::multi_model::TaskNode>,
+    /// Tasks earlier requests left unfinished, until the model writes a new list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_todos: Vec<Todo>,
 }
 
 impl SessionData {
     pub fn new(meta: SessionMeta) -> Self {
-        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new() }
+        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new(), earlier_todos: Vec::new() }
     }
 
     pub fn push_event(&mut self, kind: EventKind) -> u64 {
@@ -276,6 +279,28 @@ impl Session {
         };
         let _ = self.seq_tx.send(seq);
         seq
+    }
+
+    /// Show another task list.
+    pub async fn set_todos(&self, todos: Vec<Todo>) {
+        {
+            let mut d = self.data.lock().await;
+            d.meta.todos = todos.clone();
+            d.earlier_todos.clear();
+        }
+        self.emit(EventKind::Todos { todos }).await;
+    }
+
+    /// Empty the task list for a new request, remembering what was left to do.
+    pub async fn retire_todos(&self) {
+        {
+            let mut d = self.data.lock().await;
+            if d.meta.todos.is_empty() {
+                return;
+            }
+            d.earlier_todos = super::todos::unfinished(&std::mem::take(&mut d.meta.todos));
+        }
+        self.emit(EventKind::Todos { todos: Vec::new() }).await;
     }
 
     pub async fn set_status(&self, status: SessionStatus) {

@@ -56,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- Agents: the task list no longer stays on the tasks of an earlier request. A new request starts with an empty list, the agent is reminded to keep it up to date, and a long list scrolls to the task in progress.
 - Phone app layout: the top bar and the menu no longer sit under the status bar, and a chat reply with a table or code no longer pushes the page wider than the screen (cut-off text and Send/Stop button). Wide tables scroll sideways on their own.
 - A vision model loaded in an icell is no longer listed twice, by file name and by its path inside the container (`/models/…`).
 - Agents, and any client of `/v1/chat/completions` or `/v1/embeddings`, can use an icell's models: requests with the listed name (`x.gguf`) no longer fail with "model not found".

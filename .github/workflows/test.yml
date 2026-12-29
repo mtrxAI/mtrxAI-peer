@@ -135,6 +135,7 @@ jobs:
           - agent_preferences
           - agent_uploads
           - agent_self_config
+          - agent_todos
           - attestation
           - e2ee_security
           - llm_backend
