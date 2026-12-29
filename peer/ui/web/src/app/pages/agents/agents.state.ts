@@ -2,6 +2,7 @@ import { Injectable, computed, signal } from '@angular/core';
 import { api, enc, errMsg } from '../../core/api';
 import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
+import { ChatModel } from '../../core/types';
 
 export interface Mount { host: string; container: string; mode: 'rw' | 'ro'; }
 export interface Remote { remote_id: string; name: string; }
@@ -18,6 +19,8 @@ export interface AgentInfo {
   link_peer_id?: string;
   /** Missing on peers that cannot take files yet. */
   max_upload_bytes?: number;
+  /** Missing on peers whose sessions keep the model they started with. */
+  switch_model?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
@@ -26,7 +29,7 @@ export interface AgentInfo {
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
-  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
+  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { id: string; name: string } | null; execution?: string;
   /** Runs on the computer without "Protect this computer". */
   unprotected?: boolean;
 }
@@ -38,7 +41,7 @@ export interface PlanNode {
 /** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
 export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
-  key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
+  key: string; kind: 'user' | 'assistant' | 'error' | 'tool' | 'note'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
   call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
@@ -74,7 +77,8 @@ export class AgentsState {
   private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
-  readonly models = signal<string[]>([]);
+  readonly modelList = signal<ChatModel[]>([]);
+  readonly models = computed(() => [...new Set(this.modelList().map((m) => m.name).filter(Boolean))]);
   readonly error = signal('');
 
   /** Folder as shown to the user: its name inside the app folder on a phone, the full path elsewhere. */
@@ -193,9 +197,8 @@ export class AgentsState {
 
   async loadModels() {
     try {
-      const d = await this.api<{ models: { name: string }[] }>('GET', '/api/client/chat/models');
-      this.models.set([...new Set((d.models ?? []).map((m) => m.name).filter(Boolean))]);
-    } catch { this.models.set([]); }
+      this.modelList.set((await this.api<{ models: ChatModel[] }>('GET', '/api/client/chat/models')).models ?? []);
+    } catch { this.modelList.set([]); }
   }
 
   async browse(path: string | null): Promise<{ path: string | null; dirs: string[]; roots: string[] }> {
@@ -286,7 +289,10 @@ export class AgentsState {
         break;
       }
       case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device; it.pin = ''; } break; }
-      case 'session_updated': if (live) void this.reloadCurrent(); break;
+      case 'session_updated':
+        if (ev.model) items.push({ key: 'e' + ev.seq, kind: 'note', text: 'Model changed to ' + ev.model });
+        if (live) void this.reloadCurrent();
+        break;
       case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
       case 'context':
@@ -387,6 +393,13 @@ export class AgentsState {
   async setProtection(on: boolean) {
     const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + this.current()!.id + '/protection', { protected: on });
     this.current.set(d.session);
+  }
+
+  /** Change what answers from now on: a model, or a multi-model profile (the current model stays its fallback). */
+  async setModel(choice: { model: string } | { multi_model: string }) {
+    const id = this.current()!.id;
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/model', choice);
+    if (this.current()?.id === id) this.current.set(d.session);
   }
 
   /** An approval that needs this device's PIN, because the agent runs on another peer. */

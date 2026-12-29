@@ -547,7 +547,7 @@ impl AgentHarness {
     }
 
     /// A model must exist, or the session could not go on. Unknown while no list is available.
-    async fn check_model(&self, model: &str) -> Result<(), String> {
+    pub(super) async fn check_model(&self, model: &str) -> Result<(), String> {
         let known = crate::api::chat_model_entries(&self.state).await;
         if known.is_empty() || known.iter().any(|m| m.name == model) {
             return Ok(());
@@ -634,8 +634,7 @@ impl AgentHarness {
         match text(args, "multi_model") {
             Some("") => new.multi_model = None,
             Some(id) if old.multi_model.as_ref().map(|p| p.id.as_str()) != Some(id) => {
-                let p = cfg.multi_model_profiles.iter().find(|p| p.id == id);
-                new.multi_model = Some(p.cloned().ok_or_else(|| format!("unknown model profile '{id}'"))?);
+                new.multi_model = Some(cfg.model_profile(id)?);
             }
             _ => {}
         }
@@ -885,7 +884,8 @@ impl AgentHarness {
             // Reconnect MCP servers and look for skills and instructions again.
             *session.runtime.lock().await = None;
         }
-        session.emit(EventKind::SessionUpdated {}).await;
+        let model = Some(new.model_label()).filter(|m| *m != old.model_label());
+        session.emit(EventKind::SessionUpdated { model }).await;
         Ok(())
     }
 

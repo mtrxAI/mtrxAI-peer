@@ -191,6 +191,16 @@ pub struct CreateSessionRequest {
     pub multi_model: Option<String>,
 }
 
+/// What answers in a session: one model, or a multi-model profile (then `model` is its fallback).
+#[derive(Debug, Deserialize, Default)]
+pub struct SetModelRequest {
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Profile id; empty or missing for a single model.
+    #[serde(default)]
+    pub multi_model: Option<String>,
+}
+
 const LLM_TIMEOUT: Duration = Duration::from_secs(900);
 const MAX_TRANSCRIPT_CHARS: usize = 160_000;
 
@@ -414,13 +424,7 @@ impl AgentHarness {
             .or(cfg.default_model.clone())
             .ok_or("model is required")?;
         let multi_model = match req.multi_model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-            Some(pid) => Some(
-                cfg.multi_model_profiles
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .cloned()
-                    .ok_or_else(|| format!("unknown multi-model profile '{pid}'"))?,
-            ),
+            Some(pid) => Some(cfg.model_profile(pid)?),
             None => None,
         };
         let workspace = device_workspace()?;
@@ -623,6 +627,35 @@ use a container session or enable it in Agent settings on the desktop"
         require_host_protection(&for_session(self.config.read().await.clone(), new.unprotected))?;
         self.apply_session(&session, &old, &new).await?;
         Ok(session.meta().await)
+    }
+
+    /// Choose what answers in a session from now on; the conversation stays. Also while it works: the
+    /// next model step then uses the new model, while a multi-model plan already under way, and any
+    /// change between the two modes, waits for the next message.
+    pub async fn set_model(&self, id: &str, req: SetModelRequest) -> Result<SessionMeta, String> {
+        let session = self.get(id).await.ok_or("session not found")?;
+        let filled = |v: Option<String>| v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let model = filled(req.model);
+        let profile = match filled(req.multi_model) {
+            Some(pid) => Some(self.config.read().await.model_profile(&pid)?),
+            None if model.is_none() => return Err("choose a model or a multi-model profile".into()),
+            None => None,
+        };
+        if let Some(m) = &model {
+            self.check_model(m).await?;
+        }
+        // Only these two fields, under the lock: a working agent may be changing others.
+        let (meta, changed) = {
+            let mut d = session.data.lock().await;
+            let old = d.meta.model_label();
+            if let Some(m) = model {
+                d.meta.model = m;
+            }
+            d.meta.multi_model = profile;
+            (d.meta.clone(), Some(d.meta.model_label()).filter(|m| *m != old))
+        };
+        session.emit(EventKind::SessionUpdated { model: changed }).await;
+        Ok(meta)
     }
 
     pub async fn stop_container(&self, id: &str) -> Result<(), String> {

@@ -61,6 +61,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
+        .route("/api/client/agent/sessions/:id/model", put(put_model))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -152,6 +153,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "remote_caller": remote,
         // Peers that cannot take files for an agent do not send this.
         "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
+        // Sessions can change model after they started; missing on older peers.
+        "switch_model": true,
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -318,6 +321,17 @@ async fn put_protection(
 ) -> ApiResult {
     local_only(&headers)?;
     let meta = harness(&state).set_protection(&id, p.protected).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+/// Another model for a session that already started. Paired devices may choose it, as they do for
+/// the sessions they create.
+async fn put_model(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(req): Json<super::SetModelRequest>,
+) -> ApiResult {
+    let meta = harness(&state).set_model(&id, req).await.map_err(bad)?;
     Ok(Json(json!({"session": meta})))
 }
 

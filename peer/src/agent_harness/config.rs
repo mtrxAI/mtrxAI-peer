@@ -135,6 +135,11 @@ impl AgentHarnessConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir().join("skills"))
     }
+
+    pub fn model_profile(&self, id: &str) -> Result<super::multi_model::MultiModelProfile, String> {
+        let found = self.multi_model_profiles.iter().find(|p| p.id == id).cloned();
+        found.ok_or_else(|| format!("unknown multi-model profile '{id}'"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

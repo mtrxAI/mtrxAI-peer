@@ -26,6 +26,7 @@ import { ProjectDialog } from './project-dialog';
 import { AgentProject, ProjectsStore, UNSORTED } from './projects';
 import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
+import { ModelPicker } from '../chat/model-picker';
 import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { EmptyState } from '../../shared/empty-state';
@@ -38,7 +39,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, FileChips, FileDrop],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, FileChips, FileDrop, ModelPicker],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -345,6 +346,14 @@ export class AgentsPage implements OnInit, OnDestroy {
       confirm: 'Switch off', danger: true,
     }))) return;
     await this.notify.run(() => this.state.setProtection(!off), off ? 'This session runs without protection' : 'This session is protected again');
+  }
+
+  async switchModel(choice: { model: string } | { multi_model: string }) {
+    const cur = this.state.current()!;
+    if ('model' in choice ? !cur.multi_model && cur.model === choice.model : cur.multi_model?.id === choice.multi_model) return;
+    // Work under way goes on: one model hands over at its next step, a plan is finished first.
+    const later = cur.multi_model || 'multi_model' in choice ? 'It starts with your next message' : 'The agent switches at its next step';
+    await this.notify.run(() => this.state.setModel(choice), this.state.busy() ? later : undefined);
   }
 
   async runSchedule(t: Schedule) {

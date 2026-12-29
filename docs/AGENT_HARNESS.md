@@ -260,6 +260,20 @@ The user interface gets the change as `change` in the `approval_required` event,
 the session changed. `self_configuration: false` (Settings, Agents) removes the tools; the server name
 `mtrxai` is reserved.
 
+## Changing the model of a session
+
+The model shown at the top of an open session is a menu: pick another model, or a multi-model
+profile, and the conversation goes on with it. Also from a paired phone.
+
+- While the agent works, the new model takes over at its next step. A multi-model plan already under
+  way is finished first, and switching between one model and a profile waits for the next message.
+- The conversation shows where the model changed. Other sessions, the project and the default model
+  stay as they are. A schedule that continues the same session uses the model chosen there.
+- The new model reads the whole conversation again, so one that runs elsewhere receives all of it.
+- API: `PUT /api/client/agent/sessions/{id}/model` with `{"model": "<name>"}` or
+  `{"multi_model": "<profile id>"}` (`model` is then its optional fallback). A model that is not
+  available is refused. Peers that support it report `switch_model: true` in `/api/client/agent/info`.
+
 ## Multi-model mode
 
 A session can run with a **multi-model profile** instead of a single model (Agents → New
@@ -428,6 +442,7 @@ for object detection, OCR and image questions, or to private networks the user a
   `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
+- Changing the model of a session: `cargo test -p peer-tests --test agent_switch_model`
 - Attached files, on the host and in Docker when available: `cargo test -p peer-tests --test agent_uploads`
 - User preferences, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`
 - Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):

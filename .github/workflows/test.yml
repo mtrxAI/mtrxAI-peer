@@ -137,6 +137,7 @@ jobs:
           - agent_self_config
           - device_link_relay
           - agent_todos
+          - agent_switch_model
           - attestation
           - e2ee_security
           - llm_backend
