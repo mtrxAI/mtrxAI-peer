@@ -50,6 +50,7 @@ pub mod swarm_identity;
 pub mod swarm_manager;
 pub mod token_usage;
 pub mod tx_db;
+pub mod web_search;
 pub mod webrtc_manager;
 
 use client_config::{

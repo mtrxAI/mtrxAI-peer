@@ -124,6 +124,24 @@ pub struct ChatMessage {
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<ChatAttachment>,
+    /// Internet searches made for this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub searches: Vec<ChatSearch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSearch {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ChatSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSource {
+    pub title: String,
+    pub url: String,
 }
 
 /// File attached to a chat message: the text read from it, or a picture.

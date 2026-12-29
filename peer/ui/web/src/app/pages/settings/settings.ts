@@ -26,6 +26,9 @@ interface PeerSettings {
   auto_approve_run_model_request: boolean;
   auto_approve_inference_connections: boolean;
   allow_unattested_peers: boolean;
+  web_search_enabled: boolean;
+  web_search_key_set: boolean;
+  web_search_allowed: boolean;
   ollama_tls_insecure: boolean;
   default_num_predict: number | null;
   default_num_ctx: number | null;
@@ -136,6 +139,7 @@ export class SettingsPage {
   /** Phones run agents by other rules: there is nothing to switch. */
   readonly onPhone = signal(false);
   readonly protectionError = signal('');
+  exaKey = '';
   roots = '';
   gitRepos = '';
   relays = '';
@@ -206,6 +210,11 @@ export class SettingsPage {
     await this.saveGroup('llm', {
       default_num_ctx: num(s.default_num_ctx), default_num_predict: num(s.default_num_predict), ollama_tls_insecure: s.ollama_tls_insecure,
     });
+  }
+
+  async saveExaKey(key: string) {
+    await this.saveGroup('exa', { web_search_key: key });
+    this.exaKey = '';
   }
 
   async saveSchedule() {
