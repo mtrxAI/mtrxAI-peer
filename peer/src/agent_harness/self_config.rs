@@ -994,7 +994,7 @@ impl AgentHarness {
         if is {
             for s in &others {
                 s.data.lock().await.meta.adopt_sandbox(&new);
-                s.emit(EventKind::SessionUpdated {}).await;
+                s.emit(EventKind::SessionUpdated { model: None }).await;
             }
         }
         // A container that others still use stays when this session leaves it.
