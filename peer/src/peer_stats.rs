@@ -1,7 +1,7 @@
 use crate::shared::{PeerConnectionView, PeerTrafficStats};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type PeerStatsTrackerHandle = Arc<Mutex<PeerStatsTracker>>;
 
@@ -16,6 +16,9 @@ const MIN_REQUESTS_FOR_ERROR_RATE: u32 = 3;
 const LARGE_PAYLOAD_BYTES: u64 = 400 * 1024;
 const SLOW_RESPONSE_MS: u64 = 120_000;
 const MIN_REQUESTS_FOR_SLOW: u32 = 3;
+/// Unfinished exchanges older than this stop counting as load: they were lost, or they last
+/// long enough to show up in the load the peer reports.
+const IN_FLIGHT_TTL: Duration = Duration::from_secs(120);
 
 pub fn unix_now() -> u64 {
     SystemTime::now()
@@ -150,6 +153,18 @@ impl PeerStatsTracker {
     pub fn remove_peer(&mut self, peer_id: &str) {
         self.peers.remove(peer_id);
         self.active.retain(|_, a| a.peer_id != peer_id);
+    }
+
+    /// Recent unfinished exchanges by peer, in either direction: a peer that is sending us
+    /// work is not a good place to send ours.
+    pub fn in_flight_by_peer(&self) -> HashMap<String, u32> {
+        let mut out = HashMap::new();
+        for exchange in self.active.values() {
+            if exchange.started_at.elapsed() < IN_FLIGHT_TTL {
+                *out.entry(exchange.peer_id.clone()).or_insert(0) += 1;
+            }
+        }
+        out
     }
 
     pub fn tracked_peer_ids(&self) -> Vec<String> {
@@ -313,6 +328,20 @@ mod tests {
         }
         let snap = tracker.snapshot("peer-b", 0);
         assert!(snap.warnings.contains(&"high_request_rate".to_string()));
+    }
+
+    #[test]
+    fn in_flight_counts_only_unfinished_exchanges() {
+        let mut tracker = PeerStatsTracker::new();
+        tracker.on_request_start("r1", "peer-a", "llama3", 1);
+        tracker.on_request_start("r2", "peer-a", "llama3", 1);
+        tracker.on_request_start("r3", "peer-b", "llama3", 1);
+        tracker.on_request_complete("r1", 1, 1);
+        tracker.on_request_error("r3");
+        assert_eq!(
+            tracker.in_flight_by_peer(),
+            HashMap::from([("peer-a".to_string(), 1)])
+        );
     }
 
     #[test]

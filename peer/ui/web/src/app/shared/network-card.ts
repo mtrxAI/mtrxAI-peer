@@ -9,10 +9,11 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { ClusterStatus, SwarmStatus } from '../core/types';
 import { StatusStore } from '../core/status.store';
 import { Notify } from '../core/notify';
-import { displayClusterName, Tone } from '../core/format';
+import { attestationRule, clusterCreator, displayClusterName, Tone } from '../core/format';
 import { modelMatches, peerSummary } from '../core/model-index';
 import { Pill } from './pill';
 import { CatalogDialog } from '../dialogs/catalog-dialog';
+import { ClusterRulesDialog } from '../dialogs/cluster-rules-dialog';
 
 /** One cluster or swarm: state, connection and job controls, and the models it offers. */
 @Component({
@@ -25,12 +26,14 @@ import { CatalogDialog } from '../dialogs/catalog-dialog';
         <div class="min0 grow">
           <div class="row wrap"><span class="name">{{ name() }}</span>
             @if (cluster()?.visibility) { <span class="small muted">{{ cluster()!.visibility }}</span> }</div>
+          @if (cluster(); as c) { <div class="small muted ellipsis">Created by {{ creator(c) }}{{ c.owned ? ' (your service)' : '' }}</div> }
           <button class="id mono" (click)="notify.copy(id(), 'ID copied')" matTooltip="Copy ID">{{ id() }} <mat-icon svgIcon="content_copy" /></button>
         </div>
         <app-pill [tone]="state().tone" [icon]="state().icon">{{ state().label }}</app-pill>
         <button mat-icon-button [matMenuTriggerFor]="more" aria-label="More actions"><mat-icon svgIcon="more_vert" /></button>
         <mat-menu #more="matMenu" xPosition="before">
           <button mat-menu-item (click)="notify.copy(id(), 'ID copied')"><mat-icon svgIcon="content_copy" /><span>Copy {{ kind() }} ID</span></button>
+          @if (cluster()?.owned) { <button mat-menu-item (click)="editRules()"><mat-icon svgIcon="verified_user" /><span>Change who can join</span></button> }
           <button mat-menu-item (click)="leave()"><mat-icon svgIcon="logout" /><span>Leave {{ kind() }}</span></button>
         </mat-menu>
       </div>
@@ -108,6 +111,7 @@ export class NetworkCard {
   readonly open = signal(false);
   readonly q = signal('');
   peers = peerSummary;
+  creator = clusterCreator;
 
   readonly cluster = computed(() => (this.kind() === 'cluster' ? (this.entry() as ClusterStatus) : null));
   readonly swarm = computed(() => (this.kind() === 'swarm' ? (this.entry() as SwarmStatus) : null));
@@ -128,7 +132,10 @@ export class NetworkCard {
 
   readonly notes = computed(() => {
     const e = this.entry();
-    const out: { text: string; tone: Tone; icon: string }[] = [];
+    const required = e.required_attestation_flags ?? 0;
+    const out: { text: string; tone: Tone; icon: string }[] = [
+      { text: attestationRule(required), tone: required ? 'good' : 'neutral', icon: required ? 'verified_user' : 'gpp_maybe' },
+    ];
     if (e.schedule_enabled) out.push({ text: `Online ${e.schedule_start || '09:00'}–${e.schedule_end || '17:00'}`, tone: 'neutral', icon: 'schedule' });
     return out;
   });
@@ -146,6 +153,11 @@ export class NetworkCard {
 
   request() {
     this.dialog.open(CatalogDialog, { data: { mode: this.kind(), id: this.id(), name: this.name() }, width: '760px', maxWidth: '96vw' });
+  }
+
+  editRules() {
+    const c = this.cluster()!;
+    this.dialog.open(ClusterRulesDialog, { data: { id: c.cluster_id, name: this.name(), flags: c.required_attestation_flags ?? 0 }, width: '520px', maxWidth: '96vw' });
   }
 
   async leave() {

@@ -1,4 +1,5 @@
 mod alias;
+mod cells;
 mod web_ui;
 
 use axum::{
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use crate::client_config::{
     apply_register_response, beta_signup_with_lobby, create_cluster_with_lobby,
     create_swarm_membership, ensure_p2p_mode_for_swarms, fetch_lobby_config, fetch_service_credits,
-    find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
+    find_cluster, find_cluster_mut, find_swarm_by_token, find_swarm_mut, has_attached_llm_servers,
     is_inference_cell_kind, is_invite_only_registration, join_cluster_with_lobby,
     join_private_cluster, join_public_cluster_by_name, list_clusters_with_lobby,
     membership_from_response, register_with_lobby, remove_cluster,
@@ -61,6 +62,10 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/clusters/create", post(post_cluster_create))
         .route("/api/client/clusters/join", post(post_cluster_join))
         .route("/api/client/clusters/:cluster_id", delete(delete_cluster))
+        .route(
+            "/api/client/clusters/:cluster_id/rules",
+            put(put_cluster_rules),
+        )
         .route(
             "/api/client/clusters/:cluster_id/disconnect",
             post(post_cluster_disconnect),
@@ -117,9 +122,10 @@ pub fn router(state: ProxyState) -> Router {
             "/api/client/chat/sessions/:id",
             get(get_chat_session)
                 .put(put_chat_session)
-                .delete(delete_chat_session),
+                .delete(delete_chat_session)
+                .layer(crate::llm_proxy::chat_body_limit()),
         )
-        .route("/api/client/chat", post(crate::llm_proxy::chat_completion))
+        .route("/api/client/chat", post(crate::web_search::chat).layer(crate::llm_proxy::chat_body_limit()))
         .route("/api/client/llm/scan", get(get_llm_scan))
         .route("/api/client/llm/select", post(post_llm_select))
         .route(
@@ -146,6 +152,10 @@ pub fn router(state: ProxyState) -> Router {
             "/api/client/llm/servers/:id/admin-token",
             put(put_llm_server_admin_token),
         )
+        .route("/api/client/containers", get(cells::get_containers))
+        .route("/api/client/llm/cell", get(cells::get_cell).post(cells::post_cell))
+        .route("/api/client/llm/cell/start", post(cells::post_cell_start))
+        .route("/api/client/llm/cell/stop", post(cells::post_cell_stop))
         .route("/api/client/models/catalog", get(get_models_catalog))
         .route(
             "/api/client/models/catalog/:name",
@@ -189,6 +199,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/assets/logo.svg", get(logo_asset))
         .route("/", get(web_ui::index_page))
         .route("/classic", get(web_ui::classic_page))
+        .route("/ui/", get(web_ui::ui_root))
         .route("/ui/*path", get(web_ui::asset))
         // Prefer `/api/peer/*` going forward; `/api/client/*` remains for the embedded UI.
         .layer(middleware::from_fn(alias::alias_api_peer_to_client))
@@ -598,11 +609,8 @@ async fn get_public_clusters(
         Json(
             clusters
                 .into_iter()
-                .map(|c| PublicClusterView {
-                    cluster_id: c.cluster_id,
-                    name: c.name,
-                    continent: c.continent,
-                })
+                .filter(|c| c.merged_into.is_none())
+                .map(Into::into)
                 .collect(),
         )
     })
@@ -652,12 +660,17 @@ async fn post_cluster_create(
             "public clusters can only be created via admin API".to_string(),
         ));
     }
+    check_settable_flags(body.required_attestation_flags)?;
+    // Signed, so that the lobby can record which service created the cluster.
+    let creator = crate::security::build_peer_auth_proof_async(&state.tx_store, &peer_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let resp = create_cluster_with_lobby(
         &state.http_client,
         &lobby_host,
         body.name.as_deref(),
         visibility,
-        Some(peer_id.as_str()),
+        Some(&creator),
         body.password.as_deref(),
         body.required_attestation_flags,
     )
@@ -677,6 +690,69 @@ async fn post_cluster_create(
         name: membership.name,
         visibility: membership.visibility,
     }))
+}
+
+fn check_settable_flags(flags: Option<u64>) -> Result<(), (StatusCode, String)> {
+    if flags.unwrap_or(0) & !crate::attestation_rules::SETTABLE_FLAGS != 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "unsupported attestation requirement".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ClusterRulesBody {
+    required_attestation_flags: u64,
+}
+
+/// Change who a cluster accepts. The lobby only allows it to the service that created it.
+async fn put_cluster_rules(
+    State(state): State<ProxyState>,
+    Path(cluster_id): Path<String>,
+    Json(body): Json<ClusterRulesBody>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let flags = body.required_attestation_flags;
+    check_settable_flags(Some(flags))?;
+    let peer_id = {
+        let cfg = state.client_config.read().await;
+        if find_cluster(&cfg, &cluster_id).is_none() {
+            return Err((StatusCode::NOT_FOUND, "cluster not found".to_string()));
+        }
+        cfg.peer_id
+            .clone()
+            .ok_or((StatusCode::BAD_REQUEST, "peer not registered".to_string()))?
+    };
+    let resp = crate::client_config::update_cluster_rules_with_lobby(
+        &state.http_client,
+        &state.lobby_host,
+        &state.tx_store,
+        &cluster_id,
+        &peer_id,
+        flags,
+    )
+    .await
+    .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    {
+        let mut cfg = state.client_config.write().await;
+        crate::client_config::apply_lobby_cluster(&mut cfg, &cluster_id, &resp)
+            .and_then(|_| save_client_config(&cfg))
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    // The cluster manager only refreshes the status once it has reconnected.
+    if let Some(cluster) = state
+        .shared_state
+        .lock()
+        .await
+        .clusters
+        .iter_mut()
+        .find(|c| c.cluster_id == cluster_id)
+    {
+        cluster.required_attestation_flags = flags;
+    }
+    notify_clusters_changed(&state).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -834,6 +910,9 @@ async fn get_swarms(State(state): State<ProxyState>) -> Json<SwarmsResponse> {
 struct CreateSwarmBody {
     name: Option<String>,
     p2p_token: Option<String>,
+    /// Attestation every member must have. It is part of the token, so it cannot change later.
+    #[serde(default)]
+    required_attestation_flags: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -857,7 +936,12 @@ async fn post_swarm_create(
     State(state): State<ProxyState>,
     Json(body): Json<CreateSwarmBody>,
 ) -> Result<Json<SwarmActionResponse>, (StatusCode, String)> {
-    let membership = create_swarm_membership(body.name, body.p2p_token);
+    check_settable_flags(body.required_attestation_flags)?;
+    let membership = create_swarm_membership(
+        body.name,
+        body.p2p_token,
+        body.required_attestation_flags.unwrap_or(0),
+    );
     {
         let mut cfg = state.client_config.write().await;
         upsert_swarm(&mut cfg, membership.clone());
@@ -906,7 +990,7 @@ async fn post_swarm_join(
             entry.clone()
         } else {
             let mut membership =
-                create_swarm_membership(body.name.clone(), Some(token.to_string()));
+                create_swarm_membership(body.name.clone(), Some(token.to_string()), 0);
             membership.bootnodes = body.bootnodes.clone();
             if membership.bootnodes.is_empty() {
                 membership.bootnodes =
@@ -1375,16 +1459,14 @@ async fn put_llm_server_admin_token(
     Ok(Json(LlmServersResponse { servers }))
 }
 
-async fn post_llm_server_attach(
-    State(state): State<ProxyState>,
-    Path(id): Path<String>,
-) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
+/// Attach a server and refresh everything that depends on the attached ones.
+async fn attach_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
     {
         let mut cfg = state.client_config.write().await;
         state
             .llm_registry
             .inner
-            .attach(&mut cfg, &id)
+            .attach(&mut cfg, id)
             .await
             .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
         // Only promote setup_complete when attaching during the wizard; never revoke it.
@@ -1397,7 +1479,7 @@ async fn post_llm_server_attach(
             cfg.setup_complete = true;
         }
         save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
+        sync_registry_after_config_change(state, &cfg).await;
     }
 
     if state.client_config.read().await.setup_complete {
@@ -1409,29 +1491,53 @@ async fn post_llm_server_attach(
             .send(RuntimeEvent::SetupComplete)
             .await;
     }
+    Ok(())
+}
 
+async fn post_llm_server_attach(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
+    attach_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))
+}
+
+async fn detach_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
+    let mut cfg = state.client_config.write().await;
+    state
+        .llm_registry
+        .inner
+        .detach(&mut cfg, id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_registry_after_config_change(state, &cfg).await;
+    state.bump_cluster_state();
+    Ok(())
+}
+
+async fn remove_server(state: &ProxyState, id: &str) -> Result<(), (StatusCode, String)> {
+    let mut cfg = state.client_config.write().await;
+    state
+        .llm_registry
+        .inner
+        .remove_server(&mut cfg, id)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    cfg.managed_cell = cfg.managed_cell.take().filter(|c| c.server_id != id);
+    save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_registry_after_config_change(state, &cfg).await;
+    state.bump_cluster_state();
+    Ok(())
 }
 
 async fn post_llm_server_detach(
     State(state): State<ProxyState>,
     Path(id): Path<String>,
 ) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
-    {
-        let mut cfg = state.client_config.write().await;
-        state
-            .llm_registry
-            .inner
-            .detach(&mut cfg, &id)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
-        state.bump_cluster_state();
-    }
-
+    detach_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))
@@ -1473,19 +1579,9 @@ async fn delete_llm_server(
     State(state): State<ProxyState>,
     Path(id): Path<String>,
 ) -> Result<Json<LlmServersResponse>, (StatusCode, String)> {
-    {
-        let mut cfg = state.client_config.write().await;
-        state
-            .llm_registry
-            .inner
-            .remove_server(&mut cfg, &id)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-        save_client_config(&cfg).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        sync_registry_after_config_change(&state, &cfg).await;
-        state.bump_cluster_state();
-    }
-
+    // A cell started from here goes away with its container; its models stay in their volume.
+    cells::remove_container_of(&state, &id).await?;
+    remove_server(&state, &id).await?;
     let cfg = state.client_config.read().await.clone();
     let servers = state.llm_registry.inner.server_views(&cfg).await;
     Ok(Json(LlmServersResponse { servers }))
@@ -1510,6 +1606,8 @@ struct StatusResponse {
     llm_servers: Vec<LlmServerView>,
     attached_server_count: usize,
     local_model_collisions: Vec<ModelCollision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell_tpm: Option<crate::genuine_tpm::CellTpmStatus>,
     local_models: Vec<Value>,
     network_models: Vec<Value>,
     hidden_models: Vec<String>,
@@ -1616,6 +1714,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         incoming_connection_offers,
         local_model_runs,
         local_model_collisions,
+        cell_tpm,
         gpu_thermal_guard,
     ) = {
         let app = state.shared_state.lock().await;
@@ -1636,6 +1735,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
             app.incoming_connection_offers.clone(),
             app.local_model_runs.clone(),
             app.local_model_collisions.clone(),
+            app.cell_tpm.clone(),
             app.gpu_thermal_guard.clone(),
         )
     };
@@ -1666,6 +1766,7 @@ async fn get_status(State(state): State<ProxyState>) -> Json<StatusResponse> {
         llm_servers,
         attached_server_count,
         local_model_collisions,
+        cell_tpm,
         local_models,
         network_models,
         hidden_models: cfg.hidden_models.clone(),
@@ -1711,7 +1812,27 @@ struct ChatModelsResponse {
     models: Vec<crate::chat_models::ChatModelEntry>,
 }
 
-async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResponse> {
+#[derive(Deserialize)]
+struct ChatModelsQuery {
+    /// `camera`: only models that may receive camera images. Default: chat text.
+    data: Option<String>,
+}
+
+/// Models the chat picker offers: those that may receive the data, per "Where it runs".
+async fn get_chat_models(
+    State(state): State<ProxyState>,
+    axum::extract::Query(q): axum::extract::Query<ChatModelsQuery>,
+) -> Json<ChatModelsResponse> {
+    use crate::agent_harness::policy;
+    let kind = policy::DataKind::parse(q.data.as_deref());
+    let scope = policy::scope(&state, kind, None).await;
+    let mut models = chat_model_entries(&state).await;
+    models.retain(|m| scope.allows_model(m));
+    Json(ChatModelsResponse { models })
+}
+
+/// Every chat model this peer can reach, wherever it runs.
+pub async fn chat_model_entries(state: &ProxyState) -> Vec<crate::chat_models::ChatModelEntry> {
     let cfg = state.client_config.read().await.clone();
     let (local_models, network_models, clusters, swarms) = {
         let app = state.shared_state.lock().await;
@@ -1732,6 +1853,9 @@ async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResp
         crate::chat_models::build_chat_models(&local_models, &network_models, &servers);
 
     for entry in &mut models {
+        if let Some(server) = llm_servers.iter().find(|s| Some(&s.id) == entry.server_id.as_ref()) {
+            entry.cloud = crate::agent_harness::policy::endpoint_is_cloud(&server.url);
+        }
         if entry.source_kind == "cluster" {
             if let Some(c) = clusters.iter().find(|c| c.cluster_id == entry.source_label) {
                 if let Some(name) = c.name.as_deref().filter(|n| !n.is_empty()) {
@@ -1747,7 +1871,7 @@ async fn get_chat_models(State(state): State<ProxyState>) -> Json<ChatModelsResp
         }
     }
 
-    Json(ChatModelsResponse { models })
+    models
 }
 
 #[derive(Serialize)]
@@ -1831,7 +1955,7 @@ fn auto_chat_title(messages: &[crate::tx_db::ChatMessage], current: &str) -> Str
     };
     let trimmed = first_user.content.trim();
     if trimmed.is_empty() {
-        return "New chat".to_string();
+        return first_user.attachments.first().map_or("New chat".to_string(), |a| a.name.clone());
     }
     let mut title: String = trimmed.chars().take(48).collect();
     if trimmed.chars().count() > 48 {
@@ -2054,6 +2178,11 @@ struct SettingsResponse {
     auto_approve_run_model_request: bool,
     auto_approve_inference_connections: bool,
     allow_unattested_peers: bool,
+    web_search_enabled: bool,
+    /// The user set an Exa key. The key itself is never sent back.
+    web_search_key_set: bool,
+    /// False when "Where it runs" keeps text off cloud services, which also stops searches.
+    web_search_allowed: bool,
     ollama_tls_insecure: bool,
     default_num_predict: Option<u64>,
     default_num_ctx: Option<u64>,
@@ -2072,6 +2201,9 @@ struct SettingsUpdateBody {
     auto_approve_run_model_request: Option<bool>,
     auto_approve_inference_connections: Option<bool>,
     allow_unattested_peers: Option<bool>,
+    web_search_enabled: Option<bool>,
+    /// Exa key; an empty string removes it.
+    web_search_key: Option<String>,
     ollama_tls_insecure: Option<bool>,
     default_num_predict: Option<Option<u64>>,
     default_num_ctx: Option<Option<u64>>,
@@ -2086,11 +2218,16 @@ struct SettingsUpdateBody {
 }
 
 async fn get_settings(State(state): State<ProxyState>) -> Json<SettingsResponse> {
+    let web_search_allowed = crate::web_search::allowed(&state).await;
+    let web_search_key_set = state.tx_store.has_server_api_key(crate::web_search::KEY_ID).await.unwrap_or(false);
     let cfg = state.client_config.read().await;
     Json(SettingsResponse {
         auto_approve_run_model_request: cfg.auto_approve_run_model_request,
         auto_approve_inference_connections: cfg.auto_approve_inference_connections,
         allow_unattested_peers: cfg.allow_unattested_peers,
+        web_search_enabled: cfg.web_search_enabled,
+        web_search_key_set,
+        web_search_allowed,
         ollama_tls_insecure: cfg.ollama_tls_insecure,
         default_num_predict: cfg.default_num_predict,
         default_num_ctx: cfg.default_num_ctx,
@@ -2118,6 +2255,18 @@ async fn put_settings(
     }
     if let Some(v) = body.allow_unattested_peers {
         cfg.allow_unattested_peers = v;
+    }
+    if let Some(v) = body.web_search_enabled {
+        cfg.web_search_enabled = v;
+    }
+    if let Some(key) = body.web_search_key.as_deref().map(str::trim) {
+        let id = crate::web_search::KEY_ID;
+        let internal = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        state.tx_store.delete_server_api_key(id).await.map_err(internal)?;
+        if !key.is_empty() {
+            let (peer, service) = (cfg.peer_id.as_deref(), cfg.service_id.as_deref());
+            state.tx_store.put_server_api_key(id, key, peer, service).await.map_err(internal)?;
+        }
     }
     let tls_changed = if let Some(v) = body.ollama_tls_insecure {
         let changed = cfg.ollama_tls_insecure != v;
@@ -2164,23 +2313,7 @@ async fn put_settings(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
-    let cfg = state.client_config.read().await;
-    Ok(Json(SettingsResponse {
-        auto_approve_run_model_request: cfg.auto_approve_run_model_request,
-        auto_approve_inference_connections: cfg.auto_approve_inference_connections,
-        allow_unattested_peers: cfg.allow_unattested_peers,
-        ollama_tls_insecure: cfg.ollama_tls_insecure,
-        default_num_predict: cfg.default_num_predict,
-        default_num_ctx: cfg.default_num_ctx,
-        default_schedule_enabled: cfg.default_schedule_enabled,
-        default_schedule_start: cfg.default_schedule_start.clone(),
-        default_schedule_end: cfg.default_schedule_end.clone(),
-        gpu_thermal_guard_enabled: cfg.gpu_thermal_guard_enabled,
-        gpu_thermal_threshold_c: cfg.gpu_thermal_threshold_c,
-        gpu_thermal_duration_secs: cfg.gpu_thermal_duration_secs,
-        gpu_thermal_cooldown_c: cfg.gpu_thermal_cooldown_c,
-        gpu_thermal_auto_resume: cfg.gpu_thermal_auto_resume,
-    }))
+    Ok(get_settings(State(state)).await)
 }
 
 #[derive(Deserialize)]

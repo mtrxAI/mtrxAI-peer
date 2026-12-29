@@ -136,7 +136,10 @@ pub fn build_ollama_http_client(insecure_tls: bool) -> anyhow::Result<reqwest::C
         .timeout(std::time::Duration::from_secs(ollama_http_timeout_secs()))
         .connect_timeout(std::time::Duration::from_secs(
             DEFAULT_HTTP_CONNECT_TIMEOUT_SECS,
-        ));
+        ))
+        // llama.cpp and others close an idle connection after 5 s: never send a request on one
+        // that the server is about to close.
+        .pool_idle_timeout(std::time::Duration::from_secs(4));
     if insecure_tls {
         builder = builder.danger_accept_invalid_certs(true);
     }

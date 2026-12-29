@@ -1,4 +1,5 @@
 // Shapes returned by the peer's /api/client/* endpoints (see peer/src/api, peer/src/shared.rs).
+import type { ChatAttachment } from './files';
 // Unknown or optional fields are typed loosely on purpose: the UI must tolerate older peers.
 
 export type NetworkMode = 'cluster' | 'swarm' | 'both';
@@ -15,7 +16,16 @@ export interface SetupState {
 
 export interface LobbyConfig { peer_registration: 'open' | 'invitation' | 'invite_only' | 'register' | string; }
 
-export interface PublicCluster { cluster_id?: string; name: string; continent?: string; }
+/** The service that created a cluster. */
+export interface ClusterCreator { service_id: string; service_name: string; }
+
+export interface PublicCluster {
+  cluster_id?: string;
+  name: string;
+  visibility?: string;
+  required_attestation_flags?: number;
+  created_by?: ClusterCreator;
+}
 
 export interface ClusterMembership {
   cluster_id: string;
@@ -65,6 +75,10 @@ export interface ClusterStatus {
   schedule_inside_window: boolean;
   thermal_paused: boolean;
   last_error?: string;
+  required_attestation_flags?: number;
+  created_by?: ClusterCreator;
+  /** Created by this peer's service, which may change its rules. */
+  owned?: boolean;
 }
 
 export interface SwarmStatus {
@@ -81,6 +95,7 @@ export interface SwarmStatus {
   schedule_end?: string;
   schedule_inside_window: boolean;
   thermal_paused: boolean;
+  required_attestation_flags?: number;
 }
 
 export interface LlmServer {
@@ -177,6 +192,8 @@ export interface PeerStatus {
   setup_complete: boolean;
   llm_servers: LlmServer[];
   attached_server_count: number;
+  /** Whether the lobby knows the TPM of this computer's icell as genuine. */
+  cell_tpm?: { genuine: boolean; detail: string };
   local_model_collisions: { name: string; skipped_server: string }[];
   local_models: ModelEntry[];
   network_models: ModelEntry[];
@@ -231,7 +248,9 @@ export interface TransactionStats {
 }
 
 export interface ChatModel { name: string; location?: 'local' | 'remote' | string; source_label?: string; source_kind?: string; vision?: boolean; }
-export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; }
+export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; searches?: ChatSearch[]; }
+/** An internet search made for a reply; without `sources` and `error` it is still running. */
+export interface ChatSearch { query: string; sources?: { title: string; url: string }[]; error?: string; }
 export interface ChatSessionSummary { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; message_count: number; }
 export interface ChatSession { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; messages: ChatMessage[]; }
 

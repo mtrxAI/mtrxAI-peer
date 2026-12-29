@@ -7,7 +7,12 @@ use super::runtime::{Engine, ExecutionMode};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const DEFAULT_SANDBOX_IMAGE: &str = "node:22-bookworm";
+/// The latest stable Debian, with long term support until June 2030. The peer adds the usual tools to
+/// it, see `sandbox::prepared_image`.
+pub const DEFAULT_SANDBOX_IMAGE: &str = "debian:13";
+/// Default up to 0.7.0, found in settings saved by those versions.
+const FORMER_DEFAULT_IMAGE: &str = "node:22-bookworm";
+const SETTINGS_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -23,9 +28,20 @@ pub enum ApprovalMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHarnessConfig {
+    /// Which defaults the file was saved with, see [`parse`].
+    #[serde(default = "settings_version")]
+    pub settings_version: u32,
     /// Master switch for the harness on this peer.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Give agents the built-in `mtrxai` MCP server: they can read their configuration and ask for
+    /// changes (add a folder, switch model, ...), each one approved by the user.
+    #[serde(default = "default_true")]
+    pub self_configuration: bool,
+    /// Find saved preferences by meaning, with an embedding model of an attached server (see
+    /// [`super::preferences`]). Off: they are plain text, matched by their words.
+    #[serde(default)]
+    pub preference_embeddings: bool,
     /// Container engine to use: `auto` (Docker, then Podman, then nerdctl), or a specific one.
     #[serde(default)]
     pub container_engine: Engine,
@@ -34,9 +50,18 @@ pub struct AgentHarnessConfig {
     #[serde(default = "default_docker_bin")]
     pub docker_bin: String,
     /// Where new sessions run by default: `container` (isolated) or `host` (directly on this
-    /// computer, no isolation).
+    /// computer). Without a container engine new sessions run on the computer, when it is protected.
     #[serde(default)]
     pub default_execution: ExecutionMode,
+    /// Confine sessions that run directly on this computer with what the system offers (see the
+    /// `agent-sandbox` crate): agents only reach their folders and the installed programs, never
+    /// the user's other files or this peer's approvals and settings. No effect on phones.
+    #[serde(default = "default_true")]
+    pub protect_computer: bool,
+    /// Repositories that confined agents may use with the user's own Git access, like
+    /// `github.com/owner/name` or `github.com/owner/*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub git_repositories: Vec<String>,
     /// Let paired devices (phones) start sessions that run directly on this computer.
     #[serde(default)]
     pub allow_host_for_remote: bool,
@@ -78,10 +103,16 @@ pub struct AgentHarnessConfig {
     /// Devices (e.g. phones) allowed to drive this peer's agents over P2P.
     #[serde(default)]
     pub paired_devices: Vec<PairedDevice>,
+    /// Keeps this computer from suspending while agents or paired devices need it.
+    #[serde(default)]
+    pub keep_awake: super::keep_awake::KeepAwakeConfig,
     /// Remote peers (e.g. the user's desktop) this peer can drive.
     #[serde(default)]
     pub remotes: Vec<RemotePeer>,
-    /// libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
+    /// Use the lobby's relay so that paired devices reach each other from different networks.
+    #[serde(default = "default_true")]
+    pub lobby_relay: bool,
+    /// More libp2p circuit relays for the device link (`/ip4/…/tcp/…/p2p/<relay id>`), used when the
     /// devices cannot reach each other directly.
     #[serde(default)]
     pub relay_addrs: Vec<String>,
@@ -90,6 +121,9 @@ pub struct AgentHarnessConfig {
     /// Camera vision: object detection, OCR and image questions.
     #[serde(default)]
     pub vision: VisionConfig,
+    /// Where camera, voice and text may be processed, and what this peer offers to others.
+    #[serde(default)]
+    pub inference: super::policy::InferencePolicy,
     /// MCP servers offered to agent sessions.
     #[serde(default)]
     pub mcp_servers: Vec<super::mcp::McpServerConfig>,
@@ -109,6 +143,11 @@ impl AgentHarnessConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| data_dir().join("skills"))
     }
+
+    pub fn model_profile(&self, id: &str) -> Result<super::multi_model::MultiModelProfile, String> {
+        let found = self.multi_model_profiles.iter().find(|p| p.id == id).cloned();
+        found.ok_or_else(|| format!("unknown multi-model profile '{id}'"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +165,9 @@ pub struct PairedDevice {
     /// Device-link identity bound on first use; later calls must come from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_peer_id: Option<String>,
+    /// Set by the owner on this computer: lets the device approve changes that reach beyond a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_pin: Option<super::approval::ApprovalPin>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +283,10 @@ pub struct VisionConfig {
     /// Fall back to paired remotes (e.g. the desktop) when this peer cannot serve a request.
     #[serde(default = "default_true")]
     pub use_paired_remotes: bool,
+    /// `remote_id` of the paired remote that handles every camera request of this device, with no
+    /// fallback. Empty: this peer first, then any paired remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_on_remote: Option<String>,
 }
 
 impl Default for VisionConfig {
@@ -288,6 +334,9 @@ fn default_true() -> bool {
 }
 fn default_docker_bin() -> String {
     std::env::var("MTRXAI_AGENT_DOCKER_BIN").unwrap_or_else(|_| "docker".to_string())
+}
+fn settings_version() -> u32 {
+    SETTINGS_VERSION
 }
 fn default_image() -> String {
     std::env::var("MTRXAI_AGENT_IMAGE").unwrap_or_else(|_| DEFAULT_SANDBOX_IMAGE.to_string())
@@ -339,19 +388,52 @@ pub fn sessions_dir() -> PathBuf {
     data_dir().join("agent_sessions")
 }
 
-/// Scratch folders of host sessions started without a folder.
+/// What single agents remember, one file each.
+pub fn memory_dir() -> PathBuf {
+    data_dir().join("agent_memory")
+}
+
+/// Files of this peer that agents must never see, wherever they are. Most of them live in
+/// [`data_dir`], which is closed as a whole when it is a folder of its own.
+pub fn secret_files() -> Vec<PathBuf> {
+    let client = PathBuf::from(crate::client_config::client_config_path());
+    let beside_client = ["peer_config.json", "sealed_cell_pins.json"].map(|f| client.with_file_name(f));
+    let mut out = vec![config_path(), sessions_dir(), memory_dir(), data_dir().join("agent_schedules.json"), data_dir().join("agent_link.key")];
+    out.extend(beside_client);
+    out.push(client);
+    out.push(PathBuf::from(crate::tx_db::TX_DB_PATH));
+    out
+}
+
+/// Folder for agent files on this computer: scratch folders of host sessions started without a
+/// folder and, where containers do not exist (phones), every folder agents may use.
 pub fn workspaces_dir() -> PathBuf {
     data_dir().join("agent_workspaces")
 }
 
 pub fn load() -> AgentHarnessConfig {
     match std::fs::read_to_string(config_path()) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+        Ok(s) => parse(&s).unwrap_or_else(|e| {
             eprintln!("⚠️  agent_harness.json is invalid ({e}); using defaults");
             AgentHarnessConfig::default()
         }),
         Err(_) => AgentHarnessConfig::default(),
     }
+}
+
+fn parse(s: &str) -> serde_json::Result<AgentHarnessConfig> {
+    let raw: serde_json::Value = serde_json::from_str(s)?;
+    let has_policy = raw.get("inference").is_some();
+    let old_defaults = raw.get("settings_version").is_none();
+    let mut cfg: AgentHarnessConfig = serde_json::from_value(raw)?;
+    if !has_policy {
+        super::policy::migrate(&mut cfg);
+    }
+    // Every saved file holds the default image of its time, chosen by nobody.
+    if old_defaults && cfg.default_image == FORMER_DEFAULT_IMAGE {
+        cfg.default_image = default_image();
+    }
+    Ok(cfg)
 }
 
 pub fn save(cfg: &AgentHarnessConfig) -> std::io::Result<()> {
@@ -397,6 +479,27 @@ mod tests {
         assert!(cfg.vision.enabled && cfg.vision.use_paired_remotes);
         assert!(!cfg.vision.endpoint.is_configured());
         assert_eq!(cfg.vision.detect_model, "rfdetr-nano-int8");
+    }
+
+    #[test]
+    fn older_files_get_a_policy_once() {
+        let old = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}}"#;
+        let cfg = parse(old).unwrap();
+        assert!(cfg.inference.voice.cloud && !cfg.inference.camera.cloud);
+        // A saved choice is never overridden.
+        let saved = r#"{"speech": {"stt": {"url": "https://api.openai.com/v1"}}, "inference": {}}"#;
+        assert!(!parse(saved).unwrap().inference.voice.cloud);
+    }
+
+    #[test]
+    fn the_former_default_image_is_replaced_once() {
+        let image = |s: &str| parse(s).unwrap().default_image;
+        assert_eq!(image(r#"{"default_image": "node:22-bookworm"}"#), DEFAULT_SANDBOX_IMAGE);
+        assert_eq!(image(r#"{"default_image": "python:3.12"}"#), "python:3.12");
+        // Chosen later on purpose.
+        let mut cfg = AgentHarnessConfig::default();
+        cfg.default_image = FORMER_DEFAULT_IMAGE.into();
+        assert_eq!(image(&serde_json::to_string(&cfg).unwrap()), FORMER_DEFAULT_IMAGE);
     }
 
     #[test]

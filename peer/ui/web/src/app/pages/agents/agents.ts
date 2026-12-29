@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, OnInit, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, afterRenderEffect, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { DomSanitizer } from '@angular/platform-browser';
@@ -24,8 +24,12 @@ import {
 import { NewSessionDialog } from './new-session-dialog';
 import { ProjectDialog } from './project-dialog';
 import { AgentProject, ProjectsStore, UNSORTED } from './projects';
+import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
+import { ModelPicker } from '../chat/model-picker';
+import { PortsDialog, parsePort } from './ports-editor';
 import { MarkdownPipe } from '../../shared/markdown';
+import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { EmptyState } from '../../shared/empty-state';
 import { Pill } from '../../shared/pill';
 import { PageHeader } from '../../shared/page-header';
@@ -36,7 +40,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, FileChips, FileDrop, ModelPicker],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -46,12 +50,13 @@ export class AgentsPage implements OnInit, OnDestroy {
   private notify = inject(Notify);
   private san = inject(DomSanitizer);
   readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
+  private readonly todoList = viewChild<ElementRef<HTMLElement>>('todoList');
   readonly projects = inject(ProjectsStore);
   readonly UNSORTED = UNSORTED;
   /** Top level: 0 = projects, 1 = devices. Inside a project: 0 = sessions, 1 = schedules. */
   readonly topTab = signal(0);
   readonly projTab = signal(0);
-  readonly input = signal('');
+  readonly input = this.state.input;
   readonly showTodos = signal(true);
   readonly showPlan = signal(true);
   readonly selectedTask = signal<string | null>(null);
@@ -115,12 +120,24 @@ export class AgentsPage implements OnInit, OnDestroy {
   });
   readonly doneTodos = computed(() => this.state.todos().filter((t) => t.status === 'completed').length);
 
+  constructor() {
+    // A long list scrolls: keep the task being worked on, or else the next one, in view.
+    afterRenderEffect(() => {
+      const todos = this.state.todos();
+      const ul = this.todoList()?.nativeElement;
+      if (!ul) return;
+      const active = todos.findIndex((t) => t.status === 'in_progress');
+      const at = active >= 0 ? active : todos.findIndex((t) => t.status !== 'completed');
+      const li = ul.children[at < 0 ? todos.length - 1 : at] as HTMLElement | undefined;
+      if (li) ul.scrollTop = li.offsetTop - (ul.clientHeight - li.offsetHeight) / 2;
+    });
+  }
+
   async ngOnInit() {
     this.state.onEvent = () => this.autoScroll();
     await this.state.init();
     this.state.setActive(true);
     await this.state.refresh();
-    if (this.state.mobile && !this.state.remotes().length && !this.projects.openId()) this.onTopTab(1);
   }
 
   ngOnDestroy() {
@@ -159,7 +176,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     void (async () => {
       if (!this.state.models().length) await this.state.loadModels();
       this.sched.model ||= this.state.info()?.default_model || this.state.models()[0] || '';
-      this.schedMounts[0].host ||= this.state.info()?.allowed_mount_roots?.[0] ?? '';
+      this.schedMounts[0].host ||= this.state.firstMount().host;
     })();
   }
 
@@ -188,10 +205,10 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
   approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
   folderText(p: AgentProject) {
-    return p.mounts.map((m) => m.host + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
+    return p.mounts.map((m) => this.state.folderLabel(m.host) + (m.mode === 'ro' ? ' (ro)' : '')).join('  ') || 'No folders';
   }
   projSummary(p: AgentProject) {
-    const folders = p.mounts.map((m) => m.host.split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
+    const folders = p.mounts.map((m) => this.state.folderLabel(m.host).split('/').filter(Boolean).pop() + (m.mode === 'ro' ? ' (read-only)' : '')).join(', ');
     return [this.modelLabel(p), folders || 'no folders', p.network === 'none' ? 'no network' : ''].filter(Boolean).join(' · ');
   }
 
@@ -227,15 +244,17 @@ export class AgentsPage implements OnInit, OnDestroy {
 
   async remove(s: SessionMeta, ev?: Event) {
     ev?.stopPropagation();
-    if (!(await this.notify.confirm({ title: 'Delete this session?', message: 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
+    if (!(await this.notify.confirm({ title: 'Delete this session?', message: this.state.onDevice() ? 'Files in its folders stay on the phone.' : this.state.info()?.project_sandbox ? 'Its sandbox is removed too, unless other sessions use it. Files in mounted folders stay.' : 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
     await this.notify.run(() => this.state.deleteSession(s.id), 'Session deleted');
   }
 
   async send() {
     const t = this.input().trim();
-    if (!t) return;
+    if ((!t && !this.state.files().length) || this.state.uploading()) return;
     if (await this.notify.run(() => this.state.send(t))) this.input.set('');
   }
+
+  attach(files: File[]) { void this.notify.run(async () => this.state.addFiles(files)); }
 
   onKey(ev: KeyboardEvent) {
     if (ev.key === 'Enter' && !ev.shiftKey && !this.state.mobile && !ev.isComposing) { ev.preventDefault(); void this.send(); }
@@ -320,6 +339,37 @@ export class AgentsPage implements OnInit, OnDestroy {
     await this.notify.run(() => this.state.deleteSchedule(t));
   }
 
+  /** Ports of a session as the user opens them. */
+  ports(s: SessionMeta) {
+    return (s.ports ?? []).map(parsePort).map((p) => {
+      const at = `localhost:${p.outside || p.inside}`;
+      const inside = s.execution !== 'host' && p.outside ? ` → ${p.inside}` : '';
+      return p.protocol === 'tcp'
+        ? { text: at + inside, url: this.state.isRemote() ? '' : 'http://' + at }
+        : { text: `${at} (UDP)${inside}`, url: '' };
+    });
+  }
+
+  editPorts(s: SessionMeta) { this.dialog.open(PortsDialog, { data: s, width: '560px', maxWidth: '95vw' }); }
+
+  async toggleProtection() {
+    const off = !this.state.current()?.unprotected;
+    if (off && !(await this.notify.confirm({
+      title: 'Switch the protection off for this session?',
+      message: 'Its commands will be able to read and change all your files, and to approve their own requests. Other sessions stay protected.',
+      confirm: 'Switch off', danger: true,
+    }))) return;
+    await this.notify.run(() => this.state.setProtection(!off), off ? 'This session runs without protection' : 'This session is protected again');
+  }
+
+  async switchModel(choice: { model: string } | { multi_model: string }) {
+    const cur = this.state.current()!;
+    if ('model' in choice ? !cur.multi_model && cur.model === choice.model : cur.multi_model?.id === choice.multi_model) return;
+    // Work under way goes on: one model hands over at its next step, a plan is finished first.
+    const later = cur.multi_model || 'multi_model' in choice ? 'It starts with your next message' : 'The agent switches at its next step';
+    await this.notify.run(() => this.state.setModel(choice), this.state.busy() ? later : undefined);
+  }
+
   async runSchedule(t: Schedule) {
     await this.notify.run(() => this.state.runSchedule(t));
   }
@@ -337,6 +387,32 @@ export class AgentsPage implements OnInit, OnDestroy {
         this.pairQr.set(qr.createDataURL(4, 8));
       } catch { this.pairQr.set(''); }
     } catch (e) { this.pairMsg.set(errMsg(e)); }
+  }
+
+  readonly pinFor = signal<string | null>(null);
+  newPin = '';
+
+  relayLabel(): string {
+    const relay = this.state.relay();
+    if (relay === 'ready') return 'Paired devices reach this computer from any network.';
+    if (relay === 'connecting') return 'Connecting to the relay. Until then paired devices reach this computer only from the same network.';
+    return 'No relay in use: paired devices reach this computer only from the same network.';
+  }
+
+  approvalsLabel(a?: string): string {
+    if (a === 'on') return 'May approve changes to this peer, with its PIN.';
+    if (a === 'locked') return 'Too many wrong PINs: approving changes to this peer is blocked.';
+    return 'Changes to this peer that agents ask for can only be approved here.';
+  }
+
+  editPin(id: string | null) { this.newPin = ''; this.pinFor.set(id); }
+
+  async savePin(id: string) {
+    if (await this.notify.run(() => this.state.setApprovalPin(id, this.newPin), 'Approval PIN saved. Enter it on the device when it approves a change.')) this.editPin(null);
+  }
+
+  async removePin(id: string) {
+    await this.notify.run(() => this.state.setApprovalPin(id, null), 'Changes to this peer can now only be approved here');
   }
 
   async revoke(id: string) {

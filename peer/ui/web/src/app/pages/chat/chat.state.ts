@@ -1,6 +1,10 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { del, enc, errorText, get, post, put } from '../../core/api';
-import { ChatMessage, ChatModel, ChatSession, ChatSessionSummary } from '../../core/types';
+import { ChatAttachment, shrinkImage } from '../../core/files';
+import { ChatMessage, ChatSearch, ChatModel, ChatSession, ChatSessionSummary } from '../../core/types';
+
+/** Members of a swarm take requests of up to 512 KB; pictures get this much of it (as base64). */
+const NETWORK_IMAGE_CHARS = 340_000;
 
 /** Chat state lives at app level so a reply keeps streaming while you look at other pages. */
 @Injectable({ providedIn: 'root' })
@@ -15,9 +19,18 @@ export class ChatState {
   readonly error = signal('');
   readonly loadingModels = signal(false);
   readonly loaded = signal(false);
+  /** The chosen model cannot use tools, so the last reply was written without internet search. */
+  readonly noSearch = signal(false);
+  /** Files of the message being written. */
+  readonly files = signal<ChatAttachment[]>([]);
   private abort: AbortController | null = null;
 
   readonly selectedModel = computed(() => this.models().find((m) => m.name === this.model()) ?? null);
+  /** Why the attached files cannot go to the chosen model. */
+  readonly filesProblem = computed(() => {
+    const m = this.selectedModel();
+    return m?.vision === false && this.files().some((f) => f.image) ? `${m.name} cannot see images. Choose a model marked "vision" or remove the image.` : '';
+  });
 
   async init(compact: boolean) {
     await Promise.all([this.loadModels(), this.loadSessions()]);
@@ -77,6 +90,7 @@ export class ChatState {
   }
 
   private apply(s: ChatSession) {
+    this.noSearch.set(false);
     this.sessionId.set(s.id);
     this.title.set(s.title || 'New chat');
     this.messages.set(s.messages ?? []);
@@ -110,7 +124,7 @@ export class ChatState {
     try {
       const s = await put<ChatSession>('/api/client/chat/sessions/' + enc(id), {
         title: this.title() || 'New chat', model: this.model() || '',
-        messages: this.messages().map((m) => ({ role: m.role, content: m.content || '' })),
+        messages: this.messages().map((m) => ({ role: m.role, content: m.content || '', attachments: m.attachments?.length ? m.attachments : undefined, searches: m.searches?.length ? m.searches : undefined })),
       });
       this.title.set(s.title || this.title());
       await this.loadSessions();
@@ -125,14 +139,42 @@ export class ChatState {
     this.streaming.set(false);
   }
 
+  /** Messages as the model gets them: text of the files before the question, pictures beside it. */
+  private async wire(list: ChatMessage[]) {
+    const m = this.selectedModel();
+    const network = ['cluster', 'swarm', 'network'].includes(m?.source_kind ?? '');
+    let room = network ? NETWORK_IMAGE_CHARS : Infinity;
+    const out: { role: string; content: string; images?: string[] }[] = [];
+    for (const msg of list.slice().reverse()) {
+      const images: string[] = [];
+      const parts: string[] = [];
+      const pictures = (msg.attachments ?? []).filter((a) => a.image).length;
+      const share = room / Math.max(1, pictures);
+      for (const a of msg.attachments ?? []) {
+        if (a.text) parts.push(`<file name="${a.name.replace(/"/g, "'")}">\n${a.text}\n</file>`);
+        if (!a.image) continue;
+        let url: string | null = m?.vision === false ? null : a.image;
+        if (url && url.length > share) url = share < 40_000 ? null : await shrinkImage(await (await fetch(url)).blob(), a.name, share);
+        if (url) { room -= url.length; images.push(url.slice(url.indexOf(',') + 1)); }
+        else parts.push(`[The image ${a.name} is not included here]`);
+      }
+      if (msg.content) parts.push(msg.content);
+      out.unshift({ role: msg.role, content: parts.join('\n\n'), ...(images.length ? { images } : {}) });
+    }
+    return out;
+  }
+
   /** Streams Ollama-style NDJSON from /api/client/chat (same contract as the previous UI). */
   async send(text: string, onDelta?: () => void) {
     text = text.trim();
-    if (!text || this.streaming()) return;
+    const attachments = this.files();
+    if ((!text && !attachments.length) || this.streaming() || this.filesProblem()) return;
     if (!this.sessionId()) await this.create();
     if (!this.model()) { this.error.set('Pick a model first.'); return; }
     this.error.set('');
-    const history = [...this.messages(), { role: 'user', content: text }];
+    this.files.set([]);
+    this.noSearch.set(false);
+    const history: ChatMessage[] = [...this.messages(), { role: 'user', content: text, ...(attachments.length ? { attachments } : {}) }];
     this.messages.set([...history, { role: 'assistant', content: '' }]);
     const abort = new AbortController();
     this.abort = abort;
@@ -146,10 +188,15 @@ export class ChatState {
       });
       onDelta?.();
     };
+    const searches: ChatSearch[] = [];
+    const showSearches = () => {
+      this.messages.update((list) => [...list.slice(0, -1), { ...list[list.length - 1], searches: searches.slice() }]);
+      onDelta?.();
+    };
     try {
       const r = await fetch('/api/client/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
-        body: JSON.stringify({ model: this.model(), messages: history, stream: true }),
+        body: JSON.stringify({ model: this.model(), messages: await this.wire(history), stream: true, web_search: true }),
       });
       if (!r.ok) throw new Error(errorText(await r.text(), 'Chat failed (' + r.status + ')'));
       const reader = r.body?.getReader();
@@ -166,6 +213,12 @@ export class ChatState {
         let chunk: any;
         try { chunk = JSON.parse(t); } catch { return; }
         if (chunk?.error) throw new Error(typeof chunk.error === 'string' ? chunk.error : JSON.stringify(chunk.error));
+        const w = chunk?.web_search;
+        if (w?.state === 'unsupported') this.noSearch.set(true);
+        else if (w) {
+          searches[w.id] = { query: w.query, ...(w.state === 'done' ? { sources: w.sources ?? [] } : {}), ...(w.state === 'failed' ? { error: w.error || 'Failed' } : {}) };
+          showSearches();
+        }
         const delta = chunk?.message?.content;
         if (typeof delta === 'string' && delta) append(delta);
       };
@@ -185,6 +238,11 @@ export class ChatState {
         if (list.length && list[list.length - 1].role === 'assistant' && !list[list.length - 1].content) this.messages.set(list.slice(0, -1));
       }
     } finally {
+      const cut = searches.findIndex((s) => !s.sources && !s.error);
+      if (cut >= 0 && this.messages().at(-1)?.role === 'assistant') {
+        searches[cut] = { query: searches[cut].query, error: 'Stopped' };
+        showSearches();
+      }
       this.streaming.set(false);
       this.abort = null;
       await this.persist();

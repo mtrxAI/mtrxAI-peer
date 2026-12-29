@@ -45,9 +45,36 @@
                 <mat-slide-toggle [checked]="s.auto_approve_inference_connections" (change)="toggle('auto_approve_inference_connections', $event.checked)" aria-label="Accept inference connections" />
               </div>
               <div class="setting">
-                <div><div>Allow unattested peers</div><div class="small muted">Serve peers whose build could not be verified. Clusters may still require attestation.</div></div>
+                <div><div>Allow unattested peers</div><div class="small muted">Use and serve peers whose build could not be verified. Only counts in clusters and swarms that do not require attestation themselves.</div></div>
                 <mat-slide-toggle [checked]="s.allow_unattested_peers" (change)="toggle('allow_unattested_peers', $event.checked)" aria-label="Allow unattested peers" />
               </div>
+            </div>
+          </mat-card>
+
+          <mat-card appearance="outlined" class="panel">
+            <div class="panel-head"><h3>Internet search</h3></div>
+            <div class="panel-body stack">
+              <div class="setting">
+                <div><div>Search the internet in Chat</div><div class="small muted">The model decides when to search. The search words, written by the model from your conversation, and your IP address go to <a href="https://exa.ai" target="_blank" rel="noopener noreferrer" class="link">Exa</a>, which <a href="https://exa.ai/privacy-policy" target="_blank" rel="noopener noreferrer" class="link">may use searches to train its models</a>. The rest of the chat is not sent to it.</div></div>
+                <mat-slide-toggle [checked]="s.web_search_enabled" (change)="toggle('web_search_enabled', $event.checked)" aria-label="Search the internet in Chat" />
+              </div>
+              @if (s.web_search_enabled) {
+                @if (!s.web_search_allowed) {
+                  <div class="note"><mat-icon svgIcon="info" /><span>Searches do not run now, because <a routerLink="." [queryParams]="{ tab: 'where' }" class="link">Where it runs</a> keeps your text off cloud services.</span></div>
+                }
+                @if (s.web_search_key_set) {
+                  <div class="setting">
+                    <div><div>Your Exa key is in use</div><div class="small muted">Searches count on your Exa plan.</div></div>
+                    <button mat-stroked-button type="button" (click)="saveExaKey('')" [disabled]="saving() === 'exa'">Remove</button>
+                  </div>
+                } @else {
+                  <form class="key" (ngSubmit)="saveExaKey(exaKey.trim())">
+                    <mat-form-field><mat-label>Exa key (optional)</mat-label><input matInput type="password" name="exa" [(ngModel)]="exaKey" autocomplete="off" />
+                      <mat-hint>Free without a key, up to a daily limit set by Exa</mat-hint></mat-form-field>
+                    <button mat-stroked-button type="submit" [disabled]="!exaKey.trim() || saving() === 'exa'">Save</button>
+                  </form>
+                }
+              }
             </div>
           </mat-card>
 
@@ -72,6 +99,7 @@
                 </form>
               </div>
             </mat-card>
+            <app-container-runtime />
           }
         }
       </div>
@@ -158,6 +186,14 @@
                   <mat-form-field><mat-label>Max steps per task</mat-label><input matInput type="number" min="1" max="500" name="ms" [(ngModel)]="a.max_steps" /></mat-form-field>
                   <mat-form-field><mat-label>Command timeout</mat-label><input matInput type="number" min="5" max="3600" name="ct" [(ngModel)]="a.command_timeout_secs" /><span matTextSuffix>s</span></mat-form-field>
                 </div>
+                <div class="setting">
+                  <div><div>Agents can ask to change their configuration</div><div class="small muted">Such as adding a folder or switching model. You approve every change, also in sessions that run without asking.</div></div>
+                  <mat-slide-toggle name="sc" [ngModel]="a.self_configuration !== false" (ngModelChange)="a.self_configuration = $event" aria-label="Agents can ask to change their configuration" />
+                </div>
+                <div class="setting">
+                  <div><div>Find saved preferences by meaning</div><div class="small muted">Agents keep your preferences as plain text in each project. With many of them, an embedding model on one of your servers (such as nomic-embed-text) finds the right ones better. Without such a model, similar words are used.</div></div>
+                  <mat-slide-toggle name="pe" [ngModel]="!!a.preference_embeddings" (ngModelChange)="a.preference_embeddings = $event" aria-label="Find saved preferences by meaning" />
+                </div>
                 <mat-form-field><mat-label>Extra instructions for every session</mat-label>
                   <textarea matInput rows="3" name="sp" [(ngModel)]="a.system_prompt_extra"></textarea></mat-form-field>
                 <mat-form-field><mat-label>Skills folder</mat-label><input matInput name="sk" class="mono" [(ngModel)]="a.skills_dir" placeholder="Default: data folder/skills" />
@@ -168,10 +204,26 @@
             <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Sandbox</h3></div>
               <div class="panel-body stack">
-                <div class="row two">
-                  <mat-form-field><mat-label>Container CLI</mat-label><input matInput name="db" class="mono" [(ngModel)]="a.docker_bin" placeholder="docker" /></mat-form-field>
-                  <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" /></mat-form-field>
+                @if (!onPhone()) {
+                <div class="setting">
+                  <div><div>Protect this computer</div>
+                    @if (a.protect_computer === false) {
+                      <div class="small error-text">Off: agents that run without a container can read and change all your files, and approve their own requests.</div>
+                    } @else if (protectionError(); as e) {
+                      <div class="small error-text">Agents cannot run without a container here: {{ e }}.</div>
+                    } @else {
+                      <div class="small muted">Agents that run without a container only reach their folders and the installed programs. Nothing to install or set up. You can also switch it off for a single session or project.</div>
+                    }</div>
+                  <mat-slide-toggle name="pc" [ngModel]="a.protect_computer !== false" (ngModelChange)="a.protect_computer = $event" aria-label="Protect this computer" />
                 </div>
+                @if (a.protect_computer !== false) {
+                <mat-form-field><mat-label>Git repositories agents may use as you</mat-label>
+                  <textarea matInput rows="3" name="gitr" class="mono" [(ngModel)]="gitRepos" placeholder="github.com/me/*"></textarea>
+                  <mat-hint>One per line, or a whole account with /*. Agents ask when they need another one, and never see your keys or passwords. Public ones always work.</mat-hint></mat-form-field>
+                }
+                }
+                <mat-form-field><mat-label>OCI runtime</mat-label><input matInput name="rt" class="mono" [(ngModel)]="a.docker_runtime" placeholder="default (e.g. runsc)" />
+                  <mat-hint>To choose between Docker, Podman and others, see Container runtime in the General tab.</mat-hint></mat-form-field>
                 <mat-form-field><mat-label>Image</mat-label><input matInput name="im" class="mono" [(ngModel)]="a.default_image" /></mat-form-field>
                 <div class="row three">
                   <mat-form-field><mat-label>Memory</mat-label><input matInput name="mem" class="mono" [(ngModel)]="a.memory_limit" /></mat-form-field>
@@ -201,11 +253,15 @@
             </mat-card>
 
             <mat-card appearance="outlined" class="panel">
-              <div class="panel-head"><h3>Device link relays</h3></div>
+              <div class="panel-head"><h3>Reach paired devices from other networks</h3></div>
               <div class="panel-body">
-                <mat-form-field class="full"><mat-label>Relay addresses</mat-label>
+                <div class="setting">
+                  <div><div>Use the mtrxAI relay</div><div class="small muted">Lets your paired phone and this computer find each other when they are not on the same Wi-Fi. The relay passes on encrypted data it cannot read. It is contacted only once a device is paired.</div></div>
+                  <mat-slide-toggle name="lr" [ngModel]="a.lobby_relay !== false" (ngModelChange)="a.lobby_relay = $event" aria-label="Use the mtrxAI relay" />
+                </div>
+                <mat-form-field class="full"><mat-label>Your own relays</mat-label>
                   <textarea matInput rows="4" name="relays" class="mono" [(ngModel)]="relays" placeholder="/ip4/1.2.3.4/tcp/4021/p2p/12D3Koo…"></textarea>
-                  <mat-hint>Used when your phone and this computer cannot reach each other directly. One per line.</mat-hint></mat-form-field>
+                  <mat-hint>Optional, used in addition. One address per line.</mat-hint></mat-form-field>
               </div>
             </mat-card>
 
@@ -223,6 +279,9 @@
         </form>
       } @else if (!agentError()) { <mat-progress-bar mode="indeterminate" aria-label="Loading" /> }
     }
+
+    <!-- ======================================================== WHERE IT RUNS -->
+    @case ('where') { <app-where-it-runs /> }
 
     <!-- ======================================================== VOICE -->
     @case ('voice') {
@@ -258,10 +317,7 @@
                 <div><div>Use paired devices</div><div class="small muted">When no voice server is set here, use the one on your paired computer.</div></div>
                 <mat-slide-toggle name="upr" [(ngModel)]="a.speech.use_paired_remotes" aria-label="Use paired devices for voice" />
               </div>
-              <div class="setting">
-                <div><div>Share with my swarms</div><div class="small muted">Swarm members may use your voice servers, like they use your models.</div></div>
-                <mat-slide-toggle name="sws" [(ngModel)]="a.speech.share_with_swarm" aria-label="Share voice servers with swarms" />
-              </div>
+              <p class="small muted hint-p">Clusters, swarms and cloud services for voice, and offering your voice servers to others: <a routerLink="." [queryParams]="{ tab: 'where' }" class="link">Where it runs</a>.</p>
             </div>
           </mat-card>
           <div class="savebar"><button mat-flat-button type="submit" [disabled]="saving() === 'voice'"><mat-icon svgIcon="save" /> Save voice settings</button></div>

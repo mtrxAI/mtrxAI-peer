@@ -204,13 +204,6 @@ async fn send_proxy_response_chunk(
     Ok(())
 }
 
-fn peer_connection_allowed(allow_unattested_peers: bool, peer_flags: u64) -> bool {
-    if allow_unattested_peers {
-        return true;
-    }
-    (peer_flags & mtrxai_attestation::ATTESTATION_MTRXAI_BUILD) != 0
-}
-
 /// Messages sent over the WebRTC data channel for remote LLM chat protocol
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -373,7 +366,7 @@ async fn execute_model_start_task(
     >,
     shared_state: SharedState,
     proxy_state: Arc<crate::llm_proxy::ProxyState>,
-    _cluster_id: String,
+    cluster_id: String,
     _gpu_probe: GpuProbeMode,
     req_id: &str,
     model: &str,
@@ -439,9 +432,12 @@ async fn execute_model_start_task(
             collisions: Vec::new(),
         };
         let cfg = proxy_state.client_config.read().await;
-        let (advertised_models, _) =
+        let (mut advertised_models, _) =
             crate::llm_registry::filter_models_for_cluster_advertisement(&merged, &cfg);
         drop(cfg);
+        let net = crate::agent_harness::policy::NetworkRef::Cluster(cluster_id.to_string());
+        advertised_models
+            .extend(crate::agent_harness::policy::advertised_tasks(&proxy_state, &net).await);
 
         let mut state = shared_state.lock().await;
         state.local_models = snapshot.model_names.clone();
@@ -660,6 +656,33 @@ impl WebRTCManager {
             .unwrap_or(false)
     }
 
+    async fn rules(&self) -> crate::attestation_rules::Rules {
+        let cfg = self.proxy_state.client_config.read().await;
+        crate::attestation_rules::cluster_rules(&cfg, &self.cluster_id)
+    }
+
+    /// Attestation flags the lobby last gave for a peer.
+    async fn known_flags(&self, peer_id: &str) -> u64 {
+        self.peer_attestation_hints
+            .lock()
+            .await
+            .get(peer_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Close sessions with peers the current rules no longer accept.
+    async fn close_refused_sessions(&self) {
+        let rules = self.rules().await;
+        let peers: Vec<String> = self.peers.lock().await.keys().cloned().collect();
+        for peer in peers {
+            if !rules.accepts_peer(self.known_flags(&peer).await) {
+                println!("🛡️ Closing session with '{peer}': it is not attested");
+                self.close_peer_connection(&peer).await;
+            }
+        }
+    }
+
     async fn close_peer_connection(&self, peer_id: &str) {
         self.negotiating_peers.lock().await.remove(peer_id);
         let ps_arc = {
@@ -825,6 +848,9 @@ impl WebRTCManager {
                     } else {
                         prev_errors.get(&r.cluster_id).cloned().flatten()
                     },
+                    required_attestation_flags: r.required_attestation_flags.unwrap_or(0),
+                    created_by: r.created_by.clone(),
+                    owned: crate::client_config::owns_cluster(&cfg, &r),
                 }
             })
             .collect();
@@ -832,10 +858,9 @@ impl WebRTCManager {
         let mut state = self.shared_state.lock().await;
         state.clusters = statuses;
         for cluster in &mut state.clusters {
-            cluster.network_models = models_by_cluster
-                .get(&cluster.cluster_id)
-                .cloned()
-                .unwrap_or_default();
+            cluster.network_models = crate::agent_harness::policy::chat_models_of(
+                models_by_cluster.get(&cluster.cluster_id),
+            );
         }
     }
 
@@ -925,7 +950,13 @@ impl WebRTCManager {
             return Ok(());
         }
 
-        if self.proxy_state.llm_registry.inner.attached_count().await == 0 {
+        let tasks = crate::agent_harness::policy::advertised_tasks(
+            &self.proxy_state,
+            &crate::agent_harness::policy::NetworkRef::Cluster(self.cluster_id.clone()),
+        )
+        .await;
+
+        if tasks.is_empty() && self.proxy_state.llm_registry.inner.attached_count().await == 0 {
             let mut state = self.shared_state.lock().await;
             let last_hash = state.last_advertised_hash.clone();
             let gpu_host = state.last_gpu_host.clone();
@@ -978,9 +1009,10 @@ impl WebRTCManager {
             .await?;
 
         let cfg = self.proxy_state.client_config.read().await;
-        let (advertised_models, _advertised_names) =
+        let (mut advertised_models, _advertised_names) =
             crate::llm_registry::filter_models_for_cluster_advertisement(&snapshot, &cfg);
         drop(cfg);
+        advertised_models.extend(tasks);
 
         let hash = catalog_hash(&advertised_models, &snapshot.gpu_host);
         if !force && last_hash.as_deref() == Some(hash.as_str()) {
@@ -1109,6 +1141,18 @@ impl WebRTCManager {
                                     "⚠️ Lobby closed WebSocket for cluster {}: {} ({})",
                                     shared_self.cluster_id, frame.code, frame.reason
                                 );
+                                // Shown on the dashboard, for example when attestation is required.
+                                if !frame.reason.is_empty() {
+                                    let mut state = shared_self.shared_state.lock().await;
+                                    if let Some(cluster) = state
+                                        .clusters
+                                        .iter_mut()
+                                        .find(|c| c.cluster_id == shared_self.cluster_id)
+                                    {
+                                        cluster.last_error =
+                                            Some(format!("Refused by the lobby: {}", frame.reason));
+                                    }
+                                }
                             } else {
                                 eprintln!(
                                     "⚠️ Lobby closed WebSocket for cluster {}",
@@ -1131,6 +1175,7 @@ impl WebRTCManager {
                 }
                 _ = poll_interval.tick() => {
                     let manager = shared_self.clone();
+                    manager.close_refused_sessions().await;
                     match manager.poll_and_advertise(false).await {
                         Ok(()) => {}
                         Err(e) if ws_send_disconnected(&e) => {
@@ -1292,6 +1337,17 @@ impl WebRTCManager {
                 .incoming_connection_offers
                 .retain(|o| o.req_id != req_id);
         }
+        let advert = crate::sealed_cell::local_advert(&self.proxy_state).await;
+        let accept = accept && {
+            let ok = self.rules().await.accepts_cell(advert.as_ref());
+            if !ok {
+                println!(
+                    "🛡️ Declined connect offer: cluster {} requires an attested icell",
+                    self.cluster_id
+                );
+            }
+            ok
+        };
         if accept {
             if let (Some(requester), Some(model)) = (requester_peer_id, model) {
                 self.grant_connection_allowance(&req_id, &requester, &model)
@@ -1301,9 +1357,7 @@ impl WebRTCManager {
         // On accept, hand the requester our inference cell's key (via the lobby) so it can
         // encrypt to the cell instead of to this peer.
         let cell_e2ee = if accept {
-            crate::sealed_cell::local_advert(&self.proxy_state)
-                .await
-                .and_then(|advert| serde_json::to_value(advert).ok())
+            advert.and_then(|advert| serde_json::to_value(advert).ok())
         } else {
             None
         };
@@ -1412,17 +1466,23 @@ impl WebRTCManager {
                     .await;
                 return Ok(());
             }
+            if !self
+                .rules()
+                .await
+                .accepts_peer(self.known_flags(peer).await)
+            {
+                let _ = cmd
+                    .response_tx
+                    .send(Err("Provider is not attested".to_string()))
+                    .await;
+                return Ok(());
+            }
             peer.clone()
         } else {
             match self.request_brokered_peer(&cmd.model).await {
                 Ok((peer, req_id, provider_flags)) => {
-                    let allow_unattested = self
-                        .proxy_state
-                        .client_config
-                        .read()
-                        .await
-                        .allow_unattested_peers;
-                    if !peer_connection_allowed(allow_unattested, provider_flags) {
+                    let rules = self.rules().await;
+                    if !rules.accepts_peer(provider_flags) {
                         let _ = cmd
                             .response_tx
                             .send(Err("Provider is not attested".to_string()))
@@ -1454,6 +1514,9 @@ impl WebRTCManager {
         cmd: &mut ProxyRequestCommand,
         target_peer: &str,
     ) -> Result<(), String> {
+        if crate::cell_attest::is_attest_body(&cmd.body) {
+            return Ok(());
+        }
         let advert = self
             .provider_cell_adverts
             .lock()
@@ -1461,7 +1524,7 @@ impl WebRTCManager {
             .get(target_peer)
             .cloned();
         let Some(prepared) = crate::sealed_cell::prepare_outbound(
-            crate::sealed_cell::policy(),
+            self.rules().await.seal_policy(),
             target_peer,
             advert.as_ref(),
             &cmd.path,
@@ -1487,6 +1550,71 @@ impl WebRTCManager {
         connect_req_id: Option<String>,
         attestation_flags: u64,
     ) -> anyhow::Result<()> {
+        // A cell that claims hardware evidence must first prove, with a fresh nonce, that it
+        // was not tampered with. The challenge travels on this same (brokered) connection;
+        // the request follows once the answer verifies (see cell_attest).
+        let advert = self
+            .provider_cell_adverts
+            .lock()
+            .await
+            .get(&target_peer)
+            .cloned();
+        let seal_policy = self.rules().await.seal_policy();
+        match crate::cell_attest::gate(seal_policy, &target_peer, advert.as_ref(), &cmd.body) {
+            Err(e) => {
+                let _ = cmd.response_tx.send(Err(e)).await;
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Challenge) => {
+                let advert = advert.expect("challenge needs an advert");
+                let (challenge, rx, nonce) =
+                    crate::cell_attest::challenge_command(&target_peer, &advert, &cmd);
+                let sender = self
+                    .proxy_state
+                    .shared_state
+                    .lock()
+                    .await
+                    .proxy_request_tx
+                    .clone();
+                let provider = target_peer.clone();
+                tokio::spawn(async move {
+                    match crate::cell_attest::complete_challenge(
+                        seal_policy,
+                        &provider,
+                        &advert,
+                        nonce,
+                        rx,
+                    )
+                    .await
+                    {
+                        Ok(()) => {
+                            println!(
+                                "🛡️ Provider {provider} cell passed a fresh attestation challenge"
+                            );
+                            cmd.target_peer = Some(provider);
+                            if let Err(e) = sender.send(cmd).await {
+                                let _ = e
+                                    .0
+                                    .response_tx
+                                    .send(Err("network loop stopped".to_string()))
+                                    .await;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = cmd.response_tx.send(Err(e.to_string())).await;
+                        }
+                    }
+                });
+                return Box::pin(self.connect_and_proxy(
+                    challenge,
+                    target_peer,
+                    connect_req_id,
+                    attestation_flags,
+                ))
+                .await;
+            }
+            Ok(crate::cell_attest::Gate::Proceed) => {}
+        }
         if let Err(e) = self.seal_for_provider_cell(&mut cmd, &target_peer).await {
             let _ = cmd.response_tx.send(Err(e)).await;
             return Ok(());
@@ -1835,15 +1963,18 @@ impl WebRTCManager {
                     let mut state = self.shared_state.lock().await;
                     state.my_id = name.clone();
                 }
-                if let Some(flags) = required_attestation_flags {
+                {
+                    // The lobby leaves the field out when nothing is required.
+                    let flags = required_attestation_flags.filter(|f| *f != 0);
                     let mut cfg = self.proxy_state.client_config.write().await;
                     if let Some(cluster) =
                         crate::client_config::find_cluster_mut(&mut cfg, &cluster_id)
                     {
-                        cluster.required_attestation_flags = Some(flags);
+                        cluster.required_attestation_flags = flags;
                     }
                     let _ = crate::client_config::save_client_config(&cfg);
                 }
+                self.close_refused_sessions().await;
                 if let Some(servers) = ice_servers {
                     if !servers.is_empty() {
                         self.proxy_state.set_ice_servers(servers.clone()).await;
@@ -1950,13 +2081,8 @@ impl WebRTCManager {
                         {
                             if let Some(peer) = provider_peer {
                                 let flags = provider_attestation_flags.unwrap_or(0);
-                                let allow_unattested = self
-                                    .proxy_state
-                                    .client_config
-                                    .read()
-                                    .await
-                                    .allow_unattested_peers;
-                                if !peer_connection_allowed(allow_unattested, flags) {
+                                let rules = self.rules().await;
+                                if !rules.accepts_peer(flags) {
                                     let _ = tx.send(Err("Provider is not attested".to_string()));
                                 } else {
                                     self.peer_attestation_hints
@@ -1996,12 +2122,7 @@ impl WebRTCManager {
                     .await
                     .insert(requested_by.clone(), requester_flags);
                 println!("📥 Connect offer: model={model} req_id={req_id} from={requested_by}");
-                let allow_unattested = self
-                    .proxy_state
-                    .client_config
-                    .read()
-                    .await
-                    .allow_unattested_peers;
+                let rules = self.rules().await;
                 let auto_approve = self
                     .proxy_state
                     .client_config
@@ -2009,7 +2130,7 @@ impl WebRTCManager {
                     .await
                     .auto_approve_inference_connections;
                 let accepts_jobs = self.cluster_accepts_jobs_now().await;
-                let attestation_ok = peer_connection_allowed(allow_unattested, requester_flags);
+                let attestation_ok = rules.accepts_peer(requester_flags);
 
                 if auto_approve {
                     let accept = accepts_jobs && attestation_ok;
@@ -2173,16 +2294,25 @@ impl WebRTCManager {
             ProtocolMessage::PeerBanned {
                 peer_id,
                 report_count,
+                reason,
             } => {
-                println!(
-                    "🚫 Peer {peer_id} banned by lobby after {report_count} reports — blocking locally"
-                );
-                let _ = self
-                    .proxy_state
-                    .tx_store
-                    .block_peer(&peer_id, "system", Some("banned by lobby"))
-                    .await;
+                match reason.as_deref() {
+                    Some(r) => println!("🚫 Peer {peer_id} blocked by lobby ({r}) — blocking locally"),
+                    None => println!(
+                        "🚫 Peer {peer_id} banned by lobby after {report_count} reports — blocking locally"
+                    ),
+                }
+                crate::lobby_blocklist::apply_ban(
+                    &self.proxy_state.tx_store,
+                    &peer_id,
+                    reason.as_deref(),
+                )
+                .await;
                 self.close_peer_connection(&peer_id).await;
+            }
+            ProtocolMessage::PeerUnbanned { peer_id } => {
+                println!("✅ Peer {peer_id} unblocked by lobby");
+                crate::lobby_blocklist::apply_unban(&self.proxy_state.tx_store, &peer_id).await;
             }
             ProtocolMessage::ReportPeer { .. } => {}
             ProtocolMessage::Route {
@@ -2211,20 +2341,9 @@ impl WebRTCManager {
                         );
                         return Ok(());
                     }
-                    let requester_flags = self
-                        .peer_attestation_hints
-                        .lock()
-                        .await
-                        .get(&from)
-                        .copied()
-                        .unwrap_or(0);
-                    let allow_unattested = self
-                        .proxy_state
-                        .client_config
-                        .read()
-                        .await
-                        .allow_unattested_peers;
-                    if !peer_connection_allowed(allow_unattested, requester_flags) {
+                    let requester_flags = self.known_flags(&from).await;
+                    let rules = self.rules().await;
+                    if !rules.accepts_peer(requester_flags) {
                         println!(
                             "🛡️ Rejected offer from '{}' — requester is not attested",
                             from
@@ -2386,6 +2505,9 @@ fn record_token_usage_local(
     completion_tokens: u32,
     total_tokens: u32,
 ) {
+    if crate::agent_harness::policy::is_task_model(&model) {
+        return;
+    }
     let role = role.to_string();
     tokio::spawn(async move {
         if let Err(e) = tx_store
@@ -2699,6 +2821,17 @@ fn setup_data_channel_handlers(
                                         usage.completion_tokens,
                                         usage.total_tokens,
                                     );
+                                    let is_task = crate::agent_harness::policy::is_task_model(&model);
+                                    let receipt = crate::token_usage::sign_receipt(
+                                        &proxy_state_msg_clone.tx_store,
+                                        &req_id,
+                                        "consumer",
+                                        &peer_id,
+                                        &remote_peer_id,
+                                        &model,
+                                        &usage,
+                                    )
+                                    .await;
                                     let report = ProtocolMessage::ReportTokenUsage {
                                         req_id: req_id.clone(),
                                         role: "consumer".to_string(),
@@ -2712,8 +2845,9 @@ fn setup_data_channel_handlers(
                                         bytes_sent: meta.bytes_sent,
                                         bytes_received: meta.bytes_received,
                                         duration_ms: meta.started_at.elapsed().as_millis() as u64,
+                                        receipt,
                                     };
-                                    if let Ok(text) = serde_json::to_string(&report) {
+                                    if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                         let _ = ws_write_msg
                                             .lock()
                                             .await
@@ -2900,6 +3034,17 @@ fn setup_data_channel_handlers(
                                     usage.completion_tokens,
                                     usage.total_tokens,
                                 );
+                                let is_task = crate::agent_harness::policy::is_task_model(&model);
+                                let receipt = crate::token_usage::sign_receipt(
+                                    &proxy_state_msg_clone.tx_store,
+                                    &req_id,
+                                    "consumer",
+                                    &peer_id,
+                                    &remote_peer_id,
+                                    &model,
+                                    &usage,
+                                )
+                                .await;
                                 let report = ProtocolMessage::ReportTokenUsage {
                                     req_id: req_id.clone(),
                                     role: "consumer".to_string(),
@@ -2913,8 +3058,9 @@ fn setup_data_channel_handlers(
                                     bytes_sent: meta.bytes_sent,
                                     bytes_received: meta.bytes_received,
                                     duration_ms: meta.started_at.elapsed().as_millis() as u64,
+                                    receipt,
                                 };
-                                if let Ok(text) = serde_json::to_string(&report) {
+                                if let (false, Ok(text)) = (is_task, serde_json::to_string(&report)) {
                                     let _ =
                                         ws_write_msg.lock().await.send(Message::Text(text)).await;
                                 }
@@ -3056,7 +3202,11 @@ fn dispatch_proxy_request(
             req_id, model, path
         );
 
-        match proxy_state.forward_chat_stream(&path, &body, &model).await {
+        let net = crate::agent_harness::policy::NetworkRef::Cluster(cluster_id.clone());
+        match proxy_state
+            .forward_network_stream(&path, &body, &model, Some(&net))
+            .await
+        {
             Ok(mut stream) => {
                 use futures_util::StreamExt;
 

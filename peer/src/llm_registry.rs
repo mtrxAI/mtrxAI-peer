@@ -717,6 +717,7 @@ pub fn merge_catalog_snapshots(
 /// Returns models suitable for cluster/swarm advertisement (excludes local-only servers,
 /// user-hidden models, and unloaded models). Only loaded models are announced;
 /// loaded CPU/mixed/remote stay discoverable; GPU residency stays in `_status` for ranking.
+/// Models served through a cloud API are marked, so other peers know where their data would go.
 pub fn filter_models_for_cluster_advertisement(
     snapshot: &MergedCatalog,
     config: &ClientConfig,
@@ -730,6 +731,12 @@ pub fn filter_models_for_cluster_advertisement(
         .map(|s| s.id.as_str())
         .collect();
     let hidden_names: HashSet<&str> = config.hidden_models.iter().map(|s| s.as_str()).collect();
+    let cloud_servers: HashSet<&str> = config
+        .llm_servers
+        .iter()
+        .filter(|s| crate::agent_harness::policy::endpoint_is_cloud(&s.url))
+        .map(|s| s.id.as_str())
+        .collect();
     let models: Vec<Value> = snapshot
         .models
         .iter()
@@ -746,6 +753,13 @@ pub fn filter_models_for_cluster_advertisement(
             server_ok && crate::ollama_client::model_is_advertisable_for_network(m)
         })
         .cloned()
+        .map(|mut m| {
+            let server = m.get("_source_server").and_then(|v| v.as_str()).unwrap_or("");
+            if cloud_servers.contains(server) {
+                crate::agent_harness::policy::mark_hosted(&mut m);
+            }
+            m
+        })
         .collect();
     let model_names: Vec<String> = models
         .iter()

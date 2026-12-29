@@ -2,9 +2,12 @@
 //!
 //! Like LLMs, speech runs either on a local OpenAI-compatible server (speaches/faster-whisper,
 //! whisper.cpp server, LocalAI, Kokoro-FastAPI, openedai-speech, …) or on another peer: a paired
-//! remote (e.g. the desktop driving the phone) or swarm peers that share their speech services.
+//! remote (e.g. the desktop driving the phone) or, if the user allows it for voice, members of
+//! their private clusters and swarms that share their speech services. A cloud server needs its own
+//! permission ([`super::policy`]).
 
 use super::config::{RemotePeer, SpeechEndpoint};
+use super::policy::{self, Caller, DataKind, NetworkRef, Scope, Task};
 use super::remote;
 use crate::llm_proxy::ProxyState;
 use base64::Engine;
@@ -183,95 +186,148 @@ async fn synthesize_local(
 enum Candidate {
     /// The user's own paired peer, over the device link.
     Paired(RemotePeer),
-    /// A swarm member sharing its speech services (inference transport, anonymous).
-    Swarm { peer_id: String, swarm_id: String },
+    /// A member of a private network the user allowed for voice (`None`: whoever offers it).
+    Network { net: NetworkRef, peer_id: Option<String> },
 }
 
 impl Candidate {
-    fn label(&self) -> String {
+    async fn label(&self, state: &ProxyState) -> String {
         match self {
             Candidate::Paired(r) => format!("peer:{}", r.name),
-            Candidate::Swarm { peer_id, .. } => {
-                format!("swarm:{}", peer_id.chars().take(8).collect::<String>())
-            }
+            Candidate::Network { net, .. } => format!("{}:{}", net.kind(), policy::network_label(state, net).await),
         }
     }
 }
 
-/// Paired peers first (personal devices), then swarm peers that share speech.
-async fn remote_candidates(state: &ProxyState) -> Vec<Candidate> {
-    let h = super::harness(state);
-    let cfg = h.config.read().await;
+/// Paired peers first (personal devices), then the allowed networks.
+async fn remote_candidates(state: &ProxyState, scope: &Scope, task: Task, caller: Caller) -> Vec<Candidate> {
     let mut out = Vec::new();
-    if cfg.speech.use_paired_remotes {
-        out.extend(cfg.remotes.iter().cloned().map(Candidate::Paired));
+    {
+        let h = super::harness(state);
+        let cfg = h.config.read().await;
+        if caller == Caller::Local && cfg.speech.use_paired_remotes {
+            out.extend(cfg.remotes.iter().cloned().map(Candidate::Paired));
+        }
+        for p in &cfg.speech.remote_peers {
+            let net = NetworkRef::Swarm(p.swarm_id.clone());
+            if scope.allows_network(&net) {
+                out.push(Candidate::Network {
+                    net,
+                    peer_id: Some(p.peer_id.clone()),
+                });
+            }
+        }
     }
-    for p in &cfg.speech.remote_peers {
-        out.push(Candidate::Swarm { peer_id: p.peer_id.clone(), swarm_id: p.swarm_id.clone() });
+    for net in policy::networks_for_task(state, scope, task).await {
+        out.push(Candidate::Network { net, peer_id: None });
     }
     out
 }
 
-async fn call_candidate(state: &ProxyState, c: &Candidate, path: &str, body: &Value) -> Result<Value, String> {
+async fn call_candidate(
+    state: &ProxyState,
+    c: &Candidate,
+    scope: &Scope,
+    task: Task,
+    body: &Value,
+) -> Result<Value, String> {
     let res = match c {
-        Candidate::Paired(r) => remote::call_remote(state, r, "POST", path, Some(body)).await?,
-        Candidate::Swarm { peer_id, swarm_id } => {
-            remote::call_swarm_speech(state, peer_id, swarm_id, path, body).await?
+        Candidate::Paired(r) => remote::call_remote_scoped(state, r, task.path(), body, scope).await?,
+        Candidate::Network { net, peer_id: None } => {
+            remote::call_network_task(state, scope, net, task, body).await?.response
+        }
+        Candidate::Network { net, peer_id } => {
+            remote::call_network_peer(state, scope, net, task, peer_id.clone(), body)
+                .await?
+                .response
         }
     };
     if res.status >= 300 {
-        let msg = res
-            .body
-            .get("error")
-            .and_then(|e| e.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| res.body.to_string());
-        return Err(msg);
+        return Err(remote::error_text(&res));
     }
     Ok(res.body)
 }
 
-/// `from_remote`: the request came from another peer — serve locally only (no re-forwarding).
-pub async fn transcribe(state: &ProxyState, req: TranscribeRequest, from_remote: bool) -> Result<TranscribeResponse, String> {
+/// Run `task` on the first candidate that answers; the answer's `source` says which one it was.
+async fn call_remotes<T: serde::de::DeserializeOwned>(
+    state: &ProxyState,
+    scope: &Scope,
+    task: Task,
+    caller: Caller,
+    body: &Value,
+    errors: &mut Vec<String>,
+) -> Option<(T, String)> {
+    for c in remote_candidates(state, scope, task, caller).await {
+        let label = c.label(state).await;
+        match call_candidate(state, &c, scope, task, body).await {
+            Ok(v) => match serde_json::from_value::<T>(v) {
+                Ok(r) => return Some((r, label)),
+                Err(e) => errors.push(format!("{label}: invalid response ({e})")),
+            },
+            Err(e) => errors.push(format!("{label}: {e}")),
+        }
+    }
+    None
+}
+
+fn fail(what: &str, server: &str, errors: Vec<String>) -> String {
+    if errors.is_empty() {
+        format!("no {what} available: configure a local {server} server, pair with a peer that has one, or allow your private networks for voice (Settings > Where it runs)")
+    } else {
+        format!("{what} failed: {}", errors.join("; "))
+    }
+}
+
+pub async fn transcribe(
+    state: &ProxyState,
+    mut req: TranscribeRequest,
+    caller: Caller,
+) -> Result<TranscribeResponse, String> {
     let h = super::harness(state);
     let (ep, lang) = {
         let c = h.config.read().await;
         (c.speech.stt.clone(), c.speech.language.clone())
     };
+    let scope = caller.scope(state, DataKind::Voice).await;
+    let mut errors = Vec::new();
     if ep.is_configured() {
-        let text = transcribe_local(&h.http, &ep, &req, lang.as_deref()).await?;
-        return Ok(TranscribeResponse { text, source: "local".into() });
+        let cloud = policy::endpoint_is_cloud(&ep.url);
+        if cloud && !scope.cloud {
+            errors.push(scope.cloud_blocked("the speech-to-text server"));
+        } else {
+            let text = transcribe_local(&h.http, &ep, &req, lang.as_deref()).await?;
+            let source = if cloud { "cloud" } else { "local" };
+            return Ok(TranscribeResponse {
+                text,
+                source: source.into(),
+            });
+        }
     }
-    if from_remote {
-        return Err("no speech-to-text server is configured on this peer".into());
+    if caller == Caller::Network {
+        return Err(fail("speech-to-text", "STT", errors));
     }
     if req.audio_b64.len() > MAX_REMOTE_AUDIO_B64 {
-        return Err("voice message is too long to send to another peer; keep it under ~60 s".into());
+        errors.push("voice message is too long to send to another peer; keep it under ~60 s".into());
+        return Err(fail("speech-to-text", "STT", errors));
     }
-    let mut req = req;
     if req.language.is_none() {
         req.language = lang;
     }
     let body = serde_json::to_value(&req).map_err(|e| e.to_string())?;
-    let mut errors = Vec::new();
-    for c in remote_candidates(state).await {
-        match call_candidate(state, &c, "/api/client/speech/transcribe", &body).await {
-            Ok(v) => {
-                let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
-                let src = v.get("source").and_then(|s| s.as_str()).unwrap_or("remote");
-                return Ok(TranscribeResponse { text, source: format!("{} ({src})", c.label()) });
-            }
-            Err(e) => errors.push(format!("{}: {e}", c.label())),
+    match call_remotes::<TranscribeResponse>(state, &scope, Task::Stt, caller, &body, &mut errors).await {
+        Some((mut r, label)) => {
+            r.source = format!("{label} ({})", r.source);
+            Ok(r)
         }
-    }
-    if errors.is_empty() {
-        Err("no speech-to-text available: configure a local STT server or pair with a peer that has one".into())
-    } else {
-        Err(format!("speech-to-text failed: {}", errors.join("; ")))
+        None => Err(fail("speech-to-text", "STT", errors)),
     }
 }
 
-pub async fn synthesize(state: &ProxyState, mut req: SynthesizeRequest, from_remote: bool) -> Result<SynthesizeResponse, String> {
+pub async fn synthesize(
+    state: &ProxyState,
+    mut req: SynthesizeRequest,
+    caller: Caller,
+) -> Result<SynthesizeResponse, String> {
     if req.text.trim().is_empty() {
         return Err("text is empty".into());
     }
@@ -280,35 +336,32 @@ pub async fn synthesize(state: &ProxyState, mut req: SynthesizeRequest, from_rem
     }
     let h = super::harness(state);
     let ep = h.config.read().await.speech.tts.clone();
-    if ep.is_configured() {
-        let (bytes, mime) = synthesize_local(&h.http, &ep, &req).await?;
-        return Ok(SynthesizeResponse {
-            audio_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
-            mime,
-            source: "local".into(),
-        });
-    }
-    if from_remote {
-        return Err("no text-to-speech server is configured on this peer".into());
-    }
-    let body = serde_json::to_value(&req).map_err(|e| e.to_string())?;
+    let scope = caller.scope(state, DataKind::Voice).await;
     let mut errors = Vec::new();
-    for c in remote_candidates(state).await {
-        match call_candidate(state, &c, "/api/client/speech/synthesize", &body).await {
-            Ok(v) => match serde_json::from_value::<SynthesizeResponse>(v) {
-                Ok(mut r) => {
-                    r.source = format!("{} ({})", c.label(), r.source);
-                    return Ok(r);
-                }
-                Err(e) => errors.push(e.to_string()),
-            },
-            Err(e) => errors.push(format!("{}: {e}", c.label())),
+    if ep.is_configured() {
+        let cloud = policy::endpoint_is_cloud(&ep.url);
+        if cloud && !scope.cloud {
+            errors.push(scope.cloud_blocked("the text-to-speech server"));
+        } else {
+            let (bytes, mime) = synthesize_local(&h.http, &ep, &req).await?;
+            let source = if cloud { "cloud" } else { "local" };
+            return Ok(SynthesizeResponse {
+                audio_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                mime,
+                source: source.into(),
+            });
         }
     }
-    if errors.is_empty() {
-        Err("no text-to-speech available: configure a local TTS server or pair with a peer that has one".into())
-    } else {
-        Err(format!("text-to-speech failed: {}", errors.join("; ")))
+    if caller == Caller::Network {
+        return Err(fail("text-to-speech", "TTS", errors));
+    }
+    let body = serde_json::to_value(&req).map_err(|e| e.to_string())?;
+    match call_remotes::<SynthesizeResponse>(state, &scope, Task::Tts, caller, &body, &mut errors).await {
+        Some((mut r, label)) => {
+            r.source = format!("{label} ({})", r.source);
+            Ok(r)
+        }
+        None => Err(fail("text-to-speech", "TTS", errors)),
     }
 }
 

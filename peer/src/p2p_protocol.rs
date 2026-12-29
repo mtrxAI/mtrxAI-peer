@@ -93,6 +93,9 @@ pub enum StreamMessage {
         /// Sealed inference cell key (and evidence) of this provider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
+        /// Signed identity of the sender (see `swarm_identity`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<crate::swarm_identity::SwarmIdentityProof>,
     },
     /// Application-layer E2EE proxy request (v2 protocol).
     EncryptedProxyRequest {
@@ -105,6 +108,9 @@ pub enum StreamMessage {
         aad_version: u8,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth: Option<crate::security::ProxyAuthProof>,
+        /// Signed identity of the sender (see `swarm_identity`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<crate::swarm_identity::SwarmIdentityProof>,
     },
     /// Start of a chunked E2EE proxy request (WebRTC wire-size limit).
     EncryptedProxyRequestStart {
@@ -180,6 +186,9 @@ pub enum GossipMessage {
         /// Sealed inference cell key (and evidence) of this provider.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cell_e2ee: Option<crate::sealed_cell::SealedCellAdvert>,
+        /// Signed identity of the sender (see `swarm_identity`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<crate::swarm_identity::SwarmIdentityProof>,
     },
     ModelStartRequest {
         req_id: String,

@@ -23,7 +23,7 @@
   }
 
   @if (showThread()) {
-    <section class="thread">
+    <section class="thread" (appFileDrop)="attach($event)" [dropDisabled]="!chat.model()">
       <header class="thread-head">
         @if (compact()) {
           <button mat-icon-button (click)="chat.close()" aria-label="Back to chats"><mat-icon svgIcon="arrow_back" /></button>
@@ -41,10 +41,25 @@
           @for (m of chat.messages(); track $index; let last = $last) {
             <div class="msg" [class.user]="m.role === 'user'" [class.assistant]="m.role !== 'user'">
               @if (m.role === 'user') {
-                <div class="bubble">{{ m.content }}</div>
+                <div class="mine">
+                  @if (m.attachments?.length) { <app-file-chips [files]="m.attachments!" /> }
+                  @if (m.content) { <div class="bubble">{{ m.content }}</div> }
+                </div>
               } @else {
                 <div class="avatar"><img src="/assets/logo.svg" alt="" /></div>
                 <div class="body min0">
+                  @for (s of m.searches ?? []; track $index) {
+                    @if (s.sources?.length) {
+                      <details class="search">
+                        <summary><mat-icon svgIcon="travel_explore" /><span class="ellipsis">Searched with Exa: {{ s.query }}</span><span class="n">{{ s.sources!.length }} {{ s.sources!.length === 1 ? 'page' : 'pages' }}</span></summary>
+                        @for (p of s.sources; track p.url) { <a [href]="p.url" target="_blank" rel="noopener noreferrer" class="ellipsis">{{ p.title }}</a> }
+                      </details>
+                    } @else {
+                      <div class="search"><mat-icon svgIcon="travel_explore" />
+                        <span>{{ s.error ? 'Internet search failed' : s.sources ? 'Nothing found with Exa' : 'Searching with Exa' }}: {{ s.query }}{{ s.error ? '. ' + s.error : '' }}</span></div>
+                    }
+                  }
+                  @if (last && chat.noSearch()) { <div class="search">This model cannot search the internet. It answers from what it knows.</div> }
                   @if (last && chat.streaming() && !m.content) {
                     <div class="typing"><span></span><span></span><span></span></div>
                   } @else {
@@ -66,14 +81,22 @@
       </div>
 
       <footer class="composer">
+        @if (chat.files().length || reading()) {
+          <div class="attached">
+            <app-file-chips [files]="chat.files()" removable (remove)="detach($event)" />
+            @if (reading()) { <span class="small muted">Reading the file…</span> }
+            @if (chat.filesProblem()) { <span class="small error-text">{{ chat.filesProblem() }}</span> }
+          </div>
+        }
         <div class="box">
+          <app-attach-button [disabled]="!chat.model()" (files)="attach($event)" />
           <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)"
             [placeholder]="chat.model() ? 'Message ' + chat.model() + (compact() ? '' : '  (Enter to send, Shift+Enter for a new line)') : 'Choose a model first'"
             [disabled]="!chat.model()" aria-label="Message"></textarea>
           @if (chat.streaming()) {
             <button mat-mini-fab (click)="chat.stop()" matTooltip="Stop" aria-label="Stop"><mat-icon svgIcon="stop" /></button>
           } @else {
-            <button mat-mini-fab (click)="send()" [disabled]="!input().trim() || !chat.model()" matTooltip="Send" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+            <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !chat.files().length) || !chat.model() || reading() || !!chat.filesProblem()" matTooltip="Send" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
           }
         </div>
       </footer>

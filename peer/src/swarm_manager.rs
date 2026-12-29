@@ -362,6 +362,7 @@ impl SwarmManager {
                     schedule_next_transition_at: schedule.schedule_next_transition_at,
                     schedule_inside_window: schedule.schedule_inside_window,
                     thermal_paused: thermal_active && !swarm_accepts_jobs(&s),
+                    required_attestation_flags: crate::attestation_rules::swarm_required_flags(&s),
                 }
             })
             .collect();
@@ -375,10 +376,9 @@ impl SwarmManager {
         let models_by_swarm = self.swarm_network_models.lock().await.clone();
         let mut state = self.shared_state.lock().await;
         for swarm in &mut state.swarms {
-            swarm.network_models = models_by_swarm
-                .get(&swarm.swarm_id)
-                .cloned()
-                .unwrap_or_default();
+            swarm.network_models = crate::agent_harness::policy::chat_models_of(
+                models_by_swarm.get(&swarm.swarm_id),
+            );
         }
     }
 }
@@ -411,6 +411,9 @@ pub fn build_swarm_statuses(
                         schedule_next_transition_at: schedule.schedule_next_transition_at,
                         schedule_inside_window: schedule.schedule_inside_window,
                         thermal_paused: false,
+                        required_attestation_flags: crate::attestation_rules::swarm_required_flags(
+                            s,
+                        ),
                     }
                 })
         })

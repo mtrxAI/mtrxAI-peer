@@ -13,3 +13,7 @@ ar = "llvm-ar"
 [target.i686-linux-android]
 linker = "i686-linux-android24-clang"
 ar = "llvm-ar"
+
+[env]
+# Leaves Microsoft's usage reporting out of mxc-sdk (Windows agent sandbox).
+MXC_TELEMETRY_COMPONENT_PATH = { value = "", force = true }

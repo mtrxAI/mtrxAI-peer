@@ -58,7 +58,7 @@
               "base": "../v3",
               "browser": ""
             },
-            "baseHref": "/ui/",
+            "deployUrl": "/ui/",
             "allowedCommonJsDependencies": [
               "qrcode-generator"
             ]

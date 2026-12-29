@@ -18,6 +18,8 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// Name of the MCP server built into the peer (see [`super::self_config`]).
+pub const BUILTIN_SERVER: &str = "mtrxai";
 const INIT_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -81,6 +83,9 @@ pub fn qualified_name(server: &str, tool: &str) -> String {
 pub fn validate_config(c: &McpServerConfig) -> Result<(), String> {
     if c.name.trim().is_empty() || c.name.contains("__") {
         return Err("MCP server name must be non-empty and must not contain '__'".into());
+    }
+    if c.name == BUILTIN_SERVER {
+        return Err(format!("the MCP server name '{BUILTIN_SERVER}' is reserved"));
     }
     match c.transport {
         McpTransport::Stdio => {
@@ -193,7 +198,7 @@ impl McpClient {
                 let mut argv: Vec<&str> = vec![config.command.as_deref().unwrap_or_default()];
                 argv.extend(config.args.iter().map(String::as_str));
                 let env: Vec<(String, String)> = config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                let mut cmd = super::sandbox::exec_command(spec, &argv, true, &env);
+                let mut cmd = super::sandbox::exec_command(spec, &argv, true, &env)?;
                 cmd.stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null())
@@ -203,14 +208,30 @@ impl McpClient {
                 let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
                 Conn::Stdio(Box::new(StdioConn { _child: child, stdin, stdout }))
             }
-            McpTransport::Http => Conn::Http {
-                http: http.clone(),
-                url: config.url.clone().unwrap_or_default(),
-                headers: config.headers.clone(),
-                session_id: None,
-            },
+            McpTransport::Http => return Self::connect_http(config, http).await?.with_tools().await,
         };
-        let mut client = Self { config, conn: Mutex::new(conn), next_id: AtomicU64::new(1), tools: Vec::new() };
+        Self::handshake(config, conn).await?.with_tools().await
+    }
+
+    /// Connect to an `http` server without listing its tools, for callers that know which one they want.
+    pub async fn connect_http(config: McpServerConfig, http: &reqwest::Client) -> Result<Self, String> {
+        validate_config(&config)?;
+        let conn = Conn::Http {
+            http: http.clone(),
+            url: config.url.clone().unwrap_or_default(),
+            headers: config.headers.clone(),
+            session_id: None,
+        };
+        Self::handshake(config, conn).await
+    }
+
+    async fn with_tools(mut self) -> Result<Self, String> {
+        self.tools = self.list_tools().await?;
+        Ok(self)
+    }
+
+    async fn handshake(config: McpServerConfig, conn: Conn) -> Result<Self, String> {
+        let client = Self { config, conn: Mutex::new(conn), next_id: AtomicU64::new(1), tools: Vec::new() };
         client
             .request(
                 "initialize",
@@ -223,7 +244,6 @@ impl McpClient {
             )
             .await?;
         client.notify("notifications/initialized", json!({})).await?;
-        client.tools = client.list_tools().await?;
         Ok(client)
     }
 

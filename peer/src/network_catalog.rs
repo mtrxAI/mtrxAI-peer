@@ -236,6 +236,8 @@ pub async fn sync_unified_network_models(
             .cmp(b.get("name").and_then(|n| n.as_str()).unwrap_or(""))
     });
 
+    // OCR, detection and speech engines travel in the same lists but are not chat models.
+    let (merged, tasks) = crate::agent_harness::policy::split_tasks(merged);
     let models_by_cluster = cluster_lock.clone();
     let models_by_swarm = swarm_lock.clone();
     drop(cluster_lock);
@@ -243,17 +245,14 @@ pub async fn sync_unified_network_models(
 
     let mut state = shared_state.lock().await;
     state.network_models = merged;
+    state.network_tasks = tasks;
     for cluster in &mut state.clusters {
-        cluster.network_models = models_by_cluster
-            .get(&cluster.cluster_id)
-            .cloned()
-            .unwrap_or_default();
+        cluster.network_models =
+            crate::agent_harness::policy::chat_models_of(models_by_cluster.get(&cluster.cluster_id));
     }
     for swarm in &mut state.swarms {
-        swarm.network_models = models_by_swarm
-            .get(&swarm.swarm_id)
-            .cloned()
-            .unwrap_or_default();
+        swarm.network_models =
+            crate::agent_harness::policy::chat_models_of(models_by_swarm.get(&swarm.swarm_id));
     }
 }
 
@@ -290,16 +289,12 @@ pub fn attach_scope_models(
     swarm_models: &StdHashMap<String, Vec<Value>>,
 ) {
     for cluster in clusters {
-        cluster.network_models = cluster_models
-            .get(&cluster.cluster_id)
-            .cloned()
-            .unwrap_or_default();
+        cluster.network_models =
+            crate::agent_harness::policy::chat_models_of(cluster_models.get(&cluster.cluster_id));
     }
     for swarm in swarms {
-        swarm.network_models = swarm_models
-            .get(&swarm.swarm_id)
-            .cloned()
-            .unwrap_or_default();
+        swarm.network_models =
+            crate::agent_harness::policy::chat_models_of(swarm_models.get(&swarm.swarm_id));
     }
 }
 

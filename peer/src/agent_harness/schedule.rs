@@ -39,8 +39,17 @@ pub struct ScheduledTask {
     /// Container or host execution (None = the peer's default at run time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<super::runtime::ExecutionMode>,
+    /// See [`SessionMeta::unprotected`](super::session::SessionMeta).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unprotected: bool,
     #[serde(default)]
     pub mounts: Vec<MountSpec>,
+    /// Runs share the container of this project, with its folders, image, network and ports. Those
+    /// above and below only count for the first session of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<super::ports::PortSpec>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
@@ -89,7 +98,13 @@ pub struct ScheduleRequest {
     #[serde(default)]
     pub execution: Option<super::runtime::ExecutionMode>,
     #[serde(default)]
+    pub unprotected: Option<bool>,
+    #[serde(default)]
     pub mounts: Option<Vec<MountRequest>>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub ports: Option<Vec<super::ports::PortSpec>>,
     #[serde(default)]
     pub approval_mode: Option<ApprovalMode>,
     #[serde(default)]
@@ -198,7 +213,7 @@ pub async fn list(h: &AgentHarness) -> Vec<ScheduledTask> {
     h.schedules.read().await.clone()
 }
 
-fn mount_requests(mounts: &[MountSpec]) -> Vec<MountRequest> {
+pub(super) fn mount_requests(mounts: &[MountSpec]) -> Vec<MountRequest> {
     mounts
         .iter()
         .map(|m| MountRequest::Object {
@@ -212,6 +227,7 @@ fn mount_requests(mounts: &[MountSpec]) -> Vec<MountRequest> {
 
 pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Option<String>) -> Result<ScheduledTask, String> {
     let cfg = h.config.read().await.clone();
+    super::may_unprotect(&cfg, req.unprotected == Some(true), remote_device.is_some())?;
     let schedule = req.schedule.clone().ok_or("schedule is required")?;
     validate_schedule(&schedule)?;
     let prompt = req.prompt.clone().filter(|p| !p.trim().is_empty()).ok_or("prompt is required")?;
@@ -221,9 +237,14 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         .filter(|m| !m.trim().is_empty())
         .or(cfg.default_model.clone())
         .ok_or("model is required")?;
+    let workspace = super::device_workspace()?;
     let mounts = super::mounts::validate_mounts(
         &req.mounts.clone().unwrap_or_default(),
-        &super::mounts::MountPolicy { allowed_roots: &cfg.allowed_mount_roots, remote: remote_device.is_some() },
+        &super::mounts::MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
+            },
     )?;
     let now = now_secs();
     let mut task = ScheduledTask {
@@ -240,7 +261,10 @@ pub async fn create(h: &AgentHarness, req: ScheduleRequest, remote_device: Optio
         image: req.image.clone().filter(|i| !i.trim().is_empty()),
         network: req.network.clone(),
         execution: req.execution,
+        unprotected: req.unprotected.unwrap_or(false),
         mounts,
+        project: super::project_sandbox::validate_project(req.project.as_deref())?,
+        ports: req.ports.clone().unwrap_or_default(),
         approval_mode: req.approval_mode.clone(),
         mcp_servers: req.mcp_servers.clone(),
         multi_model: req.multi_model.clone().filter(|m| !m.trim().is_empty()),
@@ -290,11 +314,26 @@ pub async fn update(h: &AgentHarness, id: &str, req: ScheduleRequest, remote_dev
     if let Some(v) = req.execution {
         task.execution = Some(v);
     }
+    if let Some(v) = req.unprotected {
+        super::may_unprotect(&cfg, v && !task.unprotected, remote_device.is_some())?;
+        task.unprotected = v;
+    }
     if let Some(m) = req.mounts {
+        let workspace = super::device_workspace()?;
         task.mounts = super::mounts::validate_mounts(
             &m,
-            &super::mounts::MountPolicy { allowed_roots: &cfg.allowed_mount_roots, remote: remote_device.is_some() },
+            &super::mounts::MountPolicy {
+                allowed_roots: &cfg.allowed_mount_roots,
+                remote: remote_device.is_some(),
+                workspace: workspace.as_deref(),
+            },
         )?;
+    }
+    if let Some(v) = req.project {
+        task.project = super::project_sandbox::validate_project(Some(&v))?;
+    }
+    if let Some(v) = req.ports {
+        task.ports = v;
     }
     if let Some(v) = req.approval_mode {
         task.approval_mode = Some(v);
@@ -321,7 +360,10 @@ pub async fn delete(h: &AgentHarness, id: &str) -> Result<(), String> {
     if all.len() == before {
         return Err("scheduled task not found".into());
     }
-    save(&all)
+    save(&all)?;
+    drop(all);
+    h.forget_agent(id).await;
+    Ok(())
 }
 
 /// Start one run of `id` now. Returns the session id.
@@ -365,7 +407,7 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 if matches!(status, SessionStatus::Running | SessionStatus::Starting | SessionStatus::WaitingApproval) {
                     return Err("previous run is still in progress".into());
                 }
-                h.send_message(sid, format!("[Scheduled run {stamp}] {}", task.prompt), false).await?;
+                h.send_message(sid, format!("[Scheduled run {stamp}] {}", task.prompt), false, Vec::new()).await?;
                 return Ok(sid.to_string());
             }
         }
@@ -378,9 +420,13 @@ async fn start_run(h: &Arc<AgentHarness>, task: &ScheduledTask) -> Result<String
                 image: task.image.clone(),
                 network: task.network.clone(),
                 mounts: mount_requests(&task.mounts),
+                // Without a project every run may get its own container, and only one can have a port.
+                ports: if task.project.is_some() { task.ports.clone() } else { Vec::new() },
+                project: task.project.clone(),
                 workdir: None,
                 approval_mode: task.approval_mode.clone(),
                 execution: task.execution,
+                unprotected: task.unprotected,
                 prompt: Some(task.prompt.clone()),
                 mcp_servers: task.mcp_servers.clone(),
                 schedule_id: Some(task.id.clone()),

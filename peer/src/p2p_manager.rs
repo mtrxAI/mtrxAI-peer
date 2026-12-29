@@ -1,3 +1,4 @@
+use crate::attestation_rules::{self, Rules};
 use crate::client_config::{swarm_accepts_jobs, SwarmMembership};
 use crate::network_catalog::sync_unified_network_models;
 use crate::p2p_protocol::{
@@ -19,6 +20,7 @@ use crate::shared::{
     PeerDirection, PeerModerationAction, PeerRegistry, ProxyRequestCommand, SharedState,
     TrackedPeer,
 };
+use crate::swarm_identity::SwarmIdentityProof;
 use crate::swarm_manager::sync_swarm_peer_connections;
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -36,8 +38,41 @@ use tokio::sync::{mpsc, Mutex};
 
 const MAX_CHUNK_BYTES: usize = 3000;
 const MAX_PROXY_BODY_BYTES: usize = 512 * 1024;
+/// Answer to a request from a peer this one blocks (locally or by the lobby).
+const BLOCKED_CONSUMER_ERROR: &str = "This provider does not serve your peer: it is blocked";
+/// Answer to a request from a peer that does not meet the swarm's attestation rule.
+const UNATTESTED_CONSUMER_ERROR: &str =
+    "This provider only serves peers that run an attested official build";
+/// How long requests for a model keep preferring the peer that served it last.
+const PROVIDER_AFFINITY_TTL: Duration = Duration::from_secs(10 * 60);
+/// Longer than the catalog interval, so that swarm peers stay connected. When a request had to
+/// dial first, both sides could dial at once and lose it with the spare connection.
+const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
 /// LLM inference can take minutes; libp2p default is 10s.
 const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Messages whose sender identity is being checked, with that sender.
+type IdentifiedTx = mpsc::Sender<(PeerId, Option<String>, Inbound)>;
+type IdentifiedRx = mpsc::Receiver<(PeerId, Option<String>, Inbound)>;
+
+enum Inbound {
+    Gossip(GossipMessage),
+    Request(StreamMessage, ResponseChannel<StreamMessage>),
+}
+
+impl Inbound {
+    fn take_proof(&mut self) -> Option<SwarmIdentityProof> {
+        match self {
+            Self::Gossip(GossipMessage::CatalogUpdate { identity, .. })
+            | Self::Request(
+                StreamMessage::CatalogSync { identity, .. }
+                | StreamMessage::EncryptedProxyRequest { identity, .. },
+                _,
+            ) => identity.take(),
+            _ => None,
+        }
+    }
+}
 
 struct PendingIncomingProxy {
     path: String,
@@ -322,7 +357,13 @@ pub struct P2pManager {
     pending_outbound_proxies: Arc<Mutex<Vec<PendingOutboundProxy>>>,
     pending_incoming_proxy: Arc<Mutex<HashMap<String, PendingIncomingProxy>>>,
     peer_latency_ms: Arc<Mutex<HashMap<String, u64>>>,
+    /// Peer that last served each model: (peer id, when).
+    last_provider_by_model: Arc<Mutex<HashMap<String, (String, Instant)>>>,
     pending_ping: Arc<Mutex<HashMap<request_response::OutboundRequestId, (String, Instant)>>>,
+    /// Peer id → libp2p id, for peers that proved both (see `swarm_identity`).
+    verified: Arc<Mutex<HashMap<String, PeerId>>>,
+    identified_tx: IdentifiedTx,
+    identified_rx: Arc<Mutex<Option<IdentifiedRx>>>,
     rr_response_tx: RrResponseTx,
     rr_response_rx:
         Arc<Mutex<Option<mpsc::Receiver<(ResponseChannel<StreamMessage>, StreamMessage)>>>>,
@@ -358,6 +399,7 @@ impl P2pManager {
         let bootnode_peer_ids = bootnode_peer_ids(&bootnodes);
         let (rr_response_tx, rr_response_rx) = mpsc::channel(128);
         let (reverse_proxy_tx, reverse_proxy_rx) = mpsc::channel(128);
+        let (identified_tx, identified_rx) = mpsc::channel(128);
         Self {
             peer_id,
             swarm_id: membership.swarm_id,
@@ -383,7 +425,11 @@ impl P2pManager {
             pending_outbound_proxies: Arc::new(Mutex::new(Vec::new())),
             pending_incoming_proxy: Arc::new(Mutex::new(HashMap::new())),
             peer_latency_ms: Arc::new(Mutex::new(HashMap::new())),
+            last_provider_by_model: Arc::new(Mutex::new(HashMap::new())),
             pending_ping: Arc::new(Mutex::new(HashMap::new())),
+            verified: Arc::new(Mutex::new(HashMap::new())),
+            identified_tx,
+            identified_rx: Arc::new(Mutex::new(Some(identified_rx))),
             rr_response_tx,
             rr_response_rx: Arc::new(Mutex::new(Some(rr_response_rx))),
             reverse_proxy_tx,
@@ -477,6 +523,26 @@ impl P2pManager {
         )
     }
 
+    async fn routing_hints(&self, model: &str) -> crate::peer_ranking::RoutingHints {
+        let in_flight = self
+            .proxy_state
+            .peer_stats
+            .lock()
+            .map(|stats| stats.in_flight_by_peer())
+            .unwrap_or_default();
+        let last_provider = self
+            .last_provider_by_model
+            .lock()
+            .await
+            .get(model)
+            .filter(|(_, at)| at.elapsed() < PROVIDER_AFFINITY_TTL)
+            .map(|(peer, _)| peer.clone());
+        crate::peer_ranking::RoutingHints {
+            in_flight,
+            last_provider,
+        }
+    }
+
     async fn peers_for_ranking(&self) -> Vec<CachedPeerRecord> {
         let cache = self.peer_cache.lock().await;
         let mut peers: Vec<CachedPeerRecord> = cache.values().cloned().collect();
@@ -546,6 +612,7 @@ impl P2pManager {
             )?
             .with_dns_config(dns_cfg, dns_opts)
             .with_behaviour(|_| behaviour)?
+            .with_swarm_config(|c| c.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
             .build();
 
         let listen_addr = p2p_listen_addr_from_env();
@@ -598,6 +665,12 @@ impl P2pManager {
             .await
             .take()
             .expect("reverse proxy rx");
+        let mut identified_rx = self
+            .identified_rx
+            .lock()
+            .await
+            .take()
+            .expect("identified rx");
 
         loop {
             tokio::select! {
@@ -646,6 +719,14 @@ impl P2pManager {
                             "Swarm {} failed to send libp2p proxy response: {:?}",
                             self.swarm_id, failed_msg
                         );
+                    }
+                }
+                Some((peer, identity, inbound)) = identified_rx.recv() => {
+                    if let Err(e) = self
+                        .handle_inbound(&mut swarm, peer, identity, inbound)
+                        .await
+                    {
+                        eprintln!("P2P message error (swarm {}): {e}", self.swarm_id);
                     }
                 }
                 Some((peer, msg)) = reverse_proxy_rx.recv() => {
@@ -940,12 +1021,14 @@ impl P2pManager {
     async fn apply_remote_catalog(
         &self,
         swarm: &mut Swarm<MtrxaiBehaviour>,
+        source: Option<PeerId>,
+        identity: Option<String>,
         peer_id: String,
         models: Vec<serde_json::Value>,
         peer_info: Option<crate::shared::PeerInfo>,
         gpu_host: Option<crate::shared::GpuHostStatus>,
         accepting_jobs: bool,
-        listen_addrs: Vec<String>,
+        mut listen_addrs: Vec<String>,
         tee_capable: Option<bool>,
         trust_level: Option<String>,
         gpu_model: Option<String>,
@@ -955,7 +1038,18 @@ impl P2pManager {
         if peer_id == self.peer_id {
             return;
         }
-        let libp2p_peer = resolve_libp2p_peer_id(&listen_addrs, &peer_id);
+        let bound = self.verified.lock().await.get(&peer_id).copied();
+        let libp2p_peer = match (identity, source) {
+            // Somebody else's catalog under this peer's name.
+            (Some(id), _) if id != peer_id => return,
+            (Some(_), Some(source)) => source,
+            // Only the peer that proved this id may update its catalog.
+            (_, source) if bound.is_some() && bound != source => return,
+            _ => bound.unwrap_or_else(|| resolve_libp2p_peer_id(&listen_addrs, &peer_id)),
+        };
+        if resolve_libp2p_peer_id(&listen_addrs, &peer_id) != libp2p_peer {
+            listen_addrs.clear();
+        }
         self.mtrxai_to_libp2p
             .lock()
             .await
@@ -989,9 +1083,186 @@ impl P2pManager {
         self.rebuild_swarm_catalog().await;
     }
 
+    /// Whether prompts may go to `peer_id`. Peers with no catalog yet proved nothing.
+    async fn may_send_to(&self, peer_id: &str) -> bool {
+        let known = self.peer_cache.lock().await.contains_key(peer_id);
+        if known {
+            !self.refused_providers().await.contains(peer_id)
+        } else {
+            let rules = self.rules().await;
+            rules.accepts_peer(0) && rules.accepts_cell(None)
+        }
+    }
+
+    async fn rules(&self) -> Rules {
+        let cfg = self.proxy_state.client_config.read().await;
+        attestation_rules::swarm_rules(&cfg, &self.swarm_id)
+    }
+
+    async fn own_identity(&self) -> Option<SwarmIdentityProof> {
+        crate::swarm_identity::build(
+            &self.proxy_state.tx_store,
+            &token_namespace(&self.p2p_token),
+            &self.peer_id,
+            &self.local_peer_id.to_string(),
+        )
+        .await
+        .map_err(|e| eprintln!("⚠️ Swarm {}: identity not signed: {e}", self.swarm_id))
+        .ok()
+    }
+
+    /// Whether a peer meets the swarm's rule. `identity` is a peer id that was proved.
+    async fn accepts(&self, identity: Option<&str>) -> bool {
+        let flags = identity.map_or(0, |id| self.proxy_state.swarm_directory.flags(id));
+        self.rules().await.accepts_peer(flags)
+    }
+
+    /// Known peers this one may not send prompts to: not attested, or without an attested
+    /// cell where the swarm requires one.
+    async fn refused_providers(&self) -> HashSet<String> {
+        let rules = self.rules().await;
+        let verified = self.verified.lock().await.clone();
+        let cache = self.peer_cache.lock().await;
+        cache
+            .values()
+            .filter(|p| {
+                let flags = if verified.contains_key(&p.peer_id) {
+                    self.proxy_state.swarm_directory.flags(&p.peer_id)
+                } else {
+                    0
+                };
+                !rules.accepts_peer(flags) || !rules.accepts_cell(p.cell_e2ee.as_ref())
+            })
+            .map(|p| p.peer_id.clone())
+            .collect()
+    }
+
+    /// Find out who sent a message, then handle it. The check may ask the lobby, so it runs
+    /// outside the event loop and the message comes back through `identified_tx`.
+    async fn identify(
+        &self,
+        swarm: &mut Swarm<MtrxaiBehaviour>,
+        source: Option<PeerId>,
+        mut inbound: Inbound,
+    ) -> anyhow::Result<()> {
+        let Some(peer) = source else {
+            // Gossip is signed, so there is always a source.
+            return Ok(());
+        };
+        let Some(proof) = inbound.take_proof() else {
+            return self.handle_inbound(swarm, peer, None, inbound).await;
+        };
+        let directory = self.proxy_state.swarm_directory.clone();
+        let namespace = token_namespace(&self.p2p_token);
+        let swarm_id = self.swarm_id.clone();
+        let tx = self.identified_tx.clone();
+        tokio::spawn(async move {
+            let identity = match directory
+                .verify(&proof, &namespace, &peer.to_string())
+                .await
+            {
+                Ok(_) => Some(proof.peer_id),
+                Err(e) => {
+                    eprintln!("⚠️ Swarm {swarm_id}: identity of {peer} not accepted: {e}");
+                    None
+                }
+            };
+            let _ = tx.send((peer, identity, inbound)).await;
+        });
+        Ok(())
+    }
+
+    async fn handle_inbound(
+        &self,
+        swarm: &mut Swarm<MtrxaiBehaviour>,
+        peer: PeerId,
+        proved: Option<String>,
+        inbound: Inbound,
+    ) -> anyhow::Result<()> {
+        if let Some(id) = &proved {
+            self.remember_identity(peer, id).await;
+        }
+        // The libp2p id is authenticated, so an earlier proof still holds.
+        let identity = match proved {
+            Some(id) => Some(id),
+            None => self
+                .verified
+                .lock()
+                .await
+                .iter()
+                .find(|(_, libp2p)| **libp2p == peer)
+                .map(|(id, _)| id.clone()),
+        };
+        match inbound {
+            Inbound::Gossip(msg) => self.handle_gossip(swarm, peer, identity, msg).await,
+            Inbound::Request(request, channel) => {
+                self.handle_proxy_request(swarm, peer, identity, request, channel)
+                    .await
+            }
+        }
+    }
+
+    async fn remember_identity(&self, libp2p: PeerId, peer_id: &str) {
+        let known = {
+            let mut verified = self.verified.lock().await;
+            verified.retain(|id, known| *known != libp2p || id == peer_id);
+            verified.insert(peer_id.to_string(), libp2p) == Some(libp2p)
+        };
+        if !known {
+            // Whatever was announced under this name before may not have come from this peer.
+            self.peer_cache.lock().await.remove(peer_id);
+        }
+        self.mtrxai_to_libp2p
+            .lock()
+            .await
+            .insert(peer_id.to_string(), libp2p);
+        let previous = self
+            .libp2p_to_mtrxai
+            .lock()
+            .await
+            .insert(libp2p, peer_id.to_string())
+            .unwrap_or_else(|| libp2p.to_string());
+
+        let flags = self.proxy_state.swarm_directory.flags(peer_id);
+        let changed = {
+            let mut registry = self.peer_registry.lock().await;
+            let key = swarm_peer_registry_key(peer_id, &self.swarm_id);
+            let tracked = registry
+                .remove(&key)
+                .or_else(|| registry.remove(&swarm_peer_registry_key(&previous, &self.swarm_id)));
+            tracked.is_some_and(|mut tracked| {
+                let changed = tracked.attestation_flags != flags || tracked.peer_id != peer_id;
+                tracked.peer_id = peer_id.to_string();
+                tracked.attestation_flags = flags;
+                registry.insert(key, tracked);
+                changed
+            })
+        };
+        if changed {
+            sync_swarm_peer_connections(
+                &self.shared_state,
+                &self.peer_registry,
+                &self.proxy_state.tx_store,
+                &self.proxy_state.peer_stats,
+            )
+            .await;
+        }
+    }
+
+    /// Tasks (OCR, detection, speech) offered on this swarm.
+    async fn offered_tasks(&self) -> Vec<serde_json::Value> {
+        crate::agent_harness::policy::advertised_tasks(
+            &self.proxy_state,
+            &crate::agent_harness::policy::NetworkRef::Swarm(self.swarm_id.clone()),
+        )
+        .await
+    }
+
     async fn build_catalog_sync(&self) -> StreamMessage {
+        let tasks = self.offered_tasks().await;
         let state = self.shared_state.lock().await;
-        let models = compact_models_for_gossip(&state.local_models_full);
+        let mut models = compact_models_for_gossip(&state.local_models_full);
+        models.extend(compact_models_for_gossip(&tasks));
         let peer_info = compact_peer_info_for_gossip(&state.peer_info);
         let gpu_host = compact_gpu_for_gossip(&state.last_gpu_host);
         drop(state);
@@ -1048,6 +1319,7 @@ impl P2pManager {
             trust_level: Some(trust_level.to_string()),
             provider_static_pk,
             cell_e2ee: crate::sealed_cell::local_advert(&self.proxy_state).await,
+            identity: self.own_identity().await,
         }
     }
 
@@ -1070,8 +1342,10 @@ impl P2pManager {
         if let Err(e) = self.refresh_local_catalog().await {
             eprintln!("P2P catalog refresh warning (swarm {}): {e}", self.swarm_id);
         }
+        let tasks = self.offered_tasks().await;
         let state = self.shared_state.lock().await;
-        let models = compact_models_for_gossip(&state.local_models_full);
+        let mut models = compact_models_for_gossip(&state.local_models_full);
+        models.extend(compact_models_for_gossip(&tasks));
         let peer_info = compact_peer_info_for_gossip(&state.peer_info);
         let gpu_host = compact_gpu_for_gossip(&state.last_gpu_host);
         drop(state);
@@ -1128,6 +1402,7 @@ impl P2pManager {
             trust_level: Some(trust_level.to_string()),
             provider_static_pk,
             cell_e2ee: crate::sealed_cell::local_advert(&self.proxy_state).await,
+            identity: self.own_identity().await,
         };
         fit_catalog_gossip(&mut msg);
         let model_count = match &msg {
@@ -1161,6 +1436,7 @@ impl P2pManager {
 
     async fn rebuild_swarm_catalog(&self) {
         let local = self.local_cached_record().await;
+        let refused = self.refused_providers().await;
         let cache = self.peer_cache.lock().await;
         let mut all_peers: Vec<&CachedPeerRecord> = cache.values().collect();
         all_peers.push(&local);
@@ -1175,7 +1451,7 @@ impl P2pManager {
         > = HashMap::new();
 
         for peer in all_peers {
-            if !peer.accepting_jobs {
+            if !peer.accepting_jobs || refused.contains(&peer.peer_id) {
                 continue;
             }
             for model in &peer.models {
@@ -1258,7 +1534,9 @@ impl P2pManager {
                 ..
             })) => {
                 if let Ok(gossip) = decode_gossip(&message.data) {
-                    self.handle_gossip(swarm, gossip).await?;
+                    let source = message.source;
+                    self.identify(swarm, source, Inbound::Gossip(gossip))
+                        .await?;
                 }
             }
             SwarmEvent::Behaviour(MtrxaiBehaviourEvent::Rendezvous(
@@ -1365,8 +1643,16 @@ impl P2pManager {
                 let _ = swarm.behaviour_mut().proxy.send_request(&peer_id, sync);
             }
             SwarmEvent::ConnectionClosed { peer_id, .. } => {
-                if !self.bootnode_peer_ids.contains(&peer_id) && !swarm.is_connected(&peer_id) {
+                // Two peers that dial each other at once drop the spare connection.
+                if swarm.is_connected(&peer_id) {
+                    return Ok(());
+                }
+                if !self.bootnode_peer_ids.contains(&peer_id) {
                     self.handled_swarm_peers.lock().await.remove(&peer_id);
+                    // An old RTT would keep ranking this peer among the reachable ones.
+                    if let Some(mtrxai) = self.libp2p_to_mtrxai.lock().await.get(&peer_id) {
+                        self.peer_latency_ms.lock().await.remove(mtrxai);
+                    }
                 }
                 self.untrack_libp2p_peer(peer_id).await;
                 sync_swarm_peer_connections(
@@ -1404,31 +1690,49 @@ impl P2pManager {
         Ok(())
     }
 
-    async fn handle_proxy_rr_message(
+    async fn handle_proxy_request(
         &self,
         swarm: &mut Swarm<MtrxaiBehaviour>,
         peer: PeerId,
-        message: request_response::Message<StreamMessage, StreamMessage>,
+        identity: Option<String>,
+        request: StreamMessage,
+        channel: ResponseChannel<StreamMessage>,
     ) -> anyhow::Result<()> {
-        let consumer_mtrxai = self
-            .libp2p_to_mtrxai
-            .lock()
-            .await
-            .get(&peer)
-            .cloned()
-            .unwrap_or_else(|| peer.to_string());
-
-        match message {
-            request_response::Message::Request {
-                request, channel, ..
-            } => match request {
-                StreamMessage::Ping => {
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
-                }
-                StreamMessage::CatalogSync {
+        let consumer_mtrxai = match &identity {
+            Some(id) => id.clone(),
+            None => self
+                .libp2p_to_mtrxai
+                .lock()
+                .await
+                .get(&peer)
+                .cloned()
+                .unwrap_or_else(|| peer.to_string()),
+        };
+        match request {
+            StreamMessage::Ping => {
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::CatalogSync {
+                peer_id,
+                models,
+                peer_info,
+                gpu_host,
+                accepting_jobs,
+                listen_addrs,
+                tee_capable,
+                trust_level,
+                gpu_model,
+                provider_static_pk,
+                cell_e2ee,
+                ..
+            } => {
+                self.apply_remote_catalog(
+                    swarm,
+                    Some(peer),
+                    identity,
                     peer_id,
                     models,
                     peer_info,
@@ -1440,65 +1744,112 @@ impl P2pManager {
                     gpu_model,
                     provider_static_pk,
                     cell_e2ee,
-                    ..
-                } => {
-                    self.apply_remote_catalog(
-                        swarm,
-                        peer_id,
-                        models,
-                        peer_info,
-                        gpu_host,
-                        accepting_jobs,
-                        listen_addrs,
-                        tee_capable,
-                        trust_level,
-                        gpu_model,
-                        provider_static_pk,
-                        cell_e2ee,
+                )
+                .await;
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyRequest { req_id, path, body } => {
+                if self.is_peer_blocked(&consumer_mtrxai).await {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponse {
+                            req_id,
+                            body: String::new(),
+                            error: Some(BLOCKED_CONSUMER_ERROR.to_string()),
+                        },
+                    );
+                    return Ok(());
+                }
+                if !self.accepts(identity.as_deref()).await {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponse {
+                            req_id,
+                            body: String::new(),
+                            error: Some(UNATTESTED_CONSUMER_ERROR.to_string()),
+                        },
+                    );
+                    return Ok(());
+                }
+                if e2ee_enabled() {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponse {
+                            req_id,
+                            body: String::new(),
+                            error: Some("Plaintext proxy rejected; upgrade to E2EE v2".to_string()),
+                        },
+                    );
+                } else {
+                    dispatch_swarm_proxy_request(
+                        req_id,
+                        path,
+                        body,
+                        consumer_mtrxai,
+                        self.swarm_id.clone(),
+                        self.proxy_state.clone(),
+                        self.rr_response_tx.clone(),
+                        channel,
                     )
                     .await;
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
                 }
-                StreamMessage::ProxyRequest { req_id, path, body } => {
-                    if e2ee_enabled() {
-                        let _ = swarm.behaviour_mut().proxy.send_response(
-                            channel,
-                            StreamMessage::ProxyResponse {
-                                req_id,
-                                body: String::new(),
-                                error: Some(
-                                    "Plaintext proxy rejected; upgrade to E2EE v2".to_string(),
-                                ),
-                            },
-                        );
-                    } else {
-                        dispatch_swarm_proxy_request(
+            }
+            StreamMessage::EncryptedProxyRequest {
+                req_id,
+                path,
+                room_id,
+                consumer_ephemeral_pk,
+                nonce,
+                ciphertext,
+                aad_version,
+                auth,
+                ..
+            } => {
+                let blocked = self.is_peer_blocked(&consumer_mtrxai).await
+                    || match &auth {
+                        Some(proof) => self.is_peer_blocked(&proof.peer_id).await,
+                        None => false,
+                    };
+                let refusal = if blocked {
+                    Some(BLOCKED_CONSUMER_ERROR)
+                } else if !self.accepts(identity.as_deref()).await {
+                    Some(UNATTESTED_CONSUMER_ERROR)
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::EncryptedProxyResponse {
                             req_id,
-                            path,
-                            body,
-                            consumer_mtrxai,
-                            self.swarm_id.clone(),
-                            self.proxy_state.clone(),
-                            self.rr_response_tx.clone(),
-                            channel,
-                        )
-                        .await;
-                    }
+                            nonce: vec![],
+                            ciphertext: vec![],
+                            aad_version,
+                            error: Some(refusal.to_string()),
+                            stream: None,
+                        },
+                    );
+                    return Ok(());
                 }
-                StreamMessage::EncryptedProxyRequest {
-                    req_id,
-                    path,
-                    room_id,
-                    consumer_ephemeral_pk,
-                    nonce,
-                    ciphertext,
-                    aad_version,
-                    auth,
-                } => {
-                    if auth.is_none() {
+                if auth.is_none() {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::EncryptedProxyResponse {
+                            req_id,
+                            nonce: vec![],
+                            ciphertext: vec![],
+                            aad_version,
+                            error: Some("Proxy auth required".to_string()),
+                            stream: None,
+                        },
+                    );
+                    return Ok(());
+                }
+                if let Some(proof) = &auth {
+                    if !verify_proxy_auth(proof, &self.p2p_token, &proof.peer_id) {
                         let _ = swarm.behaviour_mut().proxy.send_response(
                             channel,
                             StreamMessage::EncryptedProxyResponse {
@@ -1506,196 +1857,214 @@ impl P2pManager {
                                 nonce: vec![],
                                 ciphertext: vec![],
                                 aad_version,
-                                error: Some("Proxy auth required".to_string()),
+                                error: Some("Proxy auth failed".to_string()),
                                 stream: None,
                             },
                         );
                         return Ok(());
                     }
-                    if let Some(proof) = &auth {
-                        if !verify_proxy_auth(proof, &self.p2p_token, &proof.peer_id) {
-                            let _ = swarm.behaviour_mut().proxy.send_response(
-                                channel,
-                                StreamMessage::EncryptedProxyResponse {
-                                    req_id,
-                                    nonce: vec![],
-                                    ciphertext: vec![],
-                                    aad_version,
-                                    error: Some("Proxy auth failed".to_string()),
-                                    stream: None,
-                                },
-                            );
-                            return Ok(());
-                        }
-                    }
-                    println!(
-                        "🔐 Swarm {} handling encrypted proxy {} from {}",
-                        self.swarm_id, req_id, consumer_mtrxai
-                    );
-                    self.mtrxai_to_libp2p
-                        .lock()
-                        .await
-                        .insert(consumer_mtrxai.clone(), peer);
-                    self.libp2p_to_mtrxai
-                        .lock()
-                        .await
-                        .insert(peer, consumer_mtrxai.clone());
-                    dispatch_swarm_encrypted_proxy_request(
-                        req_id,
-                        path,
-                        room_id,
-                        consumer_ephemeral_pk,
-                        nonce,
-                        ciphertext,
-                        aad_version,
-                        consumer_mtrxai,
-                        peer,
-                        self.swarm_id.clone(),
-                        self.proxy_state.clone(),
-                        self.rr_response_tx.clone(),
-                        self.reverse_proxy_tx.clone(),
-                        self.pending_reverse_proxies.clone(),
-                        self.active_encrypted_proxies.clone(),
-                        channel,
-                    )
-                    .await;
                 }
-                StreamMessage::EncryptedProxyStreamChunk {
+                println!(
+                    "🔐 Swarm {} handling encrypted proxy {} from {}",
+                    self.swarm_id, req_id, consumer_mtrxai
+                );
+                self.mtrxai_to_libp2p
+                    .lock()
+                    .await
+                    .insert(consumer_mtrxai.clone(), peer);
+                self.libp2p_to_mtrxai
+                    .lock()
+                    .await
+                    .insert(peer, consumer_mtrxai.clone());
+                dispatch_swarm_encrypted_proxy_request(
                     req_id,
-                    seq,
+                    path,
+                    room_id,
+                    consumer_ephemeral_pk,
                     nonce,
                     ciphertext,
-                    done,
-                    ..
-                } => {
-                    self.handle_encrypted_stream_chunk(req_id, seq, nonce, ciphertext, done)
-                        .await;
+                    aad_version,
+                    consumer_mtrxai,
+                    peer,
+                    self.swarm_id.clone(),
+                    self.proxy_state.clone(),
+                    self.rr_response_tx.clone(),
+                    self.reverse_proxy_tx.clone(),
+                    self.pending_reverse_proxies.clone(),
+                    self.active_encrypted_proxies.clone(),
+                    channel,
+                )
+                .await;
+            }
+            StreamMessage::EncryptedProxyStreamChunk {
+                req_id,
+                seq,
+                nonce,
+                ciphertext,
+                done,
+                ..
+            } => {
+                self.handle_encrypted_stream_chunk(req_id, seq, nonce, ciphertext, done)
+                    .await;
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyAuth { proof } => {
+                if verify_proxy_auth(&proof, &self.p2p_token, &proof.peer_id) {
                     let _ = swarm
                         .behaviour_mut()
                         .proxy
                         .send_response(channel, StreamMessage::Pong);
-                }
-                StreamMessage::ProxyAuth { proof } => {
-                    if verify_proxy_auth(&proof, &self.p2p_token, &proof.peer_id) {
-                        let _ = swarm
-                            .behaviour_mut()
-                            .proxy
-                            .send_response(channel, StreamMessage::Pong);
-                    } else {
-                        let _ = swarm.behaviour_mut().proxy.send_response(
-                            channel,
-                            StreamMessage::ProxyResponseError {
-                                req_id: String::new(),
-                                error: "Proxy auth failed".to_string(),
-                            },
-                        );
-                    }
-                }
-                StreamMessage::ProxyRequestStart { req_id, path } => {
-                    self.pending_incoming_proxy.lock().await.insert(
-                        req_id,
-                        PendingIncomingProxy {
-                            path,
-                            chunks: Vec::new(),
+                } else {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponseError {
+                            req_id: String::new(),
+                            error: "Proxy auth failed".to_string(),
                         },
                     );
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
                 }
-                StreamMessage::ProxyRequestChunk { req_id, seq, chunk } => {
-                    if let Some(pending) = self.pending_incoming_proxy.lock().await.get_mut(&req_id)
-                    {
-                        pending.chunks.push((seq, chunk));
-                    }
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyRequestStart { req_id, path } => {
+                self.pending_incoming_proxy.lock().await.insert(
+                    req_id,
+                    PendingIncomingProxy {
+                        path,
+                        chunks: Vec::new(),
+                    },
+                );
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyRequestChunk { req_id, seq, chunk } => {
+                if let Some(pending) = self.pending_incoming_proxy.lock().await.get_mut(&req_id) {
+                    pending.chunks.push((seq, chunk));
                 }
-                StreamMessage::ProxyRequestEnd { req_id } => {
-                    let pending = self.pending_incoming_proxy.lock().await.remove(&req_id);
-                    if let Some(mut pending) = pending {
-                        pending.chunks.sort_by_key(|(seq, _)| *seq);
-                        let body_str: String = pending.chunks.into_iter().map(|(_, c)| c).collect();
-                        match serde_json::from_str::<serde_json::Value>(&body_str) {
-                            Ok(body) => {
-                                dispatch_swarm_proxy_request(
-                                    req_id,
-                                    pending.path,
-                                    body,
-                                    consumer_mtrxai,
-                                    self.swarm_id.clone(),
-                                    self.proxy_state.clone(),
-                                    self.rr_response_tx.clone(),
-                                    channel,
-                                )
-                                .await;
-                            }
-                            Err(e) => {
-                                let _ = swarm.behaviour_mut().proxy.send_response(
-                                    channel,
-                                    StreamMessage::ProxyResponse {
-                                        req_id,
-                                        body: String::new(),
-                                        error: Some(format!("Invalid JSON body: {e}")),
-                                    },
-                                );
-                            }
-                        }
-                    } else {
-                        let _ = swarm.behaviour_mut().proxy.send_response(
-                            channel,
-                            StreamMessage::ProxyResponse {
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyRequestEnd { req_id } => {
+                let pending = self.pending_incoming_proxy.lock().await.remove(&req_id);
+                let refusal = if self.is_peer_blocked(&consumer_mtrxai).await {
+                    Some(BLOCKED_CONSUMER_ERROR)
+                } else if !self.accepts(identity.as_deref()).await {
+                    Some(UNATTESTED_CONSUMER_ERROR)
+                } else if e2ee_enabled() {
+                    Some("Plaintext proxy rejected; upgrade to E2EE v2")
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponse {
+                            req_id,
+                            body: String::new(),
+                            error: Some(refusal.to_string()),
+                        },
+                    );
+                } else if let Some(mut pending) = pending {
+                    pending.chunks.sort_by_key(|(seq, _)| *seq);
+                    let body_str: String = pending.chunks.into_iter().map(|(_, c)| c).collect();
+                    match serde_json::from_str::<serde_json::Value>(&body_str) {
+                        Ok(body) => {
+                            dispatch_swarm_proxy_request(
                                 req_id,
-                                body: String::new(),
-                                error: Some("Unknown proxy request".to_string()),
-                            },
-                        );
+                                pending.path,
+                                body,
+                                consumer_mtrxai,
+                                self.swarm_id.clone(),
+                                self.proxy_state.clone(),
+                                self.rr_response_tx.clone(),
+                                channel,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            let _ = swarm.behaviour_mut().proxy.send_response(
+                                channel,
+                                StreamMessage::ProxyResponse {
+                                    req_id,
+                                    body: String::new(),
+                                    error: Some(format!("Invalid JSON body: {e}")),
+                                },
+                            );
+                        }
                     }
+                } else {
+                    let _ = swarm.behaviour_mut().proxy.send_response(
+                        channel,
+                        StreamMessage::ProxyResponse {
+                            req_id,
+                            body: String::new(),
+                            error: Some("Unknown proxy request".to_string()),
+                        },
+                    );
                 }
-                StreamMessage::ProxyResponseChunk { req_id, chunk } => {
-                    self.proxy_state
-                        .stats_stream_progress(&req_id, chunk.len() as u64, 0);
-                    let tx = self
-                        .pending_proxy_by_req_id
-                        .lock()
-                        .await
-                        .get(&req_id)
-                        .cloned();
-                    if let Some(tx) = tx {
-                        let _ = tx.send(Ok(chunk)).await;
-                    }
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyResponseChunk { req_id, chunk } => {
+                self.proxy_state
+                    .stats_stream_progress(&req_id, chunk.len() as u64, 0);
+                let tx = self
+                    .pending_proxy_by_req_id
+                    .lock()
+                    .await
+                    .get(&req_id)
+                    .cloned();
+                if let Some(tx) = tx {
+                    let _ = tx.send(Ok(chunk)).await;
                 }
-                StreamMessage::ProxyResponseDone { req_id } => {
-                    self.pending_proxy_by_req_id.lock().await.remove(&req_id);
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyResponseDone { req_id } => {
+                self.pending_proxy_by_req_id.lock().await.remove(&req_id);
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            StreamMessage::ProxyResponseError { req_id, error } => {
+                self.proxy_state.stats_request_error(&req_id);
+                if let Some(tx) = self.pending_proxy_by_req_id.lock().await.remove(&req_id) {
+                    let _ = tx.send(Err(error)).await;
                 }
-                StreamMessage::ProxyResponseError { req_id, error } => {
-                    self.proxy_state.stats_request_error(&req_id);
-                    if let Some(tx) = self.pending_proxy_by_req_id.lock().await.remove(&req_id) {
-                        let _ = tx.send(Err(error)).await;
-                    }
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
-                }
-                _ => {
-                    let _ = swarm
-                        .behaviour_mut()
-                        .proxy
-                        .send_response(channel, StreamMessage::Pong);
-                }
-            },
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+            _ => {
+                let _ = swarm
+                    .behaviour_mut()
+                    .proxy
+                    .send_response(channel, StreamMessage::Pong);
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_proxy_rr_message(
+        &self,
+        swarm: &mut Swarm<MtrxaiBehaviour>,
+        peer: PeerId,
+        message: request_response::Message<StreamMessage, StreamMessage>,
+    ) -> anyhow::Result<()> {
+        match message {
+            request_response::Message::Request {
+                request, channel, ..
+            } => {
+                self.identify(swarm, Some(peer), Inbound::Request(request, channel))
+                    .await?;
+            }
             request_response::Message::Response {
                 request_id,
                 response,
@@ -1926,6 +2295,8 @@ impl P2pManager {
     async fn handle_gossip(
         &self,
         swarm: &mut Swarm<MtrxaiBehaviour>,
+        peer: PeerId,
+        identity: Option<String>,
         msg: GossipMessage,
     ) -> anyhow::Result<()> {
         match msg {
@@ -1945,6 +2316,8 @@ impl P2pManager {
             } => {
                 self.apply_remote_catalog(
                     swarm,
+                    Some(peer),
+                    identity,
                     peer_id,
                     models,
                     peer_info,
@@ -1965,6 +2338,11 @@ impl P2pManager {
                 requested_by,
             } => {
                 if requested_by == self.peer_id {
+                    return Ok(());
+                }
+                if !self.accepts(identity.as_deref()).await
+                    || identity.is_some_and(|id| id != requested_by)
+                {
                     return Ok(());
                 }
                 let cfg = self.proxy_state.client_config.read().await;
@@ -2027,7 +2405,7 @@ impl P2pManager {
             }
         }
 
-        let target_mtrxai_peer = if let Some(peer) = cmd.target_peer {
+        let target_mtrxai_peer = if let Some(peer) = cmd.target_peer.clone() {
             if self.is_peer_blocked(&peer).await {
                 let _ = cmd
                     .response_tx
@@ -2035,10 +2413,27 @@ impl P2pManager {
                     .await;
                 return Ok(());
             }
+            if !self.may_send_to(&peer).await {
+                let _ = cmd
+                    .response_tx
+                    .send(Err(format!(
+                        "Peer {peer} does not meet the attestation this swarm requires"
+                    )))
+                    .await;
+                return Ok(());
+            }
             peer
         } else {
             let peers = self.peers_for_ranking().await;
-            let blocked = self.blocked_peers().await;
+            let mut blocked = self.blocked_peers().await;
+            let refused = self.refused_providers().await;
+            let hidden = peers.iter().any(|p| {
+                refused.contains(&p.peer_id)
+                    && p.models
+                        .iter()
+                        .any(|m| m.get("name").and_then(|n| n.as_str()) == Some(&cmd.model))
+            });
+            blocked.extend(refused);
             let latency = self.peer_latency_ms.lock().await.clone();
             let require_tee = crate::security::require_tee()
                 || self
@@ -2055,15 +2450,28 @@ impl P2pManager {
                 &blocked,
                 &latency,
                 require_tee,
+                &self.routing_hints(&cmd.model).await,
             );
             if ranked.is_empty() {
                 let _ = cmd
                     .response_tx
-                    .send(Err(format!("No swarm peers for model {}", cmd.model)))
+                    .send(Err(if hidden {
+                        format!(
+                            "The swarm peers with model {} do not meet the required attestation",
+                            cmd.model
+                        )
+                    } else {
+                        format!("No swarm peers for model {}", cmd.model)
+                    }))
                     .await;
                 return Ok(());
             }
-            ranked[0].clone()
+            let provider = ranked[0].clone();
+            self.last_provider_by_model
+                .lock()
+                .await
+                .insert(cmd.model.clone(), (provider.clone(), Instant::now()));
+            provider
         };
 
         let libp2p_peer = self.resolve_libp2p_peer(&target_mtrxai_peer).await;
@@ -2088,6 +2496,41 @@ impl P2pManager {
                 self.dial_mtrxai_peer(swarm, &target_mtrxai_peer, &listen_addrs)
                     .await;
             }
+        }
+
+        // A cell that claims hardware evidence must prove, with a fresh nonce, that it was
+        // not tampered with before it gets prompts (see cell_attest).
+        let advert = self
+            .peer_cache
+            .lock()
+            .await
+            .get(&target_mtrxai_peer)
+            .and_then(|r| r.cell_e2ee.clone());
+        let seal_policy = self.rules().await.seal_policy();
+        match crate::cell_attest::gate(seal_policy, &target_mtrxai_peer, advert.as_ref(), &cmd.body)
+        {
+            Err(e) => {
+                let _ = cmd.response_tx.send(Err(e)).await;
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Challenge) => {
+                let sender = self
+                    .proxy_state
+                    .shared_state
+                    .lock()
+                    .await
+                    .swarm_proxy_request_tx
+                    .clone();
+                tokio::spawn(crate::cell_attest::challenge_then_send(
+                    sender,
+                    seal_policy,
+                    target_mtrxai_peer,
+                    advert.expect("challenge needs an advert"),
+                    cmd,
+                ));
+                return Ok(());
+            }
+            Ok(crate::cell_attest::Gate::Proceed) => {}
         }
 
         let body_str = serde_json::to_string(&cmd.body)?;
@@ -2180,6 +2623,15 @@ impl P2pManager {
             self.pending_outbound_proxies.lock().await.push(pending);
             return;
         }
+        // Peers may have changed while the request waited for the connection.
+        if !self.may_send_to(&pending.target_mtrxai_peer).await {
+            self.fail_proxy_request(
+                &pending.req_id,
+                "The peer does not meet the attestation this swarm requires".into(),
+            )
+            .await;
+            return;
+        }
 
         if !pending.sealed_checked {
             if let Err(e) = self.seal_for_provider_cell(&mut pending).await {
@@ -2217,6 +2669,7 @@ impl P2pManager {
                 }
             };
             pending.provider_static_public = Some(provider_pk);
+            let own_identity = self.own_identity().await;
             let cfg = self.proxy_state.client_config.read().await;
             match encrypt_proxy_request(
                 &self.proxy_state.tx_store,
@@ -2230,8 +2683,11 @@ impl P2pManager {
             )
             .await
             {
-                Ok((msg, secret)) => {
+                Ok((mut msg, secret)) => {
                     pending.consumer_ephemeral_secret = Some(secret);
+                    if let StreamMessage::EncryptedProxyRequest { identity, .. } = &mut msg {
+                        *identity = own_identity;
+                    }
                     msg
                 }
                 Err(e) => {
@@ -2272,8 +2728,14 @@ impl P2pManager {
     /// Seal the request to the provider's inference cell when it advertises one (policy
     /// `MTRXAI_SEALED_INFERENCE`). The provider then only relays ciphertext; the response
     /// channel is wrapped so the client still receives plaintext lines.
-    async fn seal_for_provider_cell(&self, pending: &mut PendingOutboundProxy) -> Result<(), String> {
+    async fn seal_for_provider_cell(
+        &self,
+        pending: &mut PendingOutboundProxy,
+    ) -> Result<(), String> {
         pending.sealed_checked = true;
+        if crate::cell_attest::is_attest_body(&pending.body) {
+            return Ok(());
+        }
         let advert = self
             .peer_cache
             .lock()
@@ -2281,7 +2743,7 @@ impl P2pManager {
             .get(&pending.target_mtrxai_peer)
             .and_then(|r| r.cell_e2ee.clone());
         let prepared = crate::sealed_cell::prepare_outbound(
-            crate::sealed_cell::policy(),
+            self.rules().await.seal_policy(),
             &pending.target_mtrxai_peer,
             advert.as_ref(),
             &pending.path,
@@ -2707,17 +3169,24 @@ impl P2pManager {
     }
 
     async fn blocked_peers(&self) -> HashSet<String> {
-        self.proxy_state
+        let mut blocked: HashSet<String> = self
+            .proxy_state
             .tx_store
             .list_blocked_peers()
             .await
             .unwrap_or_default()
             .into_iter()
             .map(|b| b.peer_id)
-            .collect()
+            .collect();
+        // Providers whose cell failed attestation are never picked.
+        blocked.extend(crate::cell_attest::quarantined_providers());
+        blocked
     }
 
     async fn resolve_libp2p_peer(&self, mtrxai_peer_id: &str) -> PeerId {
+        if let Some(proved) = self.verified.lock().await.get(mtrxai_peer_id) {
+            return *proved;
+        }
         if let Some(cached) = self.mtrxai_to_libp2p.lock().await.get(mtrxai_peer_id) {
             return *cached;
         }
@@ -2774,6 +3243,12 @@ impl P2pManager {
             .await
             .insert(libp2p_id, mtrxai_id.clone());
 
+        let proved = self.verified.lock().await.get(&mtrxai_id) == Some(&libp2p_id);
+        let attestation_flags = if proved {
+            self.proxy_state.swarm_directory.flags(&mtrxai_id)
+        } else {
+            0
+        };
         let key = swarm_peer_registry_key(&mtrxai_id, &self.swarm_id);
         self.peer_registry.lock().await.insert(
             key,
@@ -2784,7 +3259,7 @@ impl P2pManager {
                 direction,
                 connected_at: Instant::now(),
                 data_channel_open: true,
-                attestation_flags: 0,
+                attestation_flags,
             },
         );
     }

@@ -126,8 +126,20 @@ jobs:
       matrix:
         test:
           - agent_compat
+          - agent_git
+          - agent_harness_device
           - agent_harness_host
+          - agent_keep_awake
+          - agent_host_protection
           - agent_proxy_http
+          - agent_ports
+          - agent_project_sandbox
+          - agent_preferences
+          - agent_uploads
+          - agent_self_config
+          - device_link_relay
+          - agent_todos
+          - agent_switch_model
           - attestation
           - e2ee_security
           - llm_backend
@@ -136,13 +148,18 @@ jobs:
           - llm_proxy_multi
           - llm_registry
           - llm_server_integrations
+          - managed_cell
           - network_controls
           - network_models
+          - network_tasks
           - ollama_client
           - sealed_inference
           - swarm_mode
+          - swarm_attestation
+          - genuine_tpm
           - token_usage
           - tx_db
+          - web_search
     steps:
       - name: Checkout peer
         uses: actions/checkout@v4
@@ -183,5 +200,11 @@ jobs:
           workspaces: mtrxAI-peer
           shared-key: peer-tests
 
+      - name: Install software TPM
+        if: matrix.test == 'genuine_tpm'
+        run: sudo apt-get update -q && sudo apt-get install -y -q swtpm
+
       - name: cargo test -p peer-tests --test ${{ matrix.test }}
+        env:
+          MTRXAI_REQUIRE_SWTPM: "1"
         run: cargo test -p peer-tests --test ${{ matrix.test }} -- --nocapture

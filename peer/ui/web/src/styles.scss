@@ -81,6 +81,12 @@ html {
   --series-6: #0aac23;
   --series-7: #9887ef;
   --series-8: #eb6263;
+  // Space taken by the phone's status bar, camera cutout and gesture bar: the app draws behind them.
+  // Use these instead of env(): the shell zeroes --safe-bottom where its bottom bar already covers it.
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
   --mono: 'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -159,7 +165,9 @@ form .mat-mdc-form-field, .stack > .mat-mdc-form-field { width: 100%; }
 .md pre { background: #050505; border: 1px solid var(--app-border); border-radius: 8px; padding: 10px 12px; overflow-x: auto; }
 .md code { background: rgba(255,255,255,0.06); border-radius: 4px; padding: 1px 4px; }
 .md pre code { background: none; padding: 0; }
-.md table { border-collapse: collapse; }
+.md ul, .md ol { padding-left: 24px; }
+// Wide tables scroll on their own instead of widening the page; words in cells are not split.
+.md table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: break-word; }
 .md th, .md td { border: 1px solid var(--app-border); padding: 4px 8px; }
 .md a { color: var(--mat-sys-primary); }
 

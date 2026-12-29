@@ -15,9 +15,6 @@ on:
         description: mtrxAI-common git ref (branch, tag, or SHA). Example version/0.4.0. Empty uses the repo variable MTRXAI_COMMON_REF, then this workflow branch.
         required: false
         type: string
-  push:
-    tags:
-      - "v*"
 
 concurrency:
   group: peer-release-container-${{ github.ref }}

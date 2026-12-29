@@ -2,8 +2,10 @@
 //! (`/api/client/agent/*`, `/api/client/speech/*`, `/api/client/vision/*`; `/api/peer/*` aliases
 //! work through the existing middleware).
 
-use super::config::{AgentHarnessConfig, ApprovalMode, SpeechConfig, VisionConfig};
+use super::policy::{self, Caller};
+use super::approval::{pin_state, Answer};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
+use super::settings::{self, redacted_config, ConfigUpdate};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
 use super::vision;
 use mtrxai_protocol::vision::{AnalyzeRequest, DetectRequest, OcrRequest};
@@ -12,7 +14,7 @@ use crate::llm_proxy::ProxyState;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -49,13 +51,19 @@ pub fn router(state: ProxyState) -> Router {
     Router::new()
         .route("/api/client/agent/info", get(get_info))
         .route("/api/client/agent/config", get(get_config).put(put_config))
+        .route("/api/client/agent/inference", get(get_inference))
         .route("/api/client/agent/browse", get(get_browse))
         .route("/api/client/agent/sessions", get(list_sessions).post(create_session))
         .route("/api/client/agent/sessions/:id", get(get_session).delete(delete_session))
         .route("/api/client/agent/sessions/:id/events", get(get_events))
         .route("/api/client/agent/sessions/:id/messages", post(post_message))
+        .route("/api/client/agent/sessions/:id/uploads", post(post_upload))
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
+        .route("/api/client/agent/sessions/:id/protection", put(put_protection))
+        .route("/api/client/agent/sessions/:id/model", put(put_model))
+        .route("/api/client/agent/sessions/:id/ports", put(put_ports))
+        .route("/api/client/agent/projects/:id/sandbox", put(put_project_sandbox))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -63,13 +71,15 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/schedules", get(list_schedules).post(create_schedule))
         .route(
             "/api/client/agent/schedules/:id",
-            axum::routing::put(update_schedule).delete(delete_schedule),
+            put(update_schedule).delete(delete_schedule),
         )
         .route("/api/client/agent/schedules/:id/run", post(run_schedule))
         .route("/api/client/agent/skills", get(get_skills))
+        .route("/api/client/agent/keep-awake", get(get_keep_awake).post(post_keep_awake))
         .route("/api/client/agent/pairing", post(post_pairing))
         .route("/api/client/agent/devices", get(get_devices))
         .route("/api/client/agent/devices/:id", delete(delete_device))
+        .route("/api/client/agent/devices/:id/approval-pin", put(put_approval_pin))
         .route("/api/client/agent/remotes", get(get_remotes).post(post_remote))
         .route("/api/client/agent/remotes/:id", delete(delete_remote))
         .route("/api/client/agent/remotes/:id/call", post(post_remote_call))
@@ -89,7 +99,7 @@ pub fn router(state: ProxyState) -> Router {
         // Camera frames are sent as base64 JSON (up to ~2 MB).
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         // Model uploads stream the raw body to disk (own size cap), so no body limit layer.
-        .route("/api/client/vision/uploads", axum::routing::put(put_vision_upload))
+        .route("/api/client/vision/uploads", put(put_vision_upload))
         .with_state(state)
 }
 
@@ -123,33 +133,63 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let h = harness(&state);
     let cfg = h.config.read().await.clone();
     let engine = h.detect_container_engine().await;
-    let remote = remote_device(&headers).is_some();
-    let host_shell = super::runtime::find_host_shell(cfg.host_shell.as_deref());
+    let device = remote_device(&headers);
+    let remote = device.is_some();
+    let approvals = device
+        .as_deref()
+        .and_then(|id| cfg.paired_devices.iter().find(|d| d.device_id == id))
+        .map(pin_state);
+    let protection = super::host_protection(&cfg);
+    let host_shell = match &protection {
+        Some(Err(e)) => Err(e.clone()),
+        _ => super::runtime::check_host_shell(cfg.host_shell.as_deref(), protection.is_some()),
+    };
     let host_allowed = super::AgentHarness::host_allowed(&cfg, remote);
+    let workspace = super::device_workspace().map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let peer_id = state.client_config.read().await.peer_id.clone();
     let has_remote_speech = cfg.speech.use_paired_remotes && !cfg.remotes.is_empty()
         || !cfg.speech.remote_peers.is_empty();
     Ok(Json(json!({
         "enabled": cfg.enabled,
         "peer_id": peer_id,
-        "remote_caller": remote_device(&headers).is_some(),
+        "remote_caller": remote,
+        // Peers that cannot take files for an agent do not send this.
+        "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
+        // Sessions can change model after they started; missing on older peers.
+        "switch_model": true,
+        // Whether sessions can open ports. Peers that do not know them do not send this.
+        "ports": workspace.is_none(),
+        // The sessions of a project share one container. Peers that make one per session do not send this.
+        "project_sandbox": workspace.is_none(),
+        // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
+        "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
         "docker": match &engine {
             Ok(d) => json!({"available": true, "version": d.version, "engine": d.cli.flavor, "path": d.cli.program}),
             Err(e) => json!({"available": false, "error": e}),
         },
         "execution": {
-            "default": cfg.default_execution,
+            "default": super::AgentHarness::default_execution(&cfg, remote, engine.is_ok()),
+            // False on phones: the UI hides every container option.
+            "container_supported": workspace.is_none(),
+            // The only folder agents may use there.
+            "workspace_root": workspace,
             "host_allowed": host_allowed,
             "host_available": host_allowed && host_shell.is_ok(),
             "host_error": host_shell.as_ref().err(),
+            // How sessions on the computer are confined; null when they are not (switched off, phones).
+            "host_protection": protection.as_ref().and_then(|p| p.as_ref().ok()),
+            "host_protection_error": protection.as_ref().and_then(|p| p.as_ref().err()),
             "remote_host_allowed": cfg.allow_host_for_remote,
         },
         "default_image": cfg.default_image,
         "default_network": cfg.default_network,
         "default_approval": cfg.default_approval,
         "default_model": cfg.default_model,
-        "allowed_mount_roots": cfg.allowed_mount_roots,
+        "allowed_mount_roots": match &workspace {
+            Some(w) => vec![w.to_string_lossy().to_string()],
+            None => cfg.allowed_mount_roots.clone(),
+        },
         "approval_modes": ["auto", "ask_writes", "read_only"],
         "mcp_servers": cfg.mcp_servers.iter().filter(|m| m.enabled).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "multi_model_profiles": cfg.multi_model_profiles,
@@ -163,28 +203,6 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     })))
 }
 
-fn redacted_config(cfg: &AgentHarnessConfig) -> Value {
-    let mut v = serde_json::to_value(cfg).unwrap_or(Value::Null);
-    if let Some(devs) = v.get_mut("paired_devices").and_then(|d| d.as_array_mut()) {
-        for d in devs {
-            d.as_object_mut().map(|o| o.remove("secret"));
-        }
-    }
-    if let Some(rs) = v.get_mut("remotes").and_then(|d| d.as_array_mut()) {
-        for r in rs {
-            r.as_object_mut().map(|o| o.remove("secret"));
-        }
-    }
-    for k in ["/speech/stt", "/speech/tts", "/vision/endpoint"] {
-        if let Some(ep) = v.pointer_mut(k).and_then(|e| e.as_object_mut()) {
-            if ep.get("api_key").map(|k| !k.is_null()).unwrap_or(false) {
-                ep.insert("api_key".into(), json!("********"));
-            }
-        }
-    }
-    v
-}
-
 async fn get_config(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
     local_only(&headers)?;
     let h = harness(&state);
@@ -192,34 +210,10 @@ async fn get_config(State(state): State<ProxyState>, headers: HeaderMap) -> ApiR
     Ok(Json(redacted_config(&cfg)))
 }
 
-/// Editable settings (pairings/remotes are managed through their own endpoints).
-#[derive(Debug, Deserialize)]
-struct ConfigUpdate {
-    enabled: Option<bool>,
-    docker_bin: Option<String>,
-    docker_runtime: Option<String>,
-    container_engine: Option<super::runtime::Engine>,
-    default_execution: Option<super::runtime::ExecutionMode>,
-    allow_host_for_remote: Option<bool>,
-    host_shell: Option<String>,
-    default_image: Option<String>,
-    default_network: Option<String>,
-    run_as_host_user: Option<bool>,
-    memory_limit: Option<String>,
-    cpu_limit: Option<String>,
-    pids_limit: Option<u32>,
-    allowed_mount_roots: Option<Vec<String>>,
-    default_approval: Option<ApprovalMode>,
-    max_steps: Option<u32>,
-    command_timeout_secs: Option<u64>,
-    default_model: Option<String>,
-    system_prompt_extra: Option<String>,
-    speech: Option<SpeechConfig>,
-    vision: Option<VisionConfig>,
-    mcp_servers: Option<Vec<super::mcp::McpServerConfig>>,
-    skills_dir: Option<String>,
-    relay_addrs: Option<Vec<String>>,
-    multi_model_profiles: Option<Vec<super::multi_model::MultiModelProfile>>,
+/// Networks and engines behind the "Where it runs" settings.
+async fn get_inference(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
+    local_only(&headers)?;
+    Ok(Json(policy::overview(&state).await))
 }
 
 async fn put_config(
@@ -230,146 +224,18 @@ async fn put_config(
     local_only(&headers)?;
     let h = harness(&state);
     let mut cfg = h.config.read().await.clone();
-    if let Some(v) = u.enabled {
-        cfg.enabled = v;
-    }
-    if let Some(v) = u.docker_bin.filter(|s| !s.trim().is_empty()) {
-        // Quotes are common when a path is copied from Explorer or `where.exe`.
-        let v = v.trim().trim_matches('"').trim().to_string();
-        let looks_like_path = v.contains('/') || v.contains('\\');
-        if looks_like_path && !std::path::Path::new(&v).is_file() {
-            return Err(bad(format!("container runtime '{v}' does not exist")));
-        }
-        cfg.docker_bin = v;
-    }
-    if let Some(v) = u.container_engine {
-        cfg.container_engine = v;
-    }
-    if let Some(v) = u.default_execution {
-        cfg.default_execution = v;
-    }
-    if let Some(v) = u.allow_host_for_remote {
-        cfg.allow_host_for_remote = v;
-    }
-    if let Some(v) = u.host_shell {
-        cfg.host_shell = Some(v.trim().to_string()).filter(|s| !s.is_empty());
-    }
-    if let Some(v) = u.docker_runtime {
-        cfg.docker_runtime = Some(v.trim().to_string()).filter(|s| !s.is_empty());
-    }
-    if let Some(v) = u.default_image.filter(|s| !s.trim().is_empty()) {
-        cfg.default_image = v.trim().to_string();
-    }
-    if let Some(v) = u.default_network {
-        if !matches!(v.as_str(), "bridge" | "none") {
-            return Err(bad("default_network must be 'bridge' or 'none'"));
-        }
-        cfg.default_network = v;
-    }
-    if let Some(v) = u.run_as_host_user {
-        cfg.run_as_host_user = v;
-    }
-    if let Some(v) = u.memory_limit.filter(|s| !s.trim().is_empty()) {
-        cfg.memory_limit = v.trim().to_string();
-    }
-    if let Some(v) = u.cpu_limit.filter(|s| !s.trim().is_empty()) {
-        cfg.cpu_limit = v.trim().to_string();
-    }
-    if let Some(v) = u.pids_limit {
-        cfg.pids_limit = v.max(16);
-    }
-    if let Some(roots) = u.allowed_mount_roots {
-        let mut clean = Vec::new();
-        for r in roots.into_iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) {
-            let p = std::path::Path::new(&r);
-            if !p.is_absolute() {
-                return Err(bad(format!("mount root '{r}' must be an absolute path")));
-            }
-            let canon = std::fs::canonicalize(p)
-                .map_err(|e| bad(format!("mount root '{r}' is not accessible: {e}")))?;
-            clean.push(canon.to_string_lossy().to_string());
-        }
-        cfg.allowed_mount_roots = clean;
-    }
-    if let Some(v) = u.default_approval {
-        cfg.default_approval = v;
-    }
-    if let Some(v) = u.max_steps {
-        cfg.max_steps = v.clamp(1, 500);
-    }
-    if let Some(v) = u.command_timeout_secs {
-        cfg.command_timeout_secs = v.clamp(5, 3600);
-    }
-    if let Some(v) = u.default_model {
-        cfg.default_model = Some(v.trim().to_string()).filter(|s| !s.is_empty());
-    }
-    if let Some(v) = u.system_prompt_extra {
-        cfg.system_prompt_extra = Some(v).filter(|s| !s.trim().is_empty());
-    }
-    if let Some(mut sp) = u.speech {
-        // Keep stored API keys when the UI sends back the redacted placeholder.
-        for (new, old) in [(&mut sp.stt, &cfg.speech.stt), (&mut sp.tts, &cfg.speech.tts)] {
-            if new.api_key.as_deref() == Some("********") {
-                new.api_key = old.api_key.clone();
-            }
-        }
-        cfg.speech = sp;
-    }
-    if let Some(mut vi) = u.vision {
-        if vi.endpoint.api_key.as_deref() == Some("********") {
-            vi.endpoint.api_key = cfg.vision.endpoint.api_key.clone();
-        }
-        vi.score_threshold = vi.score_threshold.clamp(0.05, 0.99);
-        vi.threads = vi.threads.min(64);
-        let vdir = vision::catalog::vision_dir(&vi);
-        if vision::catalog::detect_model(&vdir, &vi.detect_model).is_none() {
-            return Err(bad(format!("unknown detection model '{}'", vi.detect_model)));
-        }
-        vi.accelerator = vi.accelerator.trim().to_lowercase();
-        if !vision::accel::valid(&vi.accelerator) {
-            return Err(bad(format!(
-                "unknown accelerator '{}' (one of {})",
-                vi.accelerator,
-                vision::accel::CHOICES.join(", ")
-            )));
-        }
-        vi.gpu_device = vi.gpu_device.min(64);
-        if vision::catalog::ocr_model(&vdir, &vi.ocr_model).is_none() {
-            return Err(bad(format!("unknown OCR model '{}'", vi.ocr_model)));
-        }
-        for m in [&mut vi.chat_model, &mut vi.text_model] {
-            *m = m.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        }
-        cfg.vision = vi;
-    }
-    if let Some(servers) = u.mcp_servers {
-        let mut names = std::collections::HashSet::new();
-        for sc in &servers {
-            super::mcp::validate_config(sc).map_err(bad)?;
-            if !names.insert(sc.name.clone()) {
-                return Err(bad(format!("duplicate MCP server name '{}'", sc.name)));
-            }
-        }
-        cfg.mcp_servers = servers;
-    }
-    if let Some(mut profiles) = u.multi_model_profiles {
-        super::multi_model::validate_profiles(&mut profiles).map_err(bad)?;
-        cfg.multi_model_profiles = profiles;
-    }
-    if let Some(d) = u.skills_dir {
-        cfg.skills_dir = Some(d.trim().to_string()).filter(|d| !d.is_empty());
-    }
-    if let Some(r) = u.relay_addrs {
-        for a in &r {
-            if a.parse::<libp2p::Multiaddr>().is_err() {
-                return Err(bad(format!("relay address '{a}' is not a valid multiaddr")));
-            }
-        }
-        cfg.relay_addrs = r.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
-    }
+    settings::apply(&mut cfg, u).map_err(bad)?;
+    // Networks left behind, or that turned public, must be ticked again on purpose.
+    policy::prune_networks(&mut cfg.inference, &*state.client_config.read().await);
     h.save_config(cfg.clone())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    h.update_keep_awake().await;
+    if let Some(link) = super::link::get() {
+        link.refresh_relays();
+    }
+    // What this peer offers may have changed: announce it again.
+    state.bump_cluster_state();
     Ok(Json(redacted_config(&cfg)))
 }
 
@@ -382,7 +248,10 @@ struct BrowseQuery {
 /// Directory picker limited to allowed mount roots (used by the phone to choose folders).
 async fn get_browse(State(state): State<ProxyState>, Query(q): Query<BrowseQuery>) -> ApiResult {
     let h = harness(&state);
-    let roots = h.config.read().await.allowed_mount_roots.clone();
+    let roots = match super::device_workspace().map_err(bad)? {
+        Some(w) => vec![w.to_string_lossy().to_string()],
+        None => h.config.read().await.allowed_mount_roots.clone(),
+    };
     let Some(path) = q.path.filter(|p| !p.trim().is_empty()) else {
         return Ok(Json(json!({"path": null, "roots": roots, "dirs": roots})));
     };
@@ -444,6 +313,64 @@ async fn get_session(State(state): State<ProxyState>, Path(id): Path<String>) ->
     })))
 }
 
+#[derive(Deserialize)]
+struct Protection {
+    protected: bool,
+}
+
+/// Switch the protection of this computer for one session. Applies from its next command batch.
+async fn put_protection(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Protection>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_protection(&id, p.protected).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+/// Another model for a session that already started. Paired devices may choose it, as they do for
+/// the sessions they create.
+async fn put_model(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(req): Json<super::SetModelRequest>,
+) -> ApiResult {
+    let meta = harness(&state).set_model(&id, req).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+#[derive(Deserialize)]
+struct Ports {
+    ports: Vec<super::ports::PortSpec>,
+}
+
+/// Choose which ports of this computer lead to a session.
+async fn put_ports(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Ports>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_ports(&id, p.ports).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+/// Change the folders, image, network and ports of a project's container. `session` is null when the
+/// project has no container yet.
+async fn put_project_sandbox(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<super::project_sandbox::ProjectSandboxRequest>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_project_sandbox(&id, req).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
     let h = harness(&state);
     h.delete(&id).await.map_err(|e| err(StatusCode::NOT_FOUND, e))?;
@@ -485,6 +412,23 @@ struct MessageBody {
     text: String,
     #[serde(default)]
     via_voice: bool,
+    /// Files sent to `/uploads` before.
+    #[serde(default)]
+    attachments: Vec<super::uploads::Attachment>,
+}
+
+/// One chunk of a file for the agent (see [`super::uploads`]).
+async fn post_upload(
+    State(state): State<ProxyState>,
+    Path(id): Path<String>,
+    Json(chunk): Json<super::uploads::Chunk>,
+) -> ApiResult {
+    let session = harness(&state).get(&id).await.ok_or_else(|| err(StatusCode::NOT_FOUND, "session not found"))?;
+    let dir = super::uploads::session_dir(&session.id);
+    let saved = tokio::task::spawn_blocking(move || super::uploads::receive(&dir, &chunk))
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(saved.map_err(bad)?))
 }
 
 async fn post_message(
@@ -493,7 +437,7 @@ async fn post_message(
     Json(b): Json<MessageBody>,
 ) -> ApiResult {
     let h = harness(&state);
-    h.send_message(&id, b.text, b.via_voice).await.map_err(bad)?;
+    h.send_message(&id, b.text, b.via_voice, b.attachments).await.map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -509,22 +453,14 @@ async fn post_stop(State(state): State<ProxyState>, Path(id): Path<String>) -> A
     Ok(Json(json!({"ok": true})))
 }
 
-#[derive(Deserialize)]
-struct ApprovalBody {
-    approve: bool,
-    #[serde(default)]
-    always: bool,
-}
-
 async fn post_approval(
     State(state): State<ProxyState>,
+    headers: HeaderMap,
     Path((id, call_id)): Path<(String, String)>,
-    Json(b): Json<ApprovalBody>,
+    Json(answer): Json<Answer>,
 ) -> ApiResult {
-    harness(&state)
-        .resolve_approval(&id, &call_id, b.approve, b.always)
-        .await
-        .map_err(bad)?;
+    let device = remote::verified_device(&headers).map_err(|e| err(StatusCode::UNAUTHORIZED, e))?;
+    harness(&state).resolve_approval(&id, &call_id, answer, device.as_deref()).await.map_err(bad)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -572,21 +508,7 @@ async fn run_schedule(State(state): State<ProxyState>, Path(id): Path<String>) -
 async fn get_skills(State(state): State<ProxyState>) -> ApiResult {
     let h = harness(&state);
     let dir = h.config.read().await.effective_skills_dir();
-    let mut skills = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let p = e.path().join("SKILL.md");
-            if let Ok(text) = std::fs::read_to_string(&p) {
-                let head: String = text.lines().take(20).collect::<Vec<_>>().join("\n");
-                let info = super::context::parse_skill_head(
-                    &format!("/skills/{}/SKILL.md", e.file_name().to_string_lossy()),
-                    &head,
-                );
-                skills.push(info);
-            }
-        }
-    }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    let skills = super::context::peer_skills(&dir);
     Ok(Json(json!({"dir": dir.to_string_lossy(), "skills": skills})))
 }
 
@@ -614,11 +536,51 @@ async fn post_pairing(
     })))
 }
 
+/// Whether this computer is kept from suspending, and why.
+async fn get_keep_awake(State(state): State<ProxyState>) -> ApiResult {
+    Ok(Json(json!(harness(&state).update_keep_awake().await)))
+}
+
+#[derive(Deserialize)]
+struct HoldBody {
+    /// Stay awake for this long; 0 lets the computer sleep when nothing needs it.
+    minutes: u64,
+}
+
+async fn post_keep_awake(State(state): State<ProxyState>, Json(b): Json<HoldBody>) -> ApiResult {
+    Ok(Json(json!(harness(&state).hold_awake(b.minutes).await.map_err(bad)?)))
+}
+
 async fn get_devices(State(state): State<ProxyState>, headers: HeaderMap) -> ApiResult {
     local_only(&headers)?;
     let cfg = harness(&state).config.read().await.clone();
-    let v = redacted_config(&cfg);
-    Ok(Json(json!({"devices": v["paired_devices"]})))
+    let mut v = redacted_config(&cfg);
+    for (d, device) in cfg.paired_devices.iter().enumerate() {
+        v["paired_devices"][d]["approvals"] = json!(pin_state(device));
+    }
+    Ok(Json(json!({
+        "devices": v["paired_devices"],
+        // Whether they reach this computer from another network.
+        "relay": super::link::get().map(|l| l.relay_status()),
+    })))
+}
+
+#[derive(Deserialize)]
+struct PinBody {
+    /// `null` takes the permission away.
+    pin: Option<String>,
+}
+
+/// Let a paired device approve every change with a PIN, or stop it.
+async fn put_approval_pin(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(b): Json<PinBody>,
+) -> ApiResult {
+    local_only(&headers)?;
+    harness(&state).set_approval_pin(&id, b.pin).await.map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 async fn delete_device(
@@ -739,7 +701,7 @@ async fn post_transcribe(
     headers: HeaderMap,
     Json(req): Json<TranscribeRequest>,
 ) -> ApiResult {
-    let r = speech::transcribe(&state, req, remote_device(&headers).is_some())
+    let r = speech::transcribe(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -750,7 +712,7 @@ async fn post_synthesize(
     headers: HeaderMap,
     Json(req): Json<SynthesizeRequest>,
 ) -> ApiResult {
-    let r = speech::synthesize(&state, req, remote_device(&headers).is_some())
+    let r = speech::synthesize(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(|e| err(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -845,7 +807,7 @@ async fn post_vision_detect(
     headers: HeaderMap,
     Json(req): Json<DetectRequest>,
 ) -> ApiResult {
-    let r = vision::detect(&state, req, remote_device(&headers).is_some())
+    let r = vision::detect(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -856,7 +818,7 @@ async fn post_vision_ocr(
     headers: HeaderMap,
     Json(req): Json<OcrRequest>,
 ) -> ApiResult {
-    let r = vision::ocr(&state, req, remote_device(&headers).is_some())
+    let r = vision::ocr(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -867,7 +829,7 @@ async fn post_vision_analyze(
     headers: HeaderMap,
     Json(req): Json<AnalyzeRequest>,
 ) -> ApiResult {
-    let r = vision::analyze(&state, req, remote_device(&headers).is_some())
+    let r = vision::analyze(&state, req, Caller::from_headers(&headers))
         .await
         .map_err(vision_err)?;
     Ok(Json(serde_json::to_value(r).unwrap_or_default()))
@@ -875,6 +837,7 @@ async fn post_vision_analyze(
 
 #[cfg(test)]
 mod tests {
+    use super::super::config::AgentHarnessConfig;
     use super::*;
 
     #[test]
@@ -888,12 +851,14 @@ mod tests {
             last_seen_at: None,
             claimed: true,
             link_peer_id: None,
+            approval_pin: Some(super::super::approval::ApprovalPin::new("482913").unwrap()),
         });
         cfg.speech.stt.api_key = Some("k".into());
         cfg.vision.endpoint.api_key = Some("visionsecret".into());
         let v = redacted_config(&cfg).to_string();
         assert!(!v.contains("topsecret"));
         assert!(!v.contains("visionsecret"));
+        assert!(!v.contains("approval_pin"));
         assert!(v.contains("********"));
     }
 }

@@ -27,12 +27,24 @@ pub struct SessionMeta {
     pub title: String,
     pub model: String,
     pub image: String,
+    /// Image holding the state of a sandbox that was replaced to change its folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_image: Option<String>,
     pub network: String,
     pub mounts: Vec<MountSpec>,
+    /// Ports of this computer that lead to the agent's programs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<super::ports::PortSpec>,
+    /// Project of the user interface it belongs to; see [`super::project_sandbox`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub workdir: String,
     /// Container sandbox (default for sessions saved before host mode existed) or host.
     #[serde(default)]
     pub execution: super::runtime::ExecutionMode,
+    /// Host sessions: the user switched "Protect this computer" off for this one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unprotected: bool,
     pub approval_mode: ApprovalMode,
     pub container: String,
     pub created_at: u64,
@@ -58,6 +70,32 @@ pub struct SessionMeta {
     pub multi_model: Option<super::multi_model::MultiModelProfile>,
 }
 
+impl SessionMeta {
+    /// What answers in this session, as shown to the user.
+    pub fn model_label(&self) -> String {
+        match &self.multi_model {
+            Some(p) => format!("Multi-model · {}", p.name),
+            None => self.model.clone(),
+        }
+    }
+
+    /// Take over the configurable part of `new`, leaving the session's progress alone.
+    pub fn adopt_config(&mut self, new: &SessionMeta) {
+        self.title = new.title.clone();
+        self.model = new.model.clone();
+        self.multi_model = new.multi_model.clone();
+        self.approval_mode = new.approval_mode.clone();
+        self.mcp_servers = new.mcp_servers.clone();
+        self.execution = new.execution;
+        self.unprotected = new.unprotected;
+        self.image = new.image.clone();
+        self.network = new.network.clone();
+        self.mounts = new.mounts.clone();
+        self.ports = new.ports.clone();
+        self.workdir = new.workdir.clone();
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Todo {
     pub content: String,
@@ -71,6 +109,8 @@ pub enum EventKind {
         text: String,
         #[serde(default)]
         via_voice: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<super::uploads::Attachment>,
     },
     AssistantMessage {
         text: String,
@@ -90,10 +130,25 @@ pub enum EventKind {
         call_id: String,
         name: String,
         arguments: Value,
+        /// One-time code of this request; an answer from a paired device must repeat it.
+        #[serde(default)]
+        challenge: String,
+        /// Configuration change asked for by the agent: what exactly would change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<super::self_config::ChangeRequest>,
+    },
+    /// The session's own configuration (folders, model, ...) changed.
+    SessionUpdated {
+        /// What answers from now on, when that changed: a model, or a multi-model profile by name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     ApprovalResolved {
         call_id: String,
         approved: bool,
+        /// Name of the paired device it was answered on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_device: Option<String>,
     },
     Status {
         status: SessionStatus,
@@ -141,11 +196,14 @@ pub struct SessionData {
     /// Multi-model mode: subtask trees of the latest requests (oldest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plans: Vec<super::multi_model::TaskNode>,
+    /// Tasks earlier requests left unfinished, until the model writes a new list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_todos: Vec<Todo>,
 }
 
 impl SessionData {
     pub fn new(meta: SessionMeta) -> Self {
-        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new() }
+        Self { meta, messages: Vec::new(), events: Vec::new(), next_seq: 1, plans: Vec::new(), earlier_todos: Vec::new() }
     }
 
     pub fn push_event(&mut self, kind: EventKind) -> u64 {
@@ -183,13 +241,31 @@ pub struct SessionRuntime {
     pub instructions: Option<String>,
 }
 
+/// The user's answer to an approval request.
+#[derive(Debug, Clone, Default)]
+pub struct Decision {
+    pub approved: bool,
+    /// Name of the paired device it was given on, if not on this peer.
+    pub by_device: Option<String>,
+}
+
+pub struct PendingApproval {
+    pub tx: oneshot::Sender<Decision>,
+    /// See [`EventKind::ApprovalRequired`].
+    pub challenge: String,
+    /// Set for configuration changes.
+    pub change: Option<super::self_config::ChangeRequest>,
+}
+
 pub struct Session {
     pub id: String,
     pub runtime: Mutex<Option<std::sync::Arc<SessionRuntime>>>,
     pub data: Mutex<SessionData>,
     seq_tx: watch::Sender<u64>,
-    pub approvals: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    pub approvals: Mutex<HashMap<String, PendingApproval>>,
     pub task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Git repositories the user refused since their last message.
+    pub refused_repositories: Mutex<Vec<String>>,
     path: PathBuf,
 }
 
@@ -203,6 +279,7 @@ impl Session {
             seq_tx,
             approvals: Mutex::new(HashMap::new()),
             task: Mutex::new(None),
+            refused_repositories: Mutex::default(),
             runtime: Mutex::new(None),
         }
     }
@@ -221,6 +298,28 @@ impl Session {
         };
         let _ = self.seq_tx.send(seq);
         seq
+    }
+
+    /// Show another task list.
+    pub async fn set_todos(&self, todos: Vec<Todo>) {
+        {
+            let mut d = self.data.lock().await;
+            d.meta.todos = todos.clone();
+            d.earlier_todos.clear();
+        }
+        self.emit(EventKind::Todos { todos }).await;
+    }
+
+    /// Empty the task list for a new request, remembering what was left to do.
+    pub async fn retire_todos(&self) {
+        {
+            let mut d = self.data.lock().await;
+            if d.meta.todos.is_empty() {
+                return;
+            }
+            d.earlier_todos = super::todos::unfinished(&std::mem::take(&mut d.meta.todos));
+        }
+        self.emit(EventKind::Todos { todos: Vec::new() }).await;
     }
 
     pub async fn set_status(&self, status: SessionStatus) {
@@ -410,7 +509,8 @@ mod tests {
     fn events_are_capped_and_sequenced() {
         let meta = SessionMeta {
             id: "s".into(), title: "t".into(), model: "m".into(), image: "i".into(),
-            network: "none".into(), mounts: vec![], workdir: "/workspace".into(), execution: Default::default(),
+            saved_image: None,
+            network: "none".into(), mounts: vec![], ports: vec![], project: None, workdir: "/workspace".into(), execution: Default::default(), unprotected: false,
             approval_mode: ApprovalMode::Auto, container: "c".into(), created_at: 0,
             updated_at: 0, status: SessionStatus::Idle, last_error: None, origin_device: None,
             tool_calls: 0, mcp_servers: None, schedule_id: None, todos: vec![], multi_model: None,

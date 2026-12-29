@@ -1,23 +1,42 @@
 @if (state.current(); as cur) {
   <!-- ===== Session thread ===== -->
-  <div class="session">
+  <div class="session" (appFileDrop)="attach($event)" [dropDisabled]="!state.info()?.max_upload_bytes || !!state.uploading()">
     <header class="s-head">
       <button mat-icon-button (click)="state.closeSession()" aria-label="Back to sessions"><mat-icon svgIcon="arrow_back" /></button>
       <div class="min0 grow">
         <div class="s-title ellipsis">{{ cur.title }}</div>
         <div class="s-meta">
           <app-pill [tone]="statusTone(state.status())">{{ statusLabel(state.status()) }}</app-pill>
-          <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span>
-          @if (cur.execution === 'host') { <app-pill tone="warn" icon="warning">on host</app-pill> }
+          @if (state.info()?.switch_model) {
+            <app-model-picker [small]="true" [label]="cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model" [models]="state.modelList()" [value]="cur.model"
+              [profiles]="state.profiles()" [profile]="cur.multi_model?.id ?? ''" [on]="state.targetName()" (opened)="state.loadModels()"
+              (pick)="switchModel({ model: $event })" (pickProfile)="switchModel({ multi_model: $event })" />
+          } @else { <span class="ellipsis">{{ cur.multi_model ? 'Multi-model · ' + cur.multi_model.name : cur.model }}</span> }
+          @if (cur.execution === 'host' && !state.onDevice() && (!state.hostProtected() || cur.unprotected)) { <app-pill tone="warn" icon="warning">without protection</app-pill> }
           <span class="mono subtle ellipsis">{{ mountText(cur) }}</span>
         </div>
       </div>
+      @if (cur.execution === 'host' && state.mayUnprotect()) {
+        <button mat-icon-button (click)="toggleProtection()" [disabled]="state.busy()" [matTooltip]="cur.unprotected ? 'Protect this computer from this session' : 'Protected. Click to switch the protection off for this session'"
+          [attr.aria-label]="cur.unprotected ? 'Switch protection on' : 'Switch protection off'"><mat-icon [svgIcon]="cur.unprotected ? 'shield_question' : 'shield_lock'" /></button>
+      }
+      @if (state.info()?.ports && !state.isRemote()) {
+        <button mat-icon-button (click)="editPorts(cur)" [disabled]="state.busy()" matTooltip="Ports" aria-label="Ports"><mat-icon svgIcon="lan" /></button>
+      }
       <button mat-icon-button (click)="state.toggleSpeak()" [matTooltip]="state.speak() ? 'Stop reading replies aloud' : 'Read replies aloud'">
         <mat-icon [svgIcon]="state.speak() ? 'volume_up' : 'volume_off'" /></button>
       @if (state.busy()) { <button mat-stroked-button (click)="state.cancel()"><mat-icon svgIcon="stop" /> Stop</button> }
+      @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
     </header>
-    @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
 
+    @if (cur.ports?.length) {
+      <div class="ports small muted"><mat-icon svgIcon="lan" class="ic" />
+        @for (p of ports(cur); track p.text) {
+          @if (p.url) { <a [href]="p.url" target="_blank" rel="noopener">{{ p.text }}</a> } @else { <span class="mono">{{ p.text }}</span> }
+        }
+        @if (state.isRemote()) { <span>only on {{ state.targetName() }}</span> }
+      </div>
+    }
     @if (ctxSummary() || state.todos().length) {
       <div class="ctx">
         @if (ctxSummary()) { <span class="small muted"><mat-icon svgIcon="extension" class="ic" /> {{ ctxSummary() }}</span> }
@@ -26,7 +45,7 @@
         }
       </div>
       @if (showTodos() && state.todos().length) {
-        <ul class="todos">
+        <ul class="todos" #todoList>
           @for (t of state.todos(); track $index) {
             <li [class]="t.status"><mat-icon [svgIcon]="t.status === 'completed' ? 'check_circle' : t.status === 'in_progress' ? 'pending' : 'radio_button_unchecked'" />{{ t.content }}</li>
           }
@@ -78,8 +97,9 @@
             <button class="tag" (click)="showPlan.set(true); selectedTask.set(row.tag.id)">▸ {{ row.tag.title }} · {{ row.tag.model }}</button>
           }
           @switch (row.it.kind) {
-            @case ('user') { <div class="u"><div class="bubble">@if (row.it.voice) {<mat-icon svgIcon="mic" class="ic" />} {{ row.it.text }}</div></div> }
+            @case ('user') { <div class="u">@if (row.it.files?.length) { <app-file-chips [files]="row.it.files!" /> }@if (row.it.text) { <div class="bubble">@if (row.it.voice) {<mat-icon svgIcon="mic" class="ic" />} {{ row.it.text }}</div> }</div> }
             @case ('assistant') { <div class="a md" [innerHTML]="row.it.text | md"></div> }
+            @case ('note') { <div class="note small muted">{{ row.it.text }}</div> }
             @case ('error') { <div class="e"><mat-icon svgIcon="error" class="ic" /> {{ row.it.text }}</div> }
             @case ('tool') {
               <div class="tool" [class.pending]="row.it.pending">
@@ -96,7 +116,35 @@
                     @if (row.it.output !== null && row.it.output !== undefined) { <pre class="code out">{{ row.it.output }}</pre> }
                   </div>
                 }
-                @if (row.it.pending) {
+                @if (row.it.pending && row.it.change; as ch) {
+                  <div class="change">
+                    <div class="title">{{ ch.title }}</div>
+                    @if (row.it.args?.['reason']; as why) { <div class="small muted">Agent's reason: {{ why }}</div> }
+                    <dl>
+                      @for (c of ch.changes; track $index) {
+                        <dt>{{ c.label }}</dt>
+                        <dd>
+                          @if (c.from) { <span class="from">{{ state.folderLabel(c.from) }}</span> }
+                          @if (c.to) { <span class="to">{{ state.folderLabel(c.to) }}</span> } @else { <span class="muted">removed</span> }
+                        </dd>
+                      }
+                    </dl>
+                    @for (w of ch.warnings ?? []; track $index) { <div class="small caution"><mat-icon svgIcon="warning" class="ic" /> {{ w }}</div> }
+                  </div>
+                  <div class="approve">
+                    @if (state.needsPin(row.it)) {
+                      @if (state.info()?.device_approvals === 'on') {
+                        <mat-form-field class="dense pin"><mat-label>Approval PIN</mat-label><input matInput type="password" autocomplete="off" [(ngModel)]="row.it.pin" (keydown.enter)="row.it.pin && approve(row.it, true)" /></mat-form-field>
+                      } @else {
+                        <span class="small">{{ state.info()?.device_approvals === 'locked' ? 'Too many wrong PINs. Set a new one' : 'To approve this here, set an approval PIN for this device' }} on {{ state.targetName() }}, in Agents → Devices.</span>
+                        <button mat-button (click)="state.refreshInfo()">Check again</button>
+                      }
+                    }
+                    <span class="spacer"></span>
+                    <button mat-stroked-button (click)="approve(row.it, false)">Deny</button>
+                    @if (!state.needsPin(row.it) || state.info()?.device_approvals === 'on') { <button mat-flat-button [disabled]="state.needsPin(row.it) && !row.it.pin" (click)="approve(row.it, true)">Approve</button> }
+                  </div>
+                } @else if (row.it.pending) {
                   <div class="approve">
                     <span class="small">The agent wants to run this.</span><span class="spacer"></span>
                     <button mat-stroked-button (click)="approve(row.it, false)">Deny</button>
@@ -104,12 +152,13 @@
                     <button mat-flat-button (click)="approve(row.it, true)">Approve</button>
                   </div>
                 }
-                @if (row.it.approved === false) { <div class="small error-text denied">Denied</div> }
+                @if (row.it.approved === false) { <div class="small error-text denied">Denied{{ row.it.by_device ? ' on ' + row.it.by_device : '' }}</div> }
+                @else if (row.it.approved && row.it.by_device) { <div class="small muted denied">Approved on {{ row.it.by_device }}</div> }
               </div>
             }
           }
         } @empty {
-          <app-empty icon="smart_toy" heading="Session ready" text="Tell the agent what to do. It only sees the folders you mounted." />
+          <app-empty icon="smart_toy" heading="Session ready" [text]="cur.execution === 'host' && !state.onDevice() && (!state.hostProtected() || cur.unprotected) ? 'Tell the agent what to do. It can reach everything you can on the computer.' : 'Tell the agent what to do. It only sees the folders you mounted.'" />
         }
         @if (state.busy()) { <div class="working small muted"><span class="dotp"></span>{{ statusLabel(state.status()) }}</div> }
       </div>
@@ -119,11 +168,14 @@
       @if (state.voiceError()) { <div class="small error-text">{{ state.voiceError() }}</div> }
       @if (state.recording()) { <div class="small rec">● Recording… {{ state.recSeconds() }}s · tap the mic again to {{ state.autoSend() ? 'send' : 'stop' }}</div> }
       @if (state.transcribing()) { <div class="small muted">Transcribing…</div> }
+      @if (state.files().length) { <app-file-chips [files]="state.files()" [removable]="!state.uploading()" (remove)="state.removeFile($event)" /> }
+      @if (state.uploading()) { <div class="small muted">Uploading {{ state.uploading() }}</div> }
       <div class="box">
+        @if (state.info()?.max_upload_bytes) { <app-attach-button [disabled]="!!state.uploading()" (files)="attach($event)" /> }
         <button mat-icon-button (click)="voice()" [disabled]="state.transcribing()" [matTooltip]="state.recording() ? 'Stop' : 'Voice command'" [class.recording]="state.recording()">
           <mat-icon [svgIcon]="state.recording() ? 'stop_circle' : 'mic'" /></button>
         <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)" placeholder="Message the agent…" aria-label="Message the agent"></textarea>
-        <button mat-mini-fab (click)="send()" [disabled]="!input().trim()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+        <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !state.files().length) || !!state.uploading()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
       </div>
       <mat-slide-toggle class="small" [checked]="state.autoSend()" (change)="state.toggleAutoSend()">Send voice commands right away</mat-slide-toggle>
     </footer>
@@ -131,7 +183,7 @@
 } @else if (!projects.openId()) {
   <!-- ===== Projects ===== -->
   <div class="page">
-    <app-page-header heading="Agents" icon="smart_toy" description="Projects set the folders, permissions, sandbox and models; agents work inside them.">
+    <app-page-header heading="Agents" icon="smart_toy" [description]="state.onDevice() ? 'Projects set the folders, permissions and models; agents run on this phone and work inside them.' : 'Projects set the folders, permissions, sandbox and models; agents work inside them.'">
       <mat-form-field class="dense target" subscriptSizing="dynamic">
         <mat-label>Run on</mat-label>
         <mat-select [value]="state.target()" (selectionChange)="state.setTarget($event.value)">
@@ -146,7 +198,7 @@
     @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
     @if (state.info(); as info) {
       @if (!info.enabled) { <div class="notice warn"><mat-icon svgIcon="block" /> The agent harness is disabled on {{ state.targetName() }}. @if (!state.isRemote()) { <a routerLink="/settings" [queryParams]="{ tab: 'agents' }">Enable it in Settings</a> } </div> }
-      @else if (!info.docker.available) {
+      @else if (!info.docker.available && !state.onDevice() && !(info.execution?.host_available && state.hostProtected())) {
         <div class="notice warn"><mat-icon svgIcon="warning" />
           <span>No container engine is reachable on {{ state.targetName() }}: {{ info.docker.error }}.
             @if (info.execution?.host_available) { You can still run sessions directly on this computer. } @else { Agent sessions need Docker or Podman to run their sandbox. }</span></div>
@@ -154,6 +206,8 @@
     }
     @if (state.error()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.error() }}</div> }
 
+
+    @if (state.isRemote()) { <app-keep-awake-strip /> }
 
     <mat-tab-group [selectedIndex]="topTab()" (selectedIndexChange)="onTopTab($event)" animationDuration="0ms" mat-stretch-tabs="false">
       <mat-tab label="Projects">
@@ -171,8 +225,8 @@
                 <div class="row wrap chips">
                   <app-pill [tone]="p.approval_mode === 'auto' ? 'warn' : 'neutral'" [icon]="p.approval_mode === 'read_only' ? 'visibility' : p.approval_mode === 'auto' ? 'bolt' : 'front_hand'">{{ approvalLabel(p.approval_mode) }}</app-pill>
                   <app-pill tone="neutral" icon="neurology">{{ modelLabel(p) }}</app-pill>
-                  @if (p.network === 'none') { <app-pill tone="neutral" icon="wifi_off">No network</app-pill> }
-                  @if (p.execution === 'host') { <app-pill tone="warn" icon="warning">On host</app-pill> }
+                  @if (p.network === 'none' && !state.onDevice()) { <app-pill tone="neutral" icon="wifi_off">No network</app-pill> }
+                  @if (p.execution === 'host' && !state.onDevice() && (!state.hostProtected() || p.unprotected)) { <app-pill tone="warn" icon="warning">Without protection</app-pill> }
                 </div>
                 <div class="row stats">
                   <span class="small">{{ st.sessions }} session(s)</span>
@@ -198,7 +252,7 @@
           </div>
           @if (!projects.projects().length && !state.loading() && !state.infoError()) {
             <app-empty icon="folder_special" heading="Start with a project"
-              text="A project says which folders agents may use and how (read-only or read-write), the sandbox image and network, approvals, and which model handles each kind of task. Agents then work inside it.">
+              [text]="'A project says which folders agents may use and how (read-only or read-write), ' + (state.onDevice() ? '' : 'the sandbox image and network, ') + 'approvals, and which model handles each kind of task. Agents then work inside it.'">
               <button mat-flat-button (click)="newProject()" [disabled]="!state.info()?.enabled">New project</button>
             </app-empty>
           }
@@ -212,7 +266,7 @@
             <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Pair a phone or another peer</h3></div>
               <div class="panel-body stack">
-                <p class="small muted">Create a one-time code, then scan or paste it in the mtrxAI app (Agents → Pair desktop). Devices talk over a direct, encrypted device link, not through clusters or swarms. The code expires after 30 minutes if unused.</p>
+                <p class="small muted">Create a one-time code, then scan or paste it in the mtrxAI app (Agents → Pair desktop). Devices talk over their own encrypted link, not through clusters or swarms. On different networks the connection passes through the mtrxAI relay, which cannot read it. The code expires after 30 minutes if unused.</p>
                 <div class="row"><mat-form-field class="grow dense"><mat-label>Device name</mat-label><input matInput [(ngModel)]="pairName" placeholder="e.g. My phone" /></mat-form-field>
                   <button mat-flat-button (click)="createPairing()">Create code</button></div>
                 @if (pairCode()) {
@@ -225,13 +279,30 @@
                   </div>
                 }
                 <div class="label">Paired devices</div>
+                @if (state.devices().length) {
+                  <div class="row"><mat-icon [svgIcon]="state.relay() === 'ready' ? 'check_circle' : 'info'" class="subtle" />
+                    <span class="small grow">{{ relayLabel() }}</span>
+                    @if (state.relay() !== 'ready') { <button mat-button (click)="state.loadDevices()">Check again</button> }</div>
+                }
                 @for (d of state.devices(); track d.device_id) {
                   <div class="row"><mat-icon svgIcon="mobile" class="subtle" /><span class="grow">{{ d.name }}</span>
                     <span class="small muted">{{ d.claimed ? 'last seen ' + when(d.last_seen_at) : 'waiting for first use' }}</span>
                     <button mat-button (click)="revoke(d.device_id)">Revoke</button></div>
+                  <div class="row approvals">
+                    @if (pinFor() === d.device_id) {
+                      <mat-form-field class="grow dense"><mat-label>Approval PIN (6 characters or more)</mat-label><input matInput type="password" autocomplete="new-password" [(ngModel)]="newPin" (keydown.enter)="savePin(d.device_id)" /></mat-form-field>
+                      <button mat-button (click)="editPin(null)">Cancel</button>
+                      <button mat-flat-button [disabled]="newPin.length < 6" (click)="savePin(d.device_id)">Save</button>
+                    } @else {
+                      <span class="small grow" [class.muted]="d.approvals !== 'locked'" [class.caution]="d.approvals === 'locked'">{{ approvalsLabel(d.approvals) }}</span>
+                      @if (d.approvals === 'on') { <button mat-button (click)="removePin(d.device_id)">Turn off</button> }
+                      <button mat-button (click)="editPin(d.device_id)">{{ d.approvals === 'on' ? 'Change PIN' : 'Set approval PIN' }}</button>
+                    }
+                  </div>
                 } @empty { <p class="small muted">No devices yet.</p> }
               </div>
             </mat-card>
+            <app-keep-awake-card />
           }
           <mat-card appearance="outlined" class="panel">
             <div class="panel-head"><h3>{{ state.mobile ? 'Control your desktop from this phone' : 'Drive another peer from here' }}</h3></div>
@@ -275,7 +346,7 @@
     @if (state.infoError()) { <div class="notice bad"><mat-icon svgIcon="error" />{{ state.isRemote() ? state.targetName() + ' is not reachable: ' : '' }}{{ state.infoError() }}</div> }
     @if (state.info(); as info) {
       @if (!info.enabled) { <div class="notice warn"><mat-icon svgIcon="block" /> The agent harness is disabled on {{ state.targetName() }}. @if (!state.isRemote()) { <a routerLink="/settings" [queryParams]="{ tab: 'agents' }">Enable it in Settings</a> } </div> }
-      @else if (!info.docker.available) {
+      @else if (!info.docker.available && !state.onDevice() && !(info.execution?.host_available && state.hostProtected())) {
         <div class="notice warn"><mat-icon svgIcon="warning" />
           <span>No container engine is reachable on {{ state.targetName() }}: {{ info.docker.error }}.
             @if (info.execution?.host_available) { You can still run sessions directly on this computer. } @else { Agent sessions need Docker or Podman to run their sandbox. }</span></div>
@@ -287,10 +358,10 @@
     @if (p) {
       <div class="psettings">
         <div><span class="label">Folders</span>
-          @for (m of p.mounts; track $index) { <div class="mono small">{{ m.host }} <span class="muted">→ {{ m.container || '/workspace' }} · {{ m.mode === 'ro' ? 'read-only' : 'read-write' }}</span></div> }
+          @for (m of p.mounts; track $index) { <div class="mono small">{{ state.folderLabel(m.host) }} <span class="muted">@if (!state.onDevice()) {→ {{ m.container || '/workspace' }} }· {{ m.mode === 'ro' ? 'read-only' : 'read-write' }}</span></div> }
           @empty { <div class="small muted">None</div> }</div>
-        <div><span class="label">Permissions</span><div class="small">{{ approvalLabel(p.approval_mode) }} · {{ p.network === 'none' ? 'no network' : 'internet access' }}</div></div>
-        <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? 'on host (no sandbox)' : (p.image || state.info()?.default_image || 'default image') }}</div></div>
+        <div><span class="label">Permissions</span><div class="small">{{ approvalLabel(p.approval_mode) }} · {{ p.network === 'none' && !state.onDevice() ? 'no network' : 'internet access' }}</div></div>
+        @if (!state.onDevice()) { <div><span class="label">Sandbox</span><div class="small mono">{{ p.execution === 'host' ? (state.hostProtected() && !p.unprotected ? 'on the computer, protected' : 'on the computer, without protection') : (p.image || state.info()?.default_image || 'default image') }}</div></div> }
         <div><span class="label">Models</span><div class="small">{{ modelLabel(p) }}</div>
           @if (profileOf(p); as pr) { <div class="small muted">{{ pr.routes.length }} task route(s){{ p.model ? ', fallback ' + p.model : '' }}</div> }</div>
       </div>

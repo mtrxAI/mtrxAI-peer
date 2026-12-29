@@ -109,6 +109,7 @@ mod tests {
                 schedule_enabled: None,
                 schedule_start: None,
                 schedule_end: None,
+                created_by: None,
             }],
             swarms: vec![SwarmMembership {
                 swarm_id: "s1".into(),

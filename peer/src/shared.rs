@@ -163,6 +163,12 @@ pub struct ClusterStatus {
     /// Last cluster WebSocket / pre-connect failure (cleared when lobby_connected).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// What the cluster requires of its peers (`mtrxai_attestation` bits, 0 = up to the user).
+    pub required_attestation_flags: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<crate::client_config::ClusterCreator>,
+    /// This peer's service created the cluster and may change its rules.
+    pub owned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -184,6 +190,8 @@ pub struct SwarmStatus {
     pub schedule_next_transition_at: Option<u64>,
     pub schedule_inside_window: bool,
     pub thermal_paused: bool,
+    /// What the swarm requires of its peers (`mtrxai_attestation` bits, 0 = up to the user).
+    pub required_attestation_flags: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -233,6 +241,9 @@ pub struct AppState {
     pub local_models: Vec<String>,
     pub local_models_full: Vec<serde_json::Value>,
     pub network_models: Vec<serde_json::Value>,
+    /// Non-LLM engines (`agent_harness::policy::Task`) offered by other peers, same shape as
+    /// `network_models`.
+    pub network_tasks: Vec<serde_json::Value>,
     pub proxy_request_tx: mpsc::Sender<ProxyRequestCommand>,
     pub model_start_tx: mpsc::Sender<ModelStartAction>,
     pub connection_tx: mpsc::Sender<ConnectionAction>,
@@ -241,6 +252,8 @@ pub struct AppState {
     pub incoming_connection_offers: Vec<IncomingConnectionOfferState>,
     pub local_model_runs: Vec<LocalModelRunState>,
     pub local_model_collisions: Vec<crate::llm_registry::ModelCollision>,
+    /// Whether the lobby knows this computer's icell TPM as genuine; `None` without such a cell.
+    pub cell_tpm: Option<crate::genuine_tpm::CellTpmStatus>,
     pub peer_info: Option<PeerInfo>,
     pub last_advertised_hash: Option<String>,
     pub show_info_cache: HashMap<String, serde_json::Value>,

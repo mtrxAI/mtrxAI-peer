@@ -1,6 +1,9 @@
 import { Component, ElementRef, OnDestroy, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { BreakpointObserver } from '@angular/cdk/layout';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { map } from 'rxjs';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatSliderModule } from '@angular/material/slider';
@@ -23,6 +26,10 @@ interface Detection { label: string; score: number; box: [number, number, number
 interface VisionStatus {
   local_available?: boolean; use_paired_remotes?: boolean; endpoint?: string | null;
   paired_remotes?: { remote_id: string; name: string }[];
+  /** The paired device that runs everything, when the user picked one. */
+  run_on_remote?: string | null;
+  /** Places outside the user's devices that may receive frames. */
+  where?: { private_peers: boolean; cloud: boolean; networks: unknown[] };
   engine?: { detect?: { downloaded?: boolean }; ocr?: { downloaded?: boolean }; detect_models?: { id: string; name: string }[] };
 }
 interface AnalyzeResult { answer?: string; model?: string; ocr?: { text?: string }; elapsed_ms?: number; source?: string; }
@@ -33,6 +40,8 @@ export const CAMERA_MODES = [
   { id: 'llm', label: 'Ask AI', hint: 'A vision model looks at the image', icon: 'visibility' },
   { id: 'ocr_text_llm', label: 'Read, ask AI (text)', hint: 'OCR, then any chat model gets only the text', icon: 'notes' },
 ];
+/** Phones in either orientation, also when the dashboard is opened in a mobile browser. */
+const PHONE_QUERY = '(max-width: 720px), (max-height: 500px) and (pointer: coarse)';
 const MAX_REMOTE_B64 = 700 * 1024;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,6 +52,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     MatSelectModule, MatButtonToggleModule, MatProgressBarModule, MatTooltipModule, PageHeader, Pill],
   templateUrl: './camera.html',
   styleUrl: './camera.scss',
+  host: { '(window:resize)': 'measure()', '(document:keydown.escape)': 'onEscape()' },
 })
 export class CameraPage implements OnInit, OnDestroy {
   private notify = inject(Notify);
@@ -63,6 +73,14 @@ export class CameraPage implements OnInit, OnDestroy {
   readonly error = signal('');
   readonly videoW = signal(16);
   readonly videoH = signal(9);
+  /** On phones the running camera covers the whole screen and its controls float over the video. */
+  private readonly phone = toSignal(inject(BreakpointObserver).observe(PHONE_QUERY).pipe(map((r) => r.matches)), { initialValue: false });
+  readonly compact = computed(() => this.mobile || this.phone());
+  readonly immersive = computed(() => this.compact() && (this.running() || this.starting()));
+  readonly menuOpen = signal(false);
+  /** Fill crops the video to the screen; otherwise the whole frame is shown with black bars. */
+  readonly fill = signal(localStorage.getItem('mtrxai_camera_fill') !== '0');
+  private readonly screen = signal({ w: window.innerWidth, h: window.innerHeight });
   private facing: 'environment' | 'user' = 'environment';
   private stream: MediaStream | null = null;
   private gen = 0;
@@ -79,9 +97,16 @@ export class CameraPage implements OnInit, OnDestroy {
   readonly result = signal<AnalyzeResult | null>(null);
   readonly sheetError = signal('');
 
+  /** The user's paired computers, when the camera may use them. */
+  readonly devices = computed(() => { const s = this.status(); return s?.use_paired_remotes ? s.paired_remotes ?? [] : []; });
+  readonly runOn = computed(() => this.status()?.run_on_remote ?? '');
+  readonly savingRunOn = signal(false);
+
   readonly engineSummary = computed(() => {
     const s = this.status();
     if (!s) return { text: this.statusError() || 'Checking engines…', tone: 'neutral' as const };
+    const picked = this.devices().find((d) => d.remote_id === s.run_on_remote);
+    if (picked) return { text: 'Runs on ' + picked.name + ' (paired)', tone: 'info' as const };
     if (s.endpoint) return { text: 'External vision endpoint', tone: 'info' as const };
     if (s.local_available) {
       const ready = s.engine?.detect?.downloaded && s.engine?.ocr?.downloaded;
@@ -89,9 +114,30 @@ export class CameraPage implements OnInit, OnDestroy {
     }
     const r = s.paired_remotes?.[0];
     if (r && s.use_paired_remotes) return { text: 'Runs on ' + r.name + ' (paired)', tone: 'info' as const };
+    const n = s.where?.networks.length ?? 0;
+    if (n) return { text: 'Runs on peers of ' + (n === 1 ? 'a private network' : n + ' private networks'), tone: 'info' as const };
     return { text: this.mobile ? 'Pair a desktop to run vision' : 'Vision engines not available here', tone: 'warn' as const };
   });
+  readonly privacyNote = computed(() => {
+    const w = this.status()?.where;
+    const also = [w?.private_peers ? 'peers in the private networks you ticked' : '', w?.cloud ? 'cloud services' : ''].filter(Boolean).join(' and ');
+    return 'Frames are processed in memory and never stored by mtrxAI. ' + (also ? 'You allowed ' + also + ' to receive them.' : 'They only go to your own devices.');
+  });
   readonly frameRatio = computed(() => this.videoW() / this.videoH());
+  readonly frameWidth = computed(() => {
+    const ratio = this.frameRatio();
+    if (!this.immersive()) return `min(100%, calc(66vh * ${ratio.toFixed(4)}))`;
+    const { w, h } = this.screen();
+    return (this.fill() ? Math.max(w, h * ratio) : Math.min(w, h * ratio)) + 'px';
+  });
+  /** Part of the video that is on screen, as [x, y, w, h] fractions of the frame. */
+  private readonly visible = computed<[number, number, number, number]>(() => {
+    if (!this.immersive() || !this.fill()) return [0, 0, 1, 1];
+    const { w, h } = this.screen();
+    const fw = Math.max(w, h * this.frameRatio());
+    const vw = Math.min(1, w / fw), vh = Math.min(1, h / (fw / this.frameRatio()));
+    return [(1 - vw) / 2, (1 - vh) / 2, vw, vh];
+  });
   readonly needsLlm = () => this.mode !== 'ocr';
   readonly visionModels = computed(() => this.models());
 
@@ -107,6 +153,26 @@ export class CameraPage implements OnInit, OnDestroy {
     this.stop();
   }
 
+  measure() { this.screen.set({ w: window.innerWidth, h: window.innerHeight }); }
+
+  onEscape() {
+    if (this.menuOpen()) this.menuOpen.set(false);
+    else if (this.sheetOpen()) this.closeSheet();
+  }
+
+  /** The stream swaps width and height when the phone is rotated. */
+  videoResized() {
+    const v = this.video()?.nativeElement;
+    if (!v?.videoWidth) return;
+    this.videoW.set(v.videoWidth);
+    this.videoH.set(v.videoHeight);
+  }
+
+  toggleFill() {
+    this.fill.update((v) => !v);
+    localStorage.setItem('mtrxai_camera_fill', this.fill() ? '1' : '0');
+  }
+
   private loadThreshold() {
     const t = parseFloat(localStorage.getItem('mtrxai_camera_threshold') || '');
     return t >= 0.05 && t <= 0.99 ? t : 0.5;
@@ -120,43 +186,55 @@ export class CameraPage implements OnInit, OnDestroy {
     let list: ChatModel[] = [];
     try {
       const s = this.status();
-      if (s && !s.local_available && s.use_paired_remotes && s.paired_remotes?.length) {
-        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(s.paired_remotes[0].remote_id) + '/call', { method: 'GET', path: '/api/client/chat/models', body: null });
+      const device = this.runOn() || (s?.local_available ? '' : this.devices()[0]?.remote_id);
+      if (device) {
+        const d = await api<{ models: ChatModel[] }>('POST', '/api/client/agent/remotes/' + enc(device) + '/call', { method: 'GET', path: '/api/client/chat/models?data=camera', body: null });
         list = d?.models ?? [];
       } else {
-        list = (await api<{ models: ChatModel[] }>('GET', '/api/client/chat/models')).models ?? [];
+        list = (await api<{ models: ChatModel[] }>('GET', '/api/client/chat/models?data=camera')).models ?? [];
       }
     } catch { /* ignore */ }
     this.models.set(list);
+    // A model of another device: go back to automatic instead of an empty choice.
+    if (list.length && this.model && !list.some((m) => m.name === this.model)) this.setModel('');
   }
 
   async start() {
     if (this.running() || this.starting()) return;
     this.error.set('');
     if (!navigator.mediaDevices?.getUserMedia) { this.error.set('Camera not available in this browser (it needs HTTPS or the mtrxAI app).'); return; }
+    this.measure();
     this.starting.set(true);
+    // stop() bumps gen: closing the page or the camera while it opens must not leave it on.
+    const gen = ++this.gen;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: this.facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: this.facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      if (gen !== this.gen) { stream.getTracks().forEach((t) => t.stop()); return; }
+      this.stream = stream;
       const v = this.video()!.nativeElement;
       v.srcObject = this.stream;
       await v.play().catch(() => undefined);
       await new Promise<void>((res) => { if (v.videoWidth) return res(); v.onloadedmetadata = () => res(); setTimeout(res, 2000); });
+      if (gen !== this.gen) return;
       this.videoW.set(v.videoWidth || 16);
       this.videoH.set(v.videoHeight || 9);
       this.running.set(true);
       this.detections.set([]);
-      void this.loop(++this.gen);
+      void this.loop(gen);
     } catch (e) {
+      if (gen !== this.gen) return;
       this.error.set('Cannot open the camera: ' + errMsg(e));
       this.stop();
     } finally {
-      this.starting.set(false);
+      if (gen === this.gen) this.starting.set(false);
     }
   }
 
   stop() {
     this.gen++;
     this.running.set(false);
+    this.starting.set(false);
+    this.menuOpen.set(false);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.stream = null;
     const v = this.video()?.nativeElement;
@@ -229,8 +307,21 @@ export class CameraPage implements OnInit, OnDestroy {
     return { left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%' };
   }
 
+  /** Keeps the label readable when its box starts outside the visible part of the video. */
+  tagStyle(d: Detection) {
+    const [x, y, w, h] = d.box;
+    const [vx, vy, , vh] = this.visible();
+    const above = y - vy > vh * 0.04;
+    return {
+      left: x < vx && w > 0 ? ((vx - x) / w) * 100 + '%' : '-2px',
+      top: above ? '-22px' : y < vy && h > 0 ? ((vy - y) / h) * 100 + '%' : '0',
+    };
+  }
+
   openRegion(d: Detection | null) {
-    let region = [0, 0, 1, 1];
+    this.menuOpen.set(false);
+    // Without a box, analyze what is on screen.
+    let region: number[] = this.visible();
     if (d) {
       const [x, y, w, h] = d.box;
       const px = w * 0.08, py = h * 0.08;
@@ -258,6 +349,18 @@ export class CameraPage implements OnInit, OnDestroy {
   }
 
   setMode(m: string) { this.mode = m; localStorage.setItem('mtrxai_camera_mode', m); }
+
+  /** Saved on this device (same choice as Settings, Where it runs). */
+  async setRunOn(id: string) {
+    this.savingRunOn.set(true);
+    await this.notify.run(async () => {
+      const cfg = await api<{ vision: Record<string, unknown> }>('GET', '/api/client/agent/config');
+      await api('PUT', '/api/client/agent/config', { vision: { ...cfg.vision, run_on_remote: id } });
+    }, 'Saved');
+    await this.refreshStatus();
+    this.savingRunOn.set(false);
+  }
+
   setModel(m: string) { this.model = m; localStorage.setItem('mtrxai_camera_model', m); }
 
   async analyze() {

@@ -1,6 +1,8 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { api, enc, errMsg } from '../../core/api';
+import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
+import { ChatModel } from '../../core/types';
 
 export interface Mount { host: string; container: string; mode: 'rw' | 'ro'; }
 export interface Remote { remote_id: string; name: string; }
@@ -15,27 +17,51 @@ export interface AgentInfo {
   default_approval?: string;
   default_network?: string;
   link_peer_id?: string;
+  /** Missing on peers that cannot take files yet. */
+  max_upload_bytes?: number;
+  /** Missing on peers whose sessions keep the model they started with. */
+  switch_model?: boolean;
+  /** Sessions can open ports; missing on peers that do not know them. */
+  ports?: boolean;
+  /** The sessions of a project share one container; missing on peers that make one per session. */
+  project_sandbox?: boolean;
+  /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
+  device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
-  execution?: { default?: string; host_available?: boolean };
+  /** `container_supported: false` on phones: agents run on the device, only inside `workspace_root`. */
+  execution?: { default?: string; host_available?: boolean; container_supported?: boolean; workspace_root?: string | null; /** What confines sessions on the computer; null when they are not confined. */ host_protection?: { name: string; network: boolean; /** Whether protected agents can open ports. */ listen?: boolean } | null };
 }
 export interface SessionMeta {
   id: string; title: string; status: string; model: string; mounts: { host: string; container: string; mode: string }[];
-  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { name: string } | null; execution?: string;
+  updated_at?: number; approval_mode?: string; todos?: Todo[]; image?: string; network?: string; schedule_id?: string | null; multi_model?: { id: string; name: string } | null; execution?: string;
+  /** Runs on the computer without "Protect this computer". */
+  unprotected?: boolean;
+  /** Open ports, as `8080:3000/tcp` (computer:sandbox). */
+  ports?: string[];
+  /** Id of the project it was started in; its container sessions share one sandbox. */
+  project?: string;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
   id: string; title: string; status: string; depth: number; task?: string; effort?: string; model: string; route_note?: string;
   description?: string; result?: string; error?: string; tool_calls?: number; started_at?: number; finished_at?: number; children?: PlanNode[];
 }
+/** Configuration change an agent asks for (built-in `mtrxai` MCP server). */
+export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
-  key: string; kind: 'user' | 'assistant' | 'error' | 'tool'; text?: string; voice?: boolean; task_id?: string | null;
-  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean;
+  key: string; kind: 'user' | 'assistant' | 'error' | 'tool' | 'note'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
+  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
   next_run_at?: number; last_run_at?: number; last_error?: string; model?: string; mounts?: { host: string; container: string; mode: string }[];
 }
-export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; }
+export interface Device { device_id: string; name: string; claimed: boolean; last_seen_at?: number; approvals?: 'on' | 'off' | 'locked'; }
+
+/** A file waiting to be sent; `sent` once it is on the target. */
+export interface AgentFile { file: File; name: string; size: number; image?: string; sent?: { name: string; derived?: boolean }[]; }
+/** Fits a call over the device link (1 MB of JSON). */
+const CHUNK_BYTES = 512 * 1024;
 
 export const blankMount = (i: number): Mount => ({ host: '', container: i === 0 ? '/workspace' : '/workspace' + i, mode: 'rw' });
 
@@ -50,15 +76,44 @@ export class AgentsState {
   readonly remotes = signal<Remote[]>([]);
   readonly info = signal<AgentInfo | null>(null);
   readonly infoError = signal('');
+  /** The target has no containers (a phone): container options are hidden and folders live in the app's own folder. */
+  readonly onDevice = computed(() => this.info()?.execution?.container_supported === false);
+  /** Sessions that run directly on the target computer are confined to their folders. */
+  readonly hostProtected = computed(() => !!this.info()?.execution?.host_protection);
+  /** Sessions can go without the protection one by one; only on the computer itself. */
+  readonly mayUnprotect = computed(() => this.hostProtected() && !this.isRemote());
+  private deviceRoot = computed(() => (this.info()?.execution?.workspace_root || '').replace(/\/+$/, ''));
   readonly sessions = signal<SessionMeta[]>([]);
   readonly loading = signal(false);
-  readonly models = signal<string[]>([]);
+  readonly modelList = signal<ChatModel[]>([]);
+  readonly models = computed(() => [...new Set(this.modelList().map((m) => m.name).filter(Boolean))]);
   readonly error = signal('');
+
+  /** Folder as shown to the user: its name inside the app folder on a phone, the full path elsewhere. */
+  folderLabel(host: string): string {
+    const root = this.deviceRoot();
+    if (!this.onDevice() || !root) return host;
+    return host === root ? 'All agent files' : host.startsWith(root + '/') ? host.slice(root.length + 1) : host;
+  }
+  /** Path of a named folder on a phone. The peer creates it on first use. */
+  deviceFolder(name: string): string {
+    const n = name.replace(/^[\/.\s]+/, '');
+    return n ? this.deviceRoot() + '/' + n : '';
+  }
+
+  /** First folder of a new session or schedule. */
+  firstMount(): Mount {
+    return { ...blankMount(0), host: this.onDevice() ? this.deviceFolder('workspace') : this.info()?.allowed_mount_roots?.[0] ?? '' };
+  }
 
   // open session
   readonly current = signal<SessionMeta | null>(null);
   readonly items = signal<Item[]>([]);
   readonly status = signal('');
+  /** The message being written. */
+  readonly input = signal('');
+  readonly files = signal<AgentFile[]>([]);
+  readonly uploading = signal('');
   readonly todos = signal<Todo[]>([]);
   readonly ctx = signal<any>(null);
   readonly plans = signal<PlanNode[]>([]);
@@ -72,6 +127,8 @@ export class AgentsState {
 
   readonly schedules = signal<Schedule[]>([]);
   readonly devices = signal<Device[]>([]);
+  /** Can paired devices reach this computer from another network? */
+  readonly relay = signal<'ready' | 'connecting' | 'off' | null>(null);
 
   // voice
   readonly speak = signal(localStorage.getItem('mtrxai_agent_speak') === '1');
@@ -148,9 +205,8 @@ export class AgentsState {
 
   async loadModels() {
     try {
-      const d = await this.api<{ models: { name: string }[] }>('GET', '/api/client/chat/models');
-      this.models.set([...new Set((d.models ?? []).map((m) => m.name).filter(Boolean))]);
-    } catch { this.models.set([]); }
+      this.modelList.set((await this.api<{ models: ChatModel[] }>('GET', '/api/client/chat/models')).models ?? []);
+    } catch { this.modelList.set([]); }
   }
 
   async browse(path: string | null): Promise<{ path: string | null; dirs: string[]; roots: string[] }> {
@@ -170,6 +226,7 @@ export class AgentsState {
   }
 
   openSession(meta: SessionMeta) {
+    if (this.current()?.id !== meta.id) { this.input.set(''); this.clearFiles(); }
     this.current.set(meta);
     this.items.set([]);
     this.toolIndex.clear();
@@ -220,7 +277,7 @@ export class AgentsState {
   private applyEvent(ev: any, live: boolean) {
     const items = this.items();
     switch (ev.type) {
-      case 'user_message': items.push({ key: 'e' + ev.seq, kind: 'user', text: ev.text, voice: ev.via_voice }); break;
+      case 'user_message': items.push({ key: 'e' + ev.seq, kind: 'user', text: ev.text, voice: ev.via_voice, files: (ev.attachments ?? []).filter((a: any) => !a.derived) }); break;
       case 'assistant_message':
         items.push({ key: 'e' + ev.seq, kind: 'assistant', text: ev.text, task_id: ev.task_id || null });
         if (live && this.speak()) void this.say(ev.text);
@@ -234,11 +291,16 @@ export class AgentsState {
       case 'tool_result': { const it = this.toolIndex.get(ev.call_id); if (it) { it.output = ev.output; it.ok = ev.ok; } break; }
       case 'approval_required': {
         const it = this.toolIndex.get(ev.call_id);
-        if (it) { it.pending = true; it.open = true; }
+        if (it) { it.pending = true; it.change = ev.change ?? null; it.challenge = ev.challenge; it.open = !it.change; }
+        if (live && ev.change?.owner_only && this.isRemote()) void this.refreshInfo();
         if (live && navigator.vibrate) navigator.vibrate(120);
         break;
       }
-      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; } break; }
+      case 'approval_resolved': { const it = this.toolIndex.get(ev.call_id); if (it) { it.pending = false; it.approved = ev.approved; it.by_device = ev.by_device; it.pin = ''; } break; }
+      case 'session_updated':
+        if (ev.model) items.push({ key: 'e' + ev.seq, kind: 'note', text: 'Model changed to ' + ev.model });
+        if (live) void this.reloadCurrent();
+        break;
       case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
       case 'context':
@@ -256,22 +318,121 @@ export class AgentsState {
     }
   }
 
+  /** The agent changed its own folders, model, ... */
+  private async reloadCurrent() {
+    const id = this.current()?.id;
+    if (!id) return;
+    try {
+      const d = await this.api<{ session: SessionMeta }>('GET', '/api/client/agent/sessions/' + id);
+      if (this.current()?.id === id) this.current.set(d.session);
+    } catch { /* shown again with the next reload */ }
+  }
+
   pickPlan(i: number) {
     this.planIdx.set(i);
     this.planPinned = i !== this.plans().length - 1;
   }
 
+  addFiles(files: File[]) {
+    const max = this.info()?.max_upload_bytes ?? 0;
+    const big = files.filter((f) => f.size > max);
+    const ok = files.filter((f) => f.size <= max).map((file) => ({ file, name: file.name, size: file.size, image: isImage(file) ? URL.createObjectURL(file) : undefined }));
+    this.files.update((l) => [...l, ...ok]);
+    if (big.length) throw new Error(big.map((f) => f.name).join(', ') + ' is larger than ' + Math.round(max / 1048576) + ' MB');
+  }
+
+  removeFile(i: number) {
+    const f = this.files()[i];
+    if (f?.image) URL.revokeObjectURL(f.image);
+    this.files.update((l) => l.filter((_, n) => n !== i));
+  }
+
+  private clearFiles() {
+    this.files().forEach((f) => f.image && URL.revokeObjectURL(f.image));
+    this.files.set([]);
+  }
+
+  private async upload(session: string, blob: Blob, name: string): Promise<string> {
+    let upload_id: string | undefined;
+    for (let offset = 0; ; ) {
+      const end = Math.min(offset + CHUNK_BYTES, blob.size);
+      const done = end >= blob.size;
+      this.uploading.set(name + (blob.size > CHUNK_BYTES ? ' · ' + Math.round((offset / blob.size) * 100) + '%' : ''));
+      const d = await this.api<{ upload_id?: string; file?: { name: string } }>('POST', '/api/client/agent/sessions/' + session + '/uploads',
+        { name, upload_id, offset, data_b64: await toBase64(blob.slice(offset, end)), done });
+      if (done) return d.file!.name;
+      upload_id = d.upload_id;
+      offset = end;
+    }
+  }
+
+  /** Sends the files not on the target yet. A PDF or Office file goes with its text, which few sandboxes can extract. */
+  private async uploadFiles(session: string) {
+    const files = this.files();
+    try {
+      for (const f of files) {
+        if (f.sent) continue;
+        const name = await this.upload(session, f.file, f.name);
+        const sent: { name: string; derived?: boolean }[] = [{ name }];
+        if (isDocument(f.name)) {
+          const text = await documentText(f.file).catch(() => '');
+          if (text) sent.push({ name: await this.upload(session, new Blob([text]), name + '.txt'), derived: true });
+        }
+        f.sent = sent;
+      }
+    } finally {
+      this.uploading.set('');
+    }
+    return files.flatMap((f) => f.sent!);
+  }
+
   async send(text: string, viaVoice = false) {
     const t = text.trim();
     const cur = this.current();
-    if (!t || !cur) return;
-    await this.api('POST', '/api/client/agent/sessions/' + cur.id + '/messages', { text: t, via_voice: viaVoice });
+    if ((!t && !this.files().length) || !cur || this.uploading()) return;
+    const attachments = await this.uploadFiles(cur.id);
+    await this.api('POST', '/api/client/agent/sessions/' + cur.id + '/messages', { text: t, via_voice: viaVoice, attachments: attachments.length ? attachments : undefined });
+    if (this.current()?.id !== cur.id) return;
+    this.clearFiles();
     this.status.set('running');
     if (this.isRemote()) this.startPolling(false);
   }
 
+  async setProtection(on: boolean) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + this.current()!.id + '/protection', { protected: on });
+    this.current.set(d.session);
+  }
+
+  /** Change what answers from now on: a model, or a multi-model profile (the current model stays its fallback). */
+  async setModel(choice: { model: string } | { multi_model: string }) {
+    const id = this.current()!.id;
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/model', choice);
+    if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  async setPorts(id: string, ports: string[]) {
+    const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/ports', { ports });
+    if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  /** New folders, image, network and ports for the sandbox of a project, once it has one. */
+  async setProjectSandbox(id: string, sandbox: Record<string, unknown>) {
+    const d = await this.api<{ session: SessionMeta | null }>('PUT', '/api/client/agent/projects/' + enc(id) + '/sandbox', sandbox);
+    if (d.session && this.current()?.id === d.session.id) this.current.set(d.session);
+    await this.refresh();
+  }
+
+  /** An approval that needs this device's PIN, because the agent runs on another peer. */
+  needsPin(it: Item): boolean { return !!it.change?.owner_only && this.isRemote(); }
+
+  /** What the target allows may have changed on it since the page was opened. */
+  async refreshInfo() {
+    try { this.info.set(await this.api<AgentInfo>('GET', '/api/client/agent/info')); } catch { /* keep the last answer */ }
+  }
+
   async approve(it: Item, ok: boolean, always = false) {
-    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always });
+    await this.api('POST', '/api/client/agent/sessions/' + this.current()!.id + '/approvals/' + enc(it.call_id!), { approve: ok, always, challenge: it.challenge, pin: ok && it.pin ? it.pin : undefined });
+    it.pin = '';
     it.pending = false;
     it.approved = ok;
     this.items.update((l) => l.slice());
@@ -301,14 +462,18 @@ export class AgentsState {
 
   // ---- pairing ----
   async loadDevices() {
-    try { this.devices.set((await api<{ devices: Device[] }>('GET', '/api/client/agent/devices')).devices ?? []); }
-    catch { this.devices.set([]); }
+    try {
+      const d = await api<{ devices: Device[]; relay?: 'ready' | 'connecting' | 'off' | null }>('GET', '/api/client/agent/devices');
+      this.devices.set(d.devices ?? []);
+      this.relay.set(d.relay ?? null);
+    } catch { this.devices.set([]); this.relay.set(null); }
   }
   async createPairing(name: string): Promise<string> {
     const d = await api<{ code: string }>('POST', '/api/client/agent/pairing', { name: name || undefined });
     await this.loadDevices();
     return d.code;
   }
+  async setApprovalPin(id: string, pin: string | null) { await api('PUT', '/api/client/agent/devices/' + id + '/approval-pin', { pin }); await this.loadDevices(); }
   async revokeDevice(id: string) { await api('DELETE', '/api/client/agent/devices/' + id); await this.loadDevices(); }
   async addRemote(code: string): Promise<string> {
     const d = await api<{ remote: Remote; warning?: string }>('POST', '/api/client/agent/remotes', { code });
@@ -424,11 +589,32 @@ export class AgentsState {
 }
 
 // ---------- pure helpers ----------
+/** Tools agents use to read and change their own configuration. */
+const SELF_TOOLS = 'mcp__mtrxai__';
+
+function selfToolSummary(it: Item): string {
+  const a = it.args || {};
+  switch (it.name!.slice(SELF_TOOLS.length)) {
+    case 'get_configuration': return 'Read configuration: ' + (a['section'] || 'session');
+    case 'add_folder': return 'Use folder ' + (a['path'] || '') + (a['mode'] === 'rw' ? '' : ' (read-only)');
+    case 'remove_folder': return 'Remove folder ' + (a['path'] || '');
+    case 'update_session': return 'Change this session';
+    case 'update_settings': return 'Change agent settings';
+    case 'save_mcp_server': return 'Save MCP server ' + (a['name'] || '');
+    case 'save_model_profile': return 'Save model profile ' + (a['name'] || '');
+    case 'save_skill': return 'Save skill ' + (a['name'] || '');
+    case 'update_schedule': return 'Change scheduled task';
+    case 'start_session': return 'Start session ' + (a['title'] || a['prompt'] || '');
+    case 'remove': return 'Remove ' + String(a['kind'] || '').replace(/_/g, ' ') + ' ' + (a['id'] || '');
+    default: return it.name!;
+  }
+}
+
 export function toolSummary(it: Item): string {
   const a = it.args || {};
   switch (it.name) {
     case 'bash': return '$ ' + (a['command'] || '');
-    case 'read_file': return 'Read ' + (a['path'] || '');
+    case 'read_file': return 'Read ' + String(a['path'] || '').replace(/^(.*[\\/]agent_uploads[\\/][^\\/]+|\/tmp\/uploads)[\\/]/, 'attached file ');
     case 'write_file': return 'Write ' + (a['path'] || '') + (a['content'] ? ' (' + a['content'].length + ' chars)' : '');
     case 'edit_file': return 'Edit ' + (a['path'] || '');
     case 'list_dir': return 'List ' + (a['path'] || '.');
@@ -438,7 +624,14 @@ export function toolSummary(it: Item): string {
     case 'todo_write': return 'Update task list';
     case 'load_skill': return 'Use skill ' + (a['name'] || '');
     case 'schedule_task': return 'Schedule "' + (a['name'] || a['prompt'] || '') + '"';
+    case 'read_preferences': return a['query'] ? 'Look up preferences for "' + a['query'] + '"' : 'Read your preferences';
+    case 'save_preference': return 'Remember "' + (a['text'] || '') + '"';
+    case 'delete_preference': return 'Forget preference ' + (a['id'] || '');
+    case 'read_memory': return a['query'] ? 'Look up "' + a['query'] + '" in memory' : 'Read memory';
+    case 'save_memory': return (a['scope'] === 'project' ? 'Remember for the whole project: "' : 'Note to self: "') + (a['text'] || '') + '"';
+    case 'delete_memory': return 'Forget ' + (a['scope'] === 'project' ? 'project note ' : 'own note ') + (a['id'] || '');
     default: {
+      if (it.name?.startsWith(SELF_TOOLS)) return selfToolSummary(it);
       if (!it.name?.startsWith('mcp__')) return it.name || '';
       const p = it.name.split('__');
       return 'MCP ' + p[1] + ' → ' + p.slice(2).join('__');
@@ -455,6 +648,7 @@ export function toolDetail(it: Item): string {
 }
 
 export function toolIcon(name?: string): string {
+  if (name?.startsWith(SELF_TOOLS)) return name.endsWith('_folder') ? 'folder' : 'tune';
   switch (name) {
     case 'bash': return 'terminal';
     case 'read_file': case 'list_dir': case 'find_files': return 'folder_open';
@@ -463,11 +657,13 @@ export function toolIcon(name?: string): string {
     case 'web_fetch': return 'language';
     case 'todo_write': return 'checklist';
     case 'schedule_task': return 'schedule';
+    case 'read_preferences': case 'save_preference': case 'delete_preference': return 'tune';
+    case 'read_memory': case 'save_memory': case 'delete_memory': return 'neurology';
     default: return 'build';
   }
 }
 
-export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting sandbox…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
+export const STATUS_LABEL: Record<string, string> = { idle: 'Idle', starting: 'Starting…', running: 'Working…', waiting_approval: 'Waiting for approval', error: 'Error' };
 export const TASK_STATUS: Record<string, string> = { pending: 'Waiting', planning: 'Planning…', running: 'Running…', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' };
 
 export function scheduleText(t: Schedule): string {

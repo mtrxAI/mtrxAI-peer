@@ -255,3 +255,57 @@ async fn provider_relays_only_ciphertext_and_consumer_reads_answer() {
     let mut decoder2 = SealedResponseDecoder::new(prepared2.opener, prepared2.translate_model);
     assert!(decoder2.line(&tampered).is_err());
 }
+
+/// The provider relays a consumer's attestation challenge to its cell unchanged and returns
+/// the cell's answer as one line; it never reaches the plaintext chat path.
+#[tokio::test]
+async fn provider_relays_attestation_challenge_to_the_cell() {
+    use wiremock::matchers::body_partial_json;
+
+    let cell = MockServer::start().await;
+    let nonce = "ab".repeat(32);
+    let answer = json!({
+        "key_id": "kid",
+        "public_key": "pk",
+        "attestation": {"provider": "tpm2", "evidence": "ZXY=", "report_data": "cmQ="},
+        "issued_at": 1
+    });
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"id": "qwen", "object": "model"}]})),
+        )
+        .mount(&cell)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(mtrxai_icell_api::ATTEST_PATH))
+        .and(body_partial_json(json!({"nonce": nonce, "key_id": "kid"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+        .expect(1)
+        .mount(&cell)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&cell)
+        .await;
+
+    let state = provider_state(&cell).await;
+    let body = json!({
+        "model": "qwen",
+        "stream": false,
+        peer::cell_attest::ATTEST_FIELD: {"nonce": nonce, "key_id": "kid"}
+    });
+    let mut stream = state
+        .forward_chat_stream("/v1/chat/completions", &body, "qwen")
+        .await
+        .expect("relay");
+    let mut raw = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        raw.extend_from_slice(&chunk.unwrap());
+    }
+    let got: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(got, answer);
+}
