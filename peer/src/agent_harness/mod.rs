@@ -1185,8 +1185,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                // Neither touches the user's files, so approvals and read-only mode do not apply.
-                let harmless = Self::mcp_trusted(&rt, &name) || memory::is_private(&name, &args);
+                // Trusted MCP tools and the agent's own memory skip approvals and read-only mode.
+                let exempt = Self::mcp_trusted(&rt, &name) || memory::is_private(&name, &args);
                 let outcome = if self_config::is_tool(&name) {
                     let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
                     (spec, rt) = match self.environment(session).await {
@@ -1196,10 +1196,10 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     // The sandbox may be a new one.
                     delivered.clear();
                     o
-                } else if !(tools::tool_allowed(&mode, &name) || harmless) {
+                } else if !(tools::tool_allowed(&mode, &name) || exempt) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
-                    let approved = if tools::tool_needs_approval(&mode, &name) && !harmless {
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !exempt {
                         self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
                     } else {
                         true
