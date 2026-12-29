@@ -347,6 +347,28 @@ async fn cell_model_listed_by_path_and_by_name_is_shown_once() {
     assert_eq!(app.local_models_full[0]["_status"]["loaded"], true);
 }
 
+/// A cell flags models that have a projector (Gemma 4 and others). The chat list must keep the
+/// flag: the UI shows it and the camera's automatic choice only takes flagged models.
+#[tokio::test]
+async fn cell_vision_models_are_picked_for_the_camera() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [
+            { "id": "a-text-only.gguf", "_status": { "loaded": true } },
+            { "id": "gemma-4-E4B-it-Q4_K_M.gguf", "_status": { "loaded": false }, "vision": true },
+        ] })))
+        .mount(&server)
+        .await;
+    let state = proxy_for(entry("inference-cell", &server.uri())).await;
+    let models = peer::api::chat_model_entries(&state).await;
+    assert_eq!(models[0].vision, None, "a cell without the flag says nothing about images");
+    assert_eq!(models[1].vision, Some(true));
+    let values: Vec<Value> = models.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
+    let picked = peer::agent_harness::vision::pick_model(&values, None, None, true);
+    assert_eq!(picked.as_deref(), Some("gemma-4-E4B-it-Q4_K_M.gguf"));
+}
+
 /// llama.cpp's router names models without `.gguf`, while a cell lists the file names. Agents
 /// send the listed name to `/v1/chat/completions`.
 #[tokio::test]
