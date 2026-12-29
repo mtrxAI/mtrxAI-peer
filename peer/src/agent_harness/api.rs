@@ -61,6 +61,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/cancel", post(post_cancel))
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
+        .route("/api/client/agent/sessions/:id/ports", put(put_ports))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -152,6 +153,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "remote_caller": remote,
         // Peers that cannot take files for an agent do not send this.
         "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
+        // Whether sessions can open ports. Peers that do not know them do not send this.
+        "ports": workspace.is_none(),
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -315,6 +318,23 @@ async fn put_protection(
 ) -> ApiResult {
     local_only(&headers)?;
     let meta = harness(&state).set_protection(&id, p.protected).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+#[derive(Deserialize)]
+struct Ports {
+    ports: Vec<super::ports::PortSpec>,
+}
+
+/// Choose which ports of this computer lead to a session.
+async fn put_ports(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(p): Json<Ports>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_ports(&id, p.ports).await.map_err(bad)?;
     Ok(Json(json!({"session": meta})))
 }
 

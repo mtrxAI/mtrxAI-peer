@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mounts;
 pub mod multi_model;
 pub mod policy;
+pub mod ports;
 pub mod preferences;
 pub mod remote;
 pub mod runtime;
@@ -167,6 +168,9 @@ pub struct CreateSessionRequest {
     pub network: Option<String>,
     #[serde(default)]
     pub mounts: Vec<MountRequest>,
+    /// Ports to open on this computer: `3000`, `8080:3000` or `5353/udp`.
+    #[serde(default)]
+    pub ports: Vec<ports::PortSpec>,
     #[serde(default)]
     pub workdir: Option<String>,
     #[serde(default)]
@@ -371,6 +375,7 @@ impl AgentHarness {
             image: meta.image.clone(),
             saved_image: meta.saved_image.clone(),
             network: meta.network.clone(),
+            ports: meta.ports.clone(),
             mounts,
             workdir,
             memory: cfg.memory_limit.clone(),
@@ -489,6 +494,7 @@ use a container session or enable it in Agent settings on the desktop"
             saved_image: None,
             network,
             mounts,
+            ports: req.ports.clone(),
             workdir,
             execution,
             unprotected: req.unprotected && execution == runtime::ExecutionMode::Host,
@@ -504,6 +510,7 @@ use a container session or enable it in Agent settings on the desktop"
             todos: Vec::new(),
             multi_model,
         };
+        self.check_ports(&cfg, &meta, &[]).await?;
         let session = Arc::new(Session::new(
             SessionData::new(meta.clone()),
             &config::sessions_dir(),
@@ -618,7 +625,9 @@ use a container session or enable it in Agent settings on the desktop"
             return Err("the agent is working: stop it first".into());
         }
         let new = SessionMeta { unprotected: !protected, ..old.clone() };
-        require_host_protection(&for_session(self.config.read().await.clone(), new.unprotected))?;
+        let cfg = for_session(self.config.read().await.clone(), new.unprotected);
+        require_host_protection(&cfg)?;
+        self.check_ports(&cfg, &new, &old.ports).await?;
         self.apply_session(&session, &old, &new).await?;
         Ok(session.meta().await)
     }
@@ -714,6 +723,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 wd = meta.workdir,
             )
         };
+        p.push_str(&ports::prompt(&meta.ports, host));
         if uploads::any(&meta.id) {
             p.push_str(&format!(
                 "\nFiles the user attached are in {}. Copy one into the working directory before changing it or when it should stay in the project.",

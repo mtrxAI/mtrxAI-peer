@@ -16,12 +16,23 @@
         <button mat-icon-button (click)="toggleProtection()" [disabled]="state.busy()" [matTooltip]="cur.unprotected ? 'Protect this computer from this session' : 'Protected. Click to switch the protection off for this session'"
           [attr.aria-label]="cur.unprotected ? 'Switch protection on' : 'Switch protection off'"><mat-icon [svgIcon]="cur.unprotected ? 'shield_question' : 'shield_lock'" /></button>
       }
+      @if (state.info()?.ports && !state.isRemote()) {
+        <button mat-icon-button (click)="editPorts(cur)" [disabled]="state.busy()" matTooltip="Ports" aria-label="Ports"><mat-icon svgIcon="lan" /></button>
+      }
       <button mat-icon-button (click)="state.toggleSpeak()" [matTooltip]="state.speak() ? 'Stop reading replies aloud' : 'Read replies aloud'">
         <mat-icon [svgIcon]="state.speak() ? 'volume_up' : 'volume_off'" /></button>
       @if (state.busy()) { <button mat-stroked-button (click)="state.cancel()"><mat-icon svgIcon="stop" /> Stop</button> }
     </header>
     @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
 
+    @if (cur.ports?.length) {
+      <div class="ports small muted"><mat-icon svgIcon="lan" class="ic" />
+        @for (p of ports(cur); track p.text) {
+          @if (p.url) { <a [href]="p.url" target="_blank" rel="noopener">{{ p.text }}</a> } @else { <span class="mono">{{ p.text }}</span> }
+        }
+        @if (state.isRemote()) { <span>only on {{ state.targetName() }}</span> }
+      </div>
+    }
     @if (ctxSummary() || state.todos().length) {
       <div class="ctx">
         @if (ctxSummary()) { <span class="small muted"><mat-icon svgIcon="extension" class="ic" /> {{ ctxSummary() }}</span> }

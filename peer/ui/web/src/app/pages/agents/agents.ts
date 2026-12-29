@@ -26,6 +26,7 @@ import { ProjectDialog } from './project-dialog';
 import { AgentProject, ProjectsStore, UNSORTED } from './projects';
 import { KeepAwakeCard, KeepAwakeStrip } from './keep-awake';
 import { MountsEditor } from './mounts-editor';
+import { PortsDialog, parsePort } from './ports-editor';
 import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { EmptyState } from '../../shared/empty-state';
@@ -322,6 +323,19 @@ export class AgentsPage implements OnInit, OnDestroy {
     if (!(await this.notify.confirm({ title: `Delete scheduled task "${t.name}"?`, confirm: 'Delete', danger: true }))) return;
     await this.notify.run(() => this.state.deleteSchedule(t));
   }
+
+  /** Ports of a session as the user opens them. */
+  ports(s: SessionMeta) {
+    return (s.ports ?? []).map(parsePort).map((p) => {
+      const at = `localhost:${p.outside || p.inside}`;
+      const inside = s.execution !== 'host' && p.outside ? ` → ${p.inside}` : '';
+      return p.protocol === 'tcp'
+        ? { text: at + inside, url: this.state.isRemote() ? '' : 'http://' + at }
+        : { text: `${at} (UDP)${inside}`, url: '' };
+    });
+  }
+
+  editPorts(s: SessionMeta) { this.dialog.open(PortsDialog, { data: s, width: '560px', maxWidth: '95vw' }); }
 
   async toggleProtection() {
     const off = !this.state.current()?.unprotected;
