@@ -11,10 +11,11 @@ const MAX_EDIT_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const READ_TOOLS: &[&str] = &[
     "read_file", "list_dir", "find_files", "grep", "web_fetch", "load_skill", "todo_write",
-    "read_preferences",
+    "read_preferences", "read_memory",
 ];
 pub const WRITE_TOOLS: &[&str] = &[
     "write_file", "edit_file", "bash", "schedule_task", "save_preference", "delete_preference",
+    "save_memory", "delete_memory",
 ];
 
 pub fn tool_needs_approval(mode: &ApprovalMode, name: &str) -> bool {

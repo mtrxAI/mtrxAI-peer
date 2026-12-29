@@ -12,6 +12,7 @@ pub mod context;
 pub mod keep_awake;
 pub mod link;
 pub mod mcp;
+pub mod memory;
 pub mod mounts;
 pub mod multi_model;
 pub mod policy;
@@ -603,6 +604,7 @@ use a container session or enable it in Agent settings on the desktop"
         }
         let _ = tokio::fs::remove_dir_all(uploads::session_dir(&meta.id)).await;
         session.delete_file().await;
+        self.forget_agent(memory::agent_id(&meta)).await;
         Ok(())
     }
 
@@ -795,9 +797,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
 
     fn tool_list(mode: &ApprovalMode, spec: &SandboxSpec, rt: &session::SessionRuntime, self_config: bool) -> Vec<Value> {
         let mut defs = tools::tool_definitions(mode);
-        if let Some(folder) = preferences::project_folder(spec) {
-            defs.extend(preferences::definitions(mode, &folder));
+        let folder = preferences::project_folder(spec);
+        if let Some(folder) = &folder {
+            defs.extend(preferences::definitions(mode, folder));
         }
+        defs.extend(memory::definitions(mode, folder.as_ref()));
         if self_config {
             defs.extend(self_config::definitions(runtime::containers_supported()));
         }
@@ -910,6 +914,10 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     },
                     Err(e) => tools::ToolOutcome { ok: false, output: e },
                 }
+            }
+            n if memory::is_tool(n) => {
+                let agent = memory::agent_id(&session.meta().await).to_string();
+                memory::run_tool(spec, &agent, n, args).await
             }
             n if preferences::is_tool(n) => self.run_preference_tool(spec, n, args).await,
             n if n.starts_with("mcp__") => {
@@ -1052,15 +1060,17 @@ Changes outside mounted read-write folders are lost when the session is deleted;
             Ok(e) => e,
             Err(e) => return StepOutcome::Failed(e),
         };
-        let (mode, request) = {
+        let (meta, request) = {
             let d = session.data.lock().await;
             let messages = match transcript {
                 Transcript::Main => &d.messages,
                 Transcript::Sub(v) => v,
             };
-            (d.meta.approval_mode.clone(), last_user_text(messages))
+            (d.meta.clone(), last_user_text(messages))
         };
-        let preferences = self.preferences_prompt(&spec, &mode, &request).await;
+        let preferences = self.preferences_prompt(&spec, &meta.approval_mode, &request).await;
+        let mut memory_seen = memory::changes_by_others(memory::agent_id(&meta));
+        let mut memory = memory::prompt(&spec, &meta, &request).await;
         let uploads_dir = uploads::session_dir(&session.id);
         let mut delivered = std::collections::HashSet::new();
         let mut pictures = HashMap::new();
@@ -1073,6 +1083,11 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 return StepOutcome::StepLimit(last_text);
             }
             steps += 1;
+            let changes = memory::changes_by_others(memory::agent_id(&meta));
+            if changes != memory_seen {
+                memory_seen = changes;
+                memory = memory::prompt(&spec, &meta, &request).await;
+            }
             let (extra, self_config) = {
                 let c = self.config.read().await;
                 (c.system_prompt_extra.clone(), c.self_configuration)
@@ -1081,6 +1096,7 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                 let mut d = session.data.lock().await;
                 let mut system = Self::system_prompt(&d.meta, &spec, extra.as_deref(), &rt, self_config);
                 system.push_str(&preferences);
+                system.push_str(&memory);
                 if let Some(x) = extra_system {
                     system.push_str("\n\n");
                     system.push_str(x);
@@ -1169,7 +1185,8 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
-                let trusted_mcp = Self::mcp_trusted(&rt, &name);
+                // Neither touches the user's files, so approvals and read-only mode do not apply.
+                let harmless = Self::mcp_trusted(&rt, &name) || memory::is_private(&name, &args);
                 let outcome = if self_config::is_tool(&name) {
                     let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
                     (spec, rt) = match self.environment(session).await {
@@ -1179,10 +1196,10 @@ Changes outside mounted read-write folders are lost when the session is deleted;
                     // The sandbox may be a new one.
                     delivered.clear();
                     o
-                } else if !(tools::tool_allowed(&mode, &name) || trusted_mcp) {
+                } else if !(tools::tool_allowed(&mode, &name) || harmless) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
-                    let approved = if tools::tool_needs_approval(&mode, &name) && !trusted_mcp {
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !harmless {
                         self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
                     } else {
                         true

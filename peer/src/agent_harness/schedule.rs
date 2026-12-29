@@ -342,7 +342,10 @@ pub async fn delete(h: &AgentHarness, id: &str) -> Result<(), String> {
     if all.len() == before {
         return Err("scheduled task not found".into());
     }
-    save(&all)
+    save(&all)?;
+    drop(all);
+    h.forget_agent(id).await;
+    Ok(())
 }
 
 /// Start one run of `id` now. Returns the session id.

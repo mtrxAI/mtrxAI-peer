@@ -222,6 +222,27 @@ sees vectors, only text. The answer of `read_preferences` says which of the two 
 Up to 4000 characters of preferences go into the system prompt. When there are more, the ones closest to the
 user's last message do, and the agent looks up the others with `read_preferences`.
 
+## Memory
+
+Besides what the user wants (preferences), agents remember what they learned, at two levels:
+
+| Level | Who gets it | Where it is | Writing it |
+| --- | --- | --- | --- |
+| `project` | Every agent that works on the folder | `.mtrxai/memory.json` in the project folder, out of commits like the preferences | Needs approval in `ask_writes` sessions; not offered in `read_only` ones or when the folder is read-only |
+| `agent` | Only the agent that wrote it | `<data_dir>/agent_memory/<id>.json`, closed to agents' commands | Never needs approval, also works in `read_only` sessions and without a folder |
+
+An agent is a session: its memory survives restarts, a change of model and the shortening of a long
+conversation, and is shared by the subtasks of a multi-model request. For scheduled work the agent is the
+scheduled task: every run continues from what the earlier ones noted. An agent's memory is deleted with the
+session, or with the scheduled task once its sessions are gone too.
+
+The tools are `read_memory` (everything, or with `query` the closest entries), `save_memory` (adds an entry, or
+replaces the one with `id`) and `delete_memory`. Sessions already at work get what others add to the project
+memory at their next step. Each level holds at most 200 entries of 1000 characters. Up to
+4000 characters of each go into the system prompt with the day they were written, as notes to check and not as
+instructions. When there are more, the model gets the project entries closest to the request and the agent's
+latest ones. Searches compare words; `preference_embeddings` does not apply here.
+
 ## Agents changing their own configuration
 
 Agents have a built-in MCP server, `mtrxai`, to read their configuration and ask for what they miss,
@@ -402,7 +423,7 @@ for object detection, OCR and image questions, or to private networks the user a
 
 `<data_dir>` = `MTRXAI_AGENT_DATA_DIR` or the folder of the client config.
 `agent_harness.json` (0600: config, paired devices, remotes), `agent_sessions/`,
-`agent_uploads/`, `agent_schedules.json`, `agent_link.key`, `skills/`.
+`agent_memory/`, `agent_uploads/`, `agent_schedules.json`, `agent_link.key`, `skills/`.
 
 ## Tests
 
@@ -413,7 +434,7 @@ for object detection, OCR and image questions, or to private networks the user a
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
 - Attached files, on the host and in Docker when available: `cargo test -p peer-tests --test agent_uploads`
-- User preferences, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`
+- User preferences and memory, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`
 - Keeping the computer awake, against stand-ins for GNOME and logind on a private D-Bus (Linux):
   `cargo test -p peer-tests --test agent_keep_awake`
 - End to end with real Docker (skipped when Docker is unavailable):
