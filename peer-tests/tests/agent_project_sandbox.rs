@@ -234,14 +234,14 @@ async fn one_container(c: &Client, tmp: &std::path::Path) {
     let (a, b) = (a.unwrap(), b.unwrap());
     let name = c.session(&a).await["container"].as_str().unwrap().to_string();
     assert_eq!(c.session(&b).await["container"], name.as_str());
-    let ((out_a, prompt), (out_b, _)) = tokio::join!(c.run(&a, "echo from-a > /root/note; hostname"), c.run(&b, "echo started"));
+    let ((out_a, prompt), (out_b, _)) = tokio::join!(c.run(&a, "echo from-a > /tmp/note; hostname"), c.run(&b, "echo started"));
     assert!(out_a.contains("mtrxai-agent") && out_b.contains("started"), "{out_a}\n{out_b}");
     assert!(prompt.contains("other sessions of this project"), "{prompt}");
     assert_eq!(containers(&name), [name.clone()]);
 
     // Files and running programs of one are there for the other.
     c.run(&a, "nohup sleep 987 > /dev/null 2>&1 &").await;
-    let (out, _) = c.run(&b, "cat /root/note; cat /proc/[0-9]*/cmdline | tr '\\0' ' '").await;
+    let (out, _) = c.run(&b, "cat /tmp/note; cat /proc/[0-9]*/cmdline | tr '\\0' ' '").await;
     assert!(out.contains("from-a") && out.contains("sleep 987"), "{out}");
 
     // Another one gets what the project has, whatever it asks for.
@@ -274,7 +274,7 @@ async fn one_container(c: &Client, tmp: &std::path::Path) {
     let (status, v) = c.call("PUT", "projects/p1/sandbox", change).await;
     assert_eq!(status, 200, "{v}");
     for id in [&a, &b] {
-        let (out, _) = c.run(id, "cat /docs/d.txt /root/note").await;
+        let (out, _) = c.run(id, "cat /docs/d.txt /tmp/note").await;
         assert!(out.contains("docs") && out.contains("from-a"), "{out}");
     }
     assert_eq!(containers(&name).len(), 1);
@@ -294,7 +294,7 @@ async fn one_container(c: &Client, tmp: &std::path::Path) {
     }
 
     c.delete(&a).await;
-    let (out, _) = c.run(&b, "ls /tmp/uploads; cat /root/note").await;
+    let (out, _) = c.run(&b, "ls /tmp/uploads; cat /tmp/note").await;
     assert!(out.contains("from-a") && !out.contains(&a), "{out}");
     c.delete(&b).await;
     assert!(containers(&name).is_empty(), "the last session takes it away");
