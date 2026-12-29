@@ -55,6 +55,8 @@ network button in the session's header. The session shows the addresses. Code: `
 - Container ports can be reached from this computer only, not from other devices on the network or from a
   paired phone. Docker Engine before 28 does not fully keep out other devices on the same network.
 - The program must listen on `0.0.0.0` inside a container, not `127.0.0.1`; the agent is told so.
+- On a protected computer an agent cannot stop a server that one of its earlier commands started, and the
+  server goes on when the session is deleted: stop it yourself. In a container it ends with the container.
 - One session at a time can have a port. The message names the session that has it.
 - Changing ports replaces the container: its files are kept, programs running in it stop.
 - API: `ports: ["3000", "8080:3000", "5353/udp"]` (`computer:container`) when a session is created, or
