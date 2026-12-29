@@ -235,6 +235,20 @@ pub struct SetModelRequest {
 const LLM_TIMEOUT: Duration = Duration::from_secs(900);
 const MAX_TRANSCRIPT_CHARS: usize = 160_000;
 
+/// How long to wait before asking the model again after `failures` failed answers; `None` when
+/// another try is no use. A model server that crashed needs up to a minute to load again.
+fn llm_retry_delay(status: u16, body: &str, failures: u32, retry_500: bool) -> Option<Duration> {
+    let seconds: &[u64] = match status {
+        // The peer itself says this; it stays true until the user does something.
+        503 if body.contains("No LLM servers attached") => &[],
+        502..=504 => &[2, 4, 8, 16, 30],
+        // Often an answer that the server could not read (a malformed tool call): ask again.
+        500 if retry_500 => &[1, 3],
+        _ => &[],
+    };
+    seconds.get(failures.checked_sub(1)? as usize).copied().map(Duration::from_secs)
+}
+
 impl AgentHarness {
     pub fn new(state: ProxyState) -> Self {
         let cfg = config::load();
@@ -1046,8 +1060,11 @@ are here too. Do not stop programs or delete files that you did not create unles
         rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
     }
 
-    /// One chat completion through this peer's proxy; `tools: None` asks for plain text.
+    /// One chat completion through this peer's proxy; `tools: None` asks for plain text. A model
+    /// server that is restarting or failed once gets more tries, so that it does not end the run.
     async fn call_llm(&self, model: &str, messages: Vec<Value>, tools: Option<Vec<Value>>) -> Result<Value, String> {
+        // A 500 with pictures often means that the model takes none; the caller drops them.
+        let retry_500 = !messages.iter().any(|m| m["content"].is_array());
         let mut body = json!({
             "model": model,
             "messages": messages,
@@ -1057,16 +1074,27 @@ are here too. Do not stop programs or delete files that you did not create unles
             body["tools"] = Value::Array(tools);
             body["tool_choice"] = json!("auto");
         }
-        let mut req = self
-            .http
-            .post(format!("{}/v1/chat/completions", self.local_base_url()))
-            .json(&body);
-        if let Some(tok) = self.local_proxy_token().await {
-            req = req.bearer_auth(tok);
-        }
-        let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
+        let mut failures = 0;
+        let (status, text) = loop {
+            let mut req = self
+                .http
+                .post(format!("{}/v1/chat/completions", self.local_base_url()))
+                .json(&body);
+            if let Some(tok) = self.local_proxy_token().await {
+                req = req.bearer_auth(tok);
+            }
+            let res = req.send().await.map_err(|e| format!("model request failed: {e}"))?;
+            let status = res.status();
+            let text = res.text().await.unwrap_or_default();
+            failures += 1;
+            match llm_retry_delay(status.as_u16(), &text, failures, retry_500) {
+                Some(delay) => {
+                    eprintln!("⚠️ Agent: {model} answered {status}, trying again in {}s", delay.as_secs());
+                    tokio::time::sleep(delay).await;
+                }
+                None => break (status, text),
+            }
+        };
         if !status.is_success() {
             let preview: String = text.chars().take(400).collect();
             return Err(format!("model returned {status}: {preview}"));
@@ -1448,6 +1476,19 @@ pub fn normalize_tool_calls(v: Option<&Value>) -> Vec<(String, String, Value)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_only_failures_that_can_pass() {
+        let waits = |status, body: &str, retry_500| {
+            (1..10).map_while(|n| llm_retry_delay(status, body, n, retry_500)).map(|d| d.as_secs()).collect::<Vec<_>>()
+        };
+        assert_eq!(waits(503, "restarting", true), [2, 4, 8, 16, 30]);
+        assert_eq!(waits(502, "", false).len(), 5);
+        assert_eq!(waits(500, "", true).len(), 2);
+        assert!(waits(500, "", false).is_empty(), "pictures are dropped first");
+        assert!(waits(503, "No LLM servers attached", true).is_empty());
+        assert!(waits(400, "", true).is_empty() && waits(200, "", true).is_empty());
+    }
 
     #[test]
     fn normalizes_tool_calls() {
