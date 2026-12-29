@@ -158,7 +158,7 @@ impl AgentHarness {
         for p in new.ports.iter().filter(|p| !old.iter().any(|o| o.host == p.host && o.protocol == p.protocol)) {
             if p.in_use() {
                 let other = self.list_sessions().await.into_iter().find(|s| {
-                    s.id != new.id && s.execution == ExecutionMode::Container && s.ports.iter().any(|o| o.host == p.host && o.protocol == p.protocol)
+                    s.id != new.id && s.container != new.container && s.execution == ExecutionMode::Container && s.ports.iter().any(|o| o.host == p.host && o.protocol == p.protocol)
                 });
                 let by = other.map_or("another program".into(), |s| format!("the session '{}'", s.title));
                 return Err(format!("port {}/{} of this computer is already used by {by}: choose another", p.host, p.protocol));
@@ -167,7 +167,7 @@ impl AgentHarness {
         Ok(())
     }
 
-    /// Replace the ports of a session. Its container starts again, with its files. Refused while the
+    /// Replace the ports of a session and of those that share its container. The container starts again, with its files. Refused while the
     /// agent works, whose programs would be stopped.
     pub async fn set_ports(&self, id: &str, ports: Vec<PortSpec>) -> Result<SessionMeta, String> {
         let session = self.get(id).await.ok_or("session not found")?;

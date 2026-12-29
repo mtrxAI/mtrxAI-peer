@@ -80,10 +80,10 @@ export class PortsEditor {
   selector: 'app-ports-dialog',
   imports: [MatDialogModule, MatButtonModule, PortsEditor],
   template: `
-    <h2 mat-dialog-title>Ports of this session</h2>
+    <h2 mat-dialog-title>{{ shared ? 'Ports of this project' : 'Ports of this session' }}</h2>
     <mat-dialog-content class="stack">
       <app-ports-editor [ports]="ports" [host]="host" [unprotected]="!!session.unprotected" />
-      @if (!host) { <p class="small muted">Saving restarts the container: programs running in it stop, its files are kept.</p> }
+      @if (!host) { <p class="small muted">{{ shared ? 'All sessions of the project share its container. ' : '' }}Saving restarts the container: programs running in it stop, its files are kept.</p> }
       @if (error()) { <p class="error-text">{{ error() }}</p> }
     </mat-dialog-content>
     <mat-dialog-actions align="end">
@@ -97,6 +97,7 @@ export class PortsDialog {
   private ref = inject(MatDialogRef<PortsDialog>);
   readonly session = inject<SessionMeta>(MAT_DIALOG_DATA);
   readonly host = this.session.execution === 'host';
+  readonly shared = !this.host && !!this.session.project;
   readonly ports = (this.session.ports ?? []).map(parsePort);
   readonly busy = signal(false);
   readonly error = signal('');

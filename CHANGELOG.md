@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **One sandbox per project**: all container sessions of a project, scheduled ones included, work in the same container, with the same files, installed programs and running servers. Changing the project's folders, image, network or ports applies to all of them. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#one-sandbox-per-project).
 - **Attach files in Chat and Agents**: with the paperclip, by dropping them on the page or by pasting. Chat reads text and code, PDF, Word, Excel, PowerPoint and images (images need a model that can see them). Agents take any file up to 50 MB, also from a paired phone; the files stay outside the project folder and are deleted with the session. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#attached-files).
 - **My devices** in Settings, Where it runs, also on the phone: choose whether camera and voice may use your paired computer, and pick the computer that analyzes camera images. The Camera page has the same choice. See [docs/WHERE_IT_RUNS.md](docs/WHERE_IT_RUNS.md#my-devices).
 - **Genuine TPMs**: where attested icells are required, the TPM that signs an icell's evidence must be certified by its manufacturer. The peer registers its icell's TPM at the lobby by itself and shows the result under LLM servers. Needs the next icell version on the provider. See [docs/ATTESTATION.md](docs/ATTESTATION.md#genuine-tpms).
@@ -37,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- The default image of agent containers is Debian 13 (`debian:13`) with Git, Python 3, Node.js 20 and other common tools, instead of `node:22-bookworm`. The tools are added on first use, which takes a few minutes. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#default-image).
 - One default public cluster, **Public**, replaces the continent clusters. Memberships move to it at the next start.
 - Swarm peers stay connected between requests, so the first request after a pause no longer has to dial.
 - Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.

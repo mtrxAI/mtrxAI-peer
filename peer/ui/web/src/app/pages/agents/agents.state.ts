@@ -20,6 +20,8 @@ export interface AgentInfo {
   max_upload_bytes?: number;
   /** Sessions can open ports; missing on peers that do not know them. */
   ports?: boolean;
+  /** The sessions of a project share one container; missing on peers that make one per session. */
+  project_sandbox?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
   device_approvals?: 'on' | 'off' | 'locked' | null;
   multi_model_profiles?: MultiModelProfile[];
@@ -33,6 +35,8 @@ export interface SessionMeta {
   unprotected?: boolean;
   /** Open ports, as `8080:3000/tcp` (computer:sandbox). */
   ports?: string[];
+  /** Id of the project it was started in; its container sessions share one sandbox. */
+  project?: string;
 }
 export interface Todo { content: string; status: string; }
 export interface PlanNode {
@@ -394,6 +398,13 @@ export class AgentsState {
   async setPorts(id: string, ports: string[]) {
     const d = await this.api<{ session: SessionMeta }>('PUT', '/api/client/agent/sessions/' + id + '/ports', { ports });
     if (this.current()?.id === id) this.current.set(d.session);
+  }
+
+  /** New folders, image, network and ports for the sandbox of a project, once it has one. */
+  async setProjectSandbox(id: string, sandbox: Record<string, unknown>) {
+    const d = await this.api<{ session: SessionMeta | null }>('PUT', '/api/client/agent/projects/' + enc(id) + '/sandbox', sandbox);
+    if (d.session && this.current()?.id === d.session.id) this.current.set(d.session);
+    await this.refresh();
   }
 
   /** An approval that needs this device's PIN, because the agent runs on another peer. */

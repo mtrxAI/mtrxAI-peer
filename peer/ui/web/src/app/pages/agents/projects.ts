@@ -1,6 +1,6 @@
 import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { AgentsState, Mount, Schedule, SessionMeta } from './agents.state';
-import type { PortRow } from './ports-editor';
+import { PortRow, parsePort, portList } from './ports-editor';
 
 /**
  * A project groups agent sessions and scheduled tasks that work on the same folders, and holds the
@@ -59,7 +59,7 @@ export class ProjectsStore {
 
   private targetKey = computed(() => this.state.target() === 'local' ? 'local' : 'remote:' + this.state.target());
   private data = computed<TargetData>(() => this.all()[this.targetKey()] ?? { projects: [], sessions: {}, schedules: {} });
-  readonly projects = computed(() => [...this.data().projects].sort((a, b) => a.name.localeCompare(b.name)));
+  readonly projects = computed(() => this.data().projects.map((p) => this.withSandbox(p)).sort((a, b) => a.name.localeCompare(b.name)));
   readonly open = computed(() => this.projects().find((p) => p.id === this.openId()) ?? null);
 
   constructor() {
@@ -73,6 +73,35 @@ export class ProjectsStore {
       if (id && id !== UNSORTED && !this.data().projects.some((p) => p.id === id)) this.openId.set(null);
     });
     window.addEventListener('storage', (e) => { if (e.key === KEY) this.all.set(readAll()); });
+  }
+
+  /** A session in the container of the project, if it has one. All of them have the same settings. */
+  sandboxOf(p: AgentProject): SessionMeta | undefined {
+    if (!this.state.info()?.project_sandbox || p.execution === 'host') return undefined;
+    return this.state.sessions().find((s) => s.project === p.id && s.execution === 'container');
+  }
+
+  /** The container may have been changed elsewhere, for example by an agent that got a new folder. */
+  private withSandbox(p: AgentProject): AgentProject {
+    const s = this.sandboxOf(p);
+    if (!s) return p;
+    return {
+      ...p,
+      mounts: s.mounts.map((m) => ({ host: m.host, container: m.container, mode: m.mode as Mount['mode'] })),
+      image: s.image === this.state.info()?.default_image && !p.image ? '' : s.image,
+      network: s.network as AgentProject['network'],
+      ports: (s.ports ?? []).map(parsePort),
+    };
+  }
+
+  /** What shapes the container, as the peer takes it. */
+  sandboxSettings(p: AgentProject) {
+    return {
+      image: p.image || undefined,
+      network: p.execution === 'host' ? undefined : p.network,
+      ports: this.state.info()?.ports ? portList(p.ports, p.execution === 'host') : undefined,
+      mounts: p.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
+    };
   }
 
   private write(mut: (d: TargetData) => void) {
@@ -132,7 +161,7 @@ export class ProjectsStore {
   sessionProject(s: SessionMeta): string {
     const d = this.data();
     const viaSchedule = s.schedule_id ? this.valid(d.schedules[s.schedule_id]) : null;
-    return this.valid(d.sessions[s.id]) ?? viaSchedule ?? this.byFolders(s.mounts) ?? UNSORTED;
+    return this.valid(d.sessions[s.id]) ?? this.valid(s.project) ?? viaSchedule ?? this.byFolders(s.mounts) ?? UNSORTED;
   }
 
   readonly sessionsByProject = computed(() => {
@@ -156,14 +185,13 @@ export class ProjectsStore {
   /** Fields for POST /agent/sessions and /agent/schedules taken from the project. */
   sessionDefaults(p: AgentProject): Record<string, unknown> {
     return {
+      ...this.sandboxSettings(p),
+      project: p.id,
       model: p.model || undefined,
       multi_model: p.multi_model || undefined,
       approval_mode: p.approval_mode,
-      image: p.image || undefined,
-      network: p.execution === 'host' ? undefined : p.network,
       execution: p.execution,
       unprotected: (p.execution === 'host' && p.unprotected && this.state.mayUnprotect()) || undefined,
-      mounts: p.mounts.filter((m) => m.host.trim()).map((m) => ({ host: m.host.trim(), container: m.container.trim() || undefined, mode: m.mode })),
     };
   }
 

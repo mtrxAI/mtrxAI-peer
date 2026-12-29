@@ -1,4 +1,4 @@
-//! Sandbox lifecycle: one long-lived container per agent session (Docker, Podman or nerdctl),
+//! Sandbox lifecycle: one long-lived container per project (Docker, Podman or nerdctl),
 //! tools run through `<cli> exec` with arguments passed as argv (never through a host shell).
 //! Sessions in host mode skip the container and run the same POSIX scripts with the host's `sh`
 //! in the session's working directory, confined by the `agent-sandbox` crate.
@@ -348,6 +348,9 @@ pub async fn ensure_running(spec: &SandboxSpec) -> Result<(), String> {
         Some(saved) if image_exists(cli, saved).await => {
             run_args(&SandboxSpec { image: saved.clone(), ..spec.clone() }, cli.flavor)
         }
+        _ if spec.image == super::config::DEFAULT_SANDBOX_IMAGE => {
+            run_args(&SandboxSpec { image: prepared_image(cli, &spec.image).await?, ..spec.clone() }, cli.flavor)
+        }
         _ => run_args(spec, cli.flavor),
     };
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -383,6 +386,58 @@ pub async fn remove(cli: &ContainerCli, container: &str) -> Result<(), String> {
     } else {
         Err(first_line(&out.stderr).unwrap_or_default())
     }
+}
+
+/// What agents and MCP servers expect to find; plain Debian does not even have `curl`. Agents usually
+/// run as the user, who cannot install packages in the container.
+const DEFAULT_IMAGE_PACKAGES: &str = "ca-certificates curl git openssh-client build-essential pkg-config \
+python3 python3-pip python3-venv nodejs npm ripgrep jq zip unzip procps less";
+
+fn prepared_tag(base: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let version = Sha256::digest(DEFAULT_IMAGE_PACKAGES.as_bytes());
+    format!("mtrxai-agent:{}-{:02x}{:02x}{:02x}{:02x}", base.replace(':', "-"), version[0], version[1], version[2], version[3])
+}
+
+/// `base` (the default image) with [`DEFAULT_IMAGE_PACKAGES`], made once on this computer.
+async fn prepared_image(cli: &ContainerCli, base: &str) -> Result<String, String> {
+    static PREPARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = PREPARING.lock().await;
+    let tag = prepared_tag(base);
+    if image_exists(cli, &tag).await {
+        return Ok(tag);
+    }
+    let name = format!("mtrxai-agent-prepare-{}", uuid::Uuid::new_v4().simple());
+    let script = format!(
+        "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y --no-install-recommends {DEFAULT_IMAGE_PACKAGES} \
+&& rm -rf /var/lib/apt/lists/*"
+    );
+    let run = ["run", "--name", &name, "--label", "mtrxai.agent=1", "--entrypoint", "sh", base, "-c", &script];
+    let made = match run_cli(cli, &run, Duration::from_secs(1800)).await {
+        Ok(out) if out.success() => run_cli(cli, &["commit", &name, &tag], Duration::from_secs(600)).await,
+        other => other,
+    };
+    let _ = remove(cli, &name).await;
+    let out = made?;
+    if out.success() {
+        return Ok(tag);
+    }
+    let reason = if out.timed_out {
+        "it took too long".to_string()
+    } else {
+        // apt starts the lines that matter with "E:".
+        let error = out.stderr.lines().find(|l| l.starts_with("E:")).map(str::to_string);
+        error.or_else(|| first_line(&out.stderr)).unwrap_or_else(|| format!("exit {:?}", out.code))
+    };
+    Err(format!(
+        "the default sandbox image could not be prepared from {base}: {reason}. The first time needs an Internet connection; \
+you can also choose another image in Settings, Agents"
+    ))
+}
+
+/// Delete a folder in a running container.
+pub async fn remove_folder(cli: &ContainerCli, container: &str, path: &str) {
+    let _ = run_cli(cli, &["exec", container, "rm", "-rf", "--", path], Duration::from_secs(30)).await;
 }
 
 async fn image_exists(cli: &ContainerCli, image: &str) -> bool {
@@ -494,7 +549,7 @@ mod tests {
             runtime: Some("runsc".into()),
             container_name: container_name_for("abc-123"),
             session_id: "abc-123".into(),
-            image: "node:22-bookworm".into(),
+            image: "debian:13".into(),
             saved_image: None,
             network: "none".into(),
             mounts: vec![

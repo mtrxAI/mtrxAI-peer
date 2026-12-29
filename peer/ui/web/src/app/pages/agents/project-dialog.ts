@@ -27,7 +27,9 @@ import { Notify } from '../../core/notify';
 
       <section>
         <h3>Folders and access</h3>
-        <app-mounts-editor [mounts]="p.mounts" placeholder="Named after the project" />
+        @if (locked) {
+          <div class="infobox">All sessions of this project share one sandbox. Its folders, network, image and ports can be changed on {{ state.targetName() }}.</div>
+        } @else { <app-mounts-editor [mounts]="p.mounts" placeholder="Named after the project" /> }
       </section>
 
       <section>
@@ -41,7 +43,7 @@ import { Notify } from '../../core/notify';
             </mat-select></mat-form-field>
           @if (!state.onDevice()) {
             <mat-form-field><mat-label>Network</mat-label>
-              <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host'">
+              <mat-select [(ngModel)]="p.network" [disabled]="p.execution === 'host' || locked">
                 <mat-option value="bridge">Internet access</mat-option>
                 <mat-option value="none">No network</mat-option>
               </mat-select></mat-form-field>
@@ -63,14 +65,17 @@ import { Notify } from '../../core/notify';
               </mat-select></mat-form-field>
           }
           <mat-form-field><mat-label>Image</mat-label>
-            <input matInput class="mono" [(ngModel)]="p.image" [disabled]="p.execution === 'host'" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
+            <input matInput class="mono" [(ngModel)]="p.image" [disabled]="p.execution === 'host' || locked" [placeholder]="'default: ' + (state.info()?.default_image || '')" /></mat-form-field>
         </div>
         @if (p.execution === 'host' && state.hostProtected() && !p.unprotected) {
           <div class="infobox">Agents can only use the folders of this project and the installed programs. Your other files stay out of their reach. Git works too: you approve each private repository once.</div>
         } @else if (p.execution === 'host') {
           <div class="warnbox">Sessions run as your user with no isolation: read-only folders are not enforced. Keep approvals on unless you trust the work.</div>
         }
-        @if (state.info()?.ports) { <app-ports-editor [ports]="p.ports!" [host]="p.execution === 'host'" [unprotected]="!!p.unprotected" /> }
+        @if (p.execution !== 'host' && state.info()?.project_sandbox && !locked) {
+          <div class="infobox">All sessions of this project share one container: the same files, installed programs and running servers.{{ shared ? ' Changes to it apply to all of them.' : '' }}</div>
+        }
+        @if (state.info()?.ports && !locked) { <app-ports-editor [ports]="p.ports!" [host]="p.execution === 'host'" [unprotected]="!!p.unprotected" /> }
       </section>
       }
 
@@ -117,7 +122,7 @@ import { Notify } from '../../core/notify';
       @if (editing) { <button mat-button class="danger" (click)="remove()"><mat-icon svgIcon="delete" /> Delete project</button> }
       <span class="spacer"></span>
       <button mat-button mat-dialog-close>Cancel</button>
-      <button mat-flat-button (click)="save()" [disabled]="!p.name.trim()">{{ editing ? 'Save' : 'Create project' }}</button>
+      <button mat-flat-button (click)="save()" [disabled]="!p.name.trim() || saving()">{{ saving() ? 'Saving…' : editing ? 'Save' : 'Create project' }}</button>
     </mat-dialog-actions>
   `,
   styles: `
@@ -146,10 +151,18 @@ export class ProjectDialog {
         id: this.store.newId(), name: '', description: '', created_at: Math.floor(Date.now() / 1000),
         mounts: [this.state.onDevice() ? blankMount(0) : this.state.firstMount()],
         image: '', network: (this.state.info()?.default_network as 'bridge' | 'none') || 'bridge',
+        ports: [],
         execution: this.state.onDevice() ? 'host' : this.state.info()?.execution ? (this.state.info()?.execution?.default === 'host' ? 'host' : 'container') : undefined,
         approval_mode: this.state.info()?.default_approval || 'ask_writes',
         model: this.state.info()?.default_model || '', multi_model: '',
       };
+  /** The project has a container already. */
+  readonly shared = this.editing && !!this.store.sandboxOf(this.p);
+  /** Only the computer itself changes what its containers can reach. */
+  readonly locked = this.shared && this.state.isRemote();
+  private readonly before = this.shared ? JSON.stringify(this.store.sandboxSettings(this.p)) : '';
+  private readonly imageBefore = this.p.image || '';
+  readonly saving = signal(false);
   private mode = signal(this.p.multi_model ? 'multi' : 'single');
   readonly profile = computed(() => { this.mode(); return this.state.profiles().find((x) => x.id === this.p.multi_model) ?? null; });
 
@@ -169,7 +182,7 @@ export class ProjectDialog {
     this.p.execution = v === 'container' ? 'container' : 'host';
   }
 
-  save() {
+  async save() {
     this.p.name = this.p.name.trim();
     this.p.mounts = this.p.mounts.filter((m) => m.host.trim());
     this.p.ports = this.p.ports!.filter((r) => r.inside);
@@ -179,6 +192,22 @@ export class ProjectDialog {
         const slug = this.p.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
         this.p.mounts = [{ ...blankMount(0), host: this.state.deviceFolder(slug || this.p.id) }];
       }
+    }
+    const sandbox = this.store.sandboxSettings(this.p);
+    if (this.shared && !this.locked && this.p.execution !== 'host' && JSON.stringify(sandbox) !== this.before) {
+      const newImage = (this.p.image || '') !== this.imageBefore;
+      const ok = await this.notify.confirm({
+        title: newImage ? 'Replace the sandbox of this project?' : 'Restart the sandbox of this project?',
+        message: newImage
+          ? 'Its sessions share it. Programs running in it stop, and files outside your folders are lost, including what agents installed.'
+          : 'Its sessions share it. Programs running in it stop, its files are kept.',
+        confirm: newImage ? 'Replace' : 'Restart', danger: newImage,
+      });
+      if (!ok) return;
+      this.saving.set(true);
+      const done = await this.notify.run(() => this.state.setProjectSandbox(this.p.id, sandbox));
+      this.saving.set(false);
+      if (!done) return;
     }
     this.store.save(this.p);
     this.ref.close(this.p);

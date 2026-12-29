@@ -62,6 +62,7 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/stop", post(post_stop))
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
         .route("/api/client/agent/sessions/:id/ports", put(put_ports))
+        .route("/api/client/agent/projects/:id/sandbox", put(put_project_sandbox))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
             post(post_approval),
@@ -155,6 +156,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "max_upload_bytes": super::uploads::MAX_FILE_BYTES,
         // Whether sessions can open ports. Peers that do not know them do not send this.
         "ports": workspace.is_none(),
+        // The sessions of a project share one container. Peers that make one per session do not send this.
+        "project_sandbox": workspace.is_none(),
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -335,6 +338,19 @@ async fn put_ports(
 ) -> ApiResult {
     local_only(&headers)?;
     let meta = harness(&state).set_ports(&id, p.ports).await.map_err(bad)?;
+    Ok(Json(json!({"session": meta})))
+}
+
+/// Change the folders, image, network and ports of a project's container. `session` is null when the
+/// project has no container yet.
+async fn put_project_sandbox(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<super::project_sandbox::ProjectSandboxRequest>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let meta = harness(&state).set_project_sandbox(&id, req).await.map_err(bad)?;
     Ok(Json(json!({"session": meta})))
 }
 

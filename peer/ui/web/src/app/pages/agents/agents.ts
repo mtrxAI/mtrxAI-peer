@@ -229,7 +229,7 @@ export class AgentsPage implements OnInit, OnDestroy {
 
   async remove(s: SessionMeta, ev?: Event) {
     ev?.stopPropagation();
-    if (!(await this.notify.confirm({ title: 'Delete this session?', message: this.state.onDevice() ? 'Files in its folders stay on the phone.' : 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
+    if (!(await this.notify.confirm({ title: 'Delete this session?', message: this.state.onDevice() ? 'Files in its folders stay on the phone.' : this.state.info()?.project_sandbox ? 'Its sandbox is removed too, unless other sessions use it. Files in mounted folders stay.' : 'Its sandbox container is removed. Files in mounted folders stay.', confirm: 'Delete', danger: true }))) return;
     await this.notify.run(() => this.state.deleteSession(s.id), 'Session deleted');
   }
 
