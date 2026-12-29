@@ -355,6 +355,13 @@ export class AgentsPage implements OnInit, OnDestroy {
   readonly pinFor = signal<string | null>(null);
   newPin = '';
 
+  relayLabel(): string {
+    const relay = this.state.relay();
+    if (relay === 'ready') return 'Paired devices reach this computer from any network.';
+    if (relay === 'connecting') return 'Connecting to the relay. Until then paired devices reach this computer only from the same network.';
+    return 'No relay in use: paired devices reach this computer only from the same network.';
+  }
+
   approvalsLabel(a?: string): string {
     if (a === 'on') return 'May approve changes to this peer, with its PIN.';
     if (a === 'locked') return 'Too many wrong PINs: approving changes to this peer is blocked.';

@@ -56,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- A paired phone reaches the computer from any network, not only from the same Wi-Fi: both now use the lobby's relay by themselves, also for devices paired before. Agents, Devices shows whether the computer is reachable from other networks, and Settings, Agents can turn the relay off. Update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#from-another-network).
 - Phone app layout: the top bar and the menu no longer sit under the status bar, and a chat reply with a table or code no longer pushes the page wider than the screen (cut-off text and Send/Stop button). Wide tables scroll sideways on their own.
 - A vision model loaded in an icell is no longer listed twice, by file name and by its path inside the container (`/models/…`).
 - Agents, and any client of `/v1/chat/completions` or `/v1/embeddings`, can use an icell's models: requests with the listed name (`x.gguf`) no longer fail with "model not found".

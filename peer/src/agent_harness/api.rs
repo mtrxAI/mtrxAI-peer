@@ -222,6 +222,9 @@ async fn put_config(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     h.update_keep_awake().await;
+    if let Some(link) = super::link::get() {
+        link.refresh_relays();
+    }
     // What this peer offers may have changed: announce it again.
     state.bump_cluster_state();
     Ok(Json(redacted_config(&cfg)))
@@ -505,7 +508,11 @@ async fn get_devices(State(state): State<ProxyState>, headers: HeaderMap) -> Api
     for (d, device) in cfg.paired_devices.iter().enumerate() {
         v["paired_devices"][d]["approvals"] = json!(pin_state(device));
     }
-    Ok(Json(json!({"devices": v["paired_devices"]})))
+    Ok(Json(json!({
+        "devices": v["paired_devices"],
+        // Whether they reach this computer from another network.
+        "relay": super::link::get().map(|l| l.relay_status()),
+    })))
 }
 
 #[derive(Deserialize)]

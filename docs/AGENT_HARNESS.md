@@ -343,10 +343,24 @@ as your user on the computer itself can still use its local API; this protects a
 `PUT /api/client/agent/devices/:id/approval-pin` takes `{pin}` (`null` turns it off, local only). Both
 devices need this version: an older app does not send `challenge`, so its approvals are refused.
 
-Reachability: direct addresses, `MTRXAI_AGENT_LINK_ANNOUNCE` (public address to advertise),
-and relays from `relay_addrs` or `MTRXAI_AGENT_LINK_RELAYS` (comma separated multiaddrs incl.
-`/p2p/<id>`). The server bootnode now runs a libp2p circuit relay
-(`MTRXAI_BOOTNODE_RELAY=0` disables it).
+### From another network
+
+On the same network the devices connect directly. Everywhere else (mobile data, another Wi-Fi) they meet
+at the lobby's relay, then try to open a direct connection (DCUtR). Nothing has to be configured:
+
+- Once a device is paired, the computer looks up the lobby's bootnode (`/api/public/p2p/bootnodes`, a
+  libp2p circuit relay) and keeps a reservation on it. It retries when the connection or the relay drops.
+- The phone tries the relay together with the known addresses, also for computers paired before this version.
+  Both devices need this version and the same lobby.
+- The relay sees both devices' IP addresses and link identities and passes on data it cannot read. Without
+  paired devices it is never contacted.
+- Agents, Devices shows whether the computer is reachable from other networks
+  (`relay` in `GET /api/client/agent/devices`: `ready`, `connecting` or `off`).
+
+`lobby_relay: false` (Settings, Agents) turns it off. `relay_addrs` adds your own relays, as multiaddrs
+ending with `/p2p/<id>`. `MTRXAI_AGENT_LINK_RELAYS` (comma separated) replaces the lobby's relay; set but
+empty means no lobby relay. `MTRXAI_AGENT_LINK_ANNOUNCE` advertises a public address of the computer. On the server
+the relay needs TCP port 4010 open and not proxied by Cloudflare; `MTRXAI_BOOTNODE_RELAY=0` disables it.
 
 ### Keeping the computer awake
 
@@ -419,4 +433,5 @@ for object detection, OCR and image questions, or to private networks the user a
 - End to end with real Docker (skipped when Docker is unavailable):
   `cargo test -p peer-tests --test agent_harness` covers tools, ro/rw mounts, approvals,
   skills, AGENTS.md, an MCP stdio server, todos, scheduling, multi-model planning/routing, network members limited to offered tasks, and
-  the device link between two processes, direct and through a relay.
+  the device link between two processes, direct and through a relay. `--test device_link_relay` covers the
+  lobby's relay without Docker.
