@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Android: microphone and camera permissions (voice commands, pairing QR scan).
 
 ### Changed
+- Agents no longer stop at the first failed answer of a model server: while it restarts (502, 503, 504) they ask again for about a minute, and after an error 500 they try twice more.
 - One default public cluster, **Public**, replaces the continent clusters. Memberships move to it at the next start.
 - Swarm peers stay connected between requests, so the first request after a pause no longer has to dial.
 - Without Docker or Podman, new agent sessions run directly on the computer by default when it can be protected.
