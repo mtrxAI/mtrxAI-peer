@@ -11,6 +11,7 @@ pub mod config;
 pub mod context;
 pub mod keep_awake;
 pub mod link;
+pub mod chat_mcp;
 pub mod mcp;
 pub mod memory;
 pub mod mounts;
@@ -180,6 +181,7 @@ pub struct AgentHarness {
     container_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Held while a new session looks for a container to share, so that two do not miss each other.
     joining: tokio::sync::Mutex<()>,
+    chat_mcp: chat_mcp::ChatMcp,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -214,7 +216,7 @@ pub struct CreateSessionRequest {
     /// Optional first prompt.
     #[serde(default)]
     pub prompt: Option<String>,
-    /// MCP server names to enable (default: all enabled servers).
+    /// MCP server names to enable (default: those of the project, else all enabled servers).
     #[serde(default)]
     pub mcp_servers: Option<Vec<String>>,
     #[serde(skip)]
@@ -280,6 +282,7 @@ impl AgentHarness {
             container_cli: RwLock::new(None),
             container_locks: Default::default(),
             joining: Default::default(),
+            chat_mcp: Default::default(),
         }
     }
 
@@ -479,6 +482,11 @@ impl AgentHarness {
             None => None,
         };
         let project = project_sandbox::validate_project(req.project.as_deref())?;
+        // Decided here and not by the caller: a scheduled task follows its project as it is when it runs.
+        let mcp_servers = match (&req.mcp_servers, &project) {
+            (None, Some(p)) => self.projects.read().await.mcp_servers_of(p),
+            (asked, _) => asked.clone(),
+        };
         let workspace = device_workspace()?;
         let execution = match req.execution {
             Some(e) => effective_execution(e),
@@ -562,7 +570,7 @@ use a container session or enable it in Agent settings on the desktop"
             last_error: None,
             origin_device: remote_device,
             tool_calls: 0,
-            mcp_servers: req.mcp_servers.clone(),
+            mcp_servers,
             schedule_id: req.schedule_id.clone(),
             todos: Vec::new(),
             multi_model,
@@ -911,6 +919,13 @@ are here too. Do not stop programs or delete files that you did not create unles
         rt
     }
 
+    /// The MCP servers changed: sessions connect again with their next message.
+    async fn reconnect_mcp(&self) {
+        for s in self.sessions.read().await.values() {
+            *s.runtime.lock().await = None;
+        }
+    }
+
     /// The session's sandbox and connections as configured now.
     async fn environment(&self, session: &Arc<Session>) -> Result<(SandboxSpec, Arc<session::SessionRuntime>), String> {
         let spec = self.sandbox_spec(&session.meta().await).await?;
@@ -937,14 +952,7 @@ are here too. Do not stop programs or delete files that you did not create unles
                 if *mode == ApprovalMode::ReadOnly && !t.trusted {
                     continue;
                 }
-                defs.push(json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.qualified,
-                        "description": format!("[MCP {}] {}", t.server, t.description),
-                        "parameters": t.input_schema,
-                    }
-                }));
+                defs.push(t.definition());
             }
         }
         defs
@@ -1001,6 +1009,7 @@ are here too. Do not stop programs or delete files that you did not create unles
                 req.execution = Some(meta.execution);
                 req.unprotected = Some(meta.unprotected);
                 req.project = meta.project.clone();
+                req.mcp_servers = meta.mcp_servers.clone();
                 req.ports = Some(meta.ports.clone());
                 req.mounts = Some(
                     meta.mounts
@@ -1060,8 +1069,8 @@ are here too. Do not stop programs or delete files that you did not create unles
         }
     }
 
-    fn mcp_trusted(rt: &session::SessionRuntime, name: &str) -> bool {
-        rt.mcp.iter().any(|c| c.tools.iter().any(|t| t.qualified == name && t.trusted))
+    fn mcp_server_of<'a>(rt: &'a session::SessionRuntime, name: &str) -> Option<&'a str> {
+        rt.mcp.iter().flat_map(|c| &c.tools).find(|t| t.qualified == name).map(|t| t.server.as_str())
     }
 
     /// One chat completion through this peer's proxy; `tools: None` asks for plain text. A model
@@ -1327,8 +1336,14 @@ are here too. Do not stop programs or delete files that you did not create unles
                     )
                     .await;
                 let mode = session.data.lock().await.meta.approval_mode.clone();
+                // By the settings as they are now, which may have changed since the server was connected.
+                let mcp_server = Self::mcp_server_of(&rt, &name).map(str::to_string);
+                let mcp_access = match &mcp_server {
+                    Some(s) => self.mcp_access(s).await,
+                    None => None,
+                };
                 // Trusted MCP tools and the agent's own memory skip approvals and read-only mode.
-                let exempt = Self::mcp_trusted(&rt, &name) || memory::is_private(&name, &args);
+                let exempt = mcp_access == Some(true) || memory::is_private(&name, &args);
                 let outcome = if self_config::is_tool(&name) {
                     let o = self.run_self_tool(session, &call_id, &name, &args, task_id).await;
                     (spec, rt) = match self.environment(session).await {
@@ -1338,11 +1353,17 @@ are here too. Do not stop programs or delete files that you did not create unles
                     // The sandbox may be a new one.
                     delivered.clear();
                     o
+                } else if mcp_server.is_some() && mcp_access.is_none() {
+                    tools::ToolOutcome { ok: false, output: "the user switched this MCP server off".into() }
                 } else if !(tools::tool_allowed(&mode, &name) || exempt) {
                     tools::ToolOutcome { ok: false, output: format!("tool '{name}' is not available in this session") }
                 } else {
-                    let approved = if tools::tool_needs_approval(&mode, &name) && !exempt {
-                        self.wait_for_approval(session, &call_id, &name, &args, task_id, None).await.approved
+                    let granted = match &mcp_server {
+                        Some(s) => session.allowed_mcp.lock().await.contains(s),
+                        None => false,
+                    };
+                    let approved = if tools::tool_needs_approval(&mode, &name) && !exempt && !granted {
+                        self.wait_for_approval(session, &call_id, &name, &args, task_id, None, mcp_server).await.approved
                     } else {
                         true
                     };
@@ -1395,10 +1416,11 @@ are here too. Do not stop programs or delete files that you did not create unles
         args: &Value,
         task_id: Option<&str>,
         change: Option<self_config::ChangeRequest>,
+        mcp_server: Option<String>,
     ) -> Decision {
         let (tx, rx) = oneshot::channel();
         let challenge = remote::random_secret();
-        let pending = PendingApproval { tx, challenge: challenge.clone(), change: change.clone() };
+        let pending = PendingApproval { tx, challenge: challenge.clone(), change: change.clone(), mcp_server };
         session.approvals.lock().await.insert(call_id.to_string(), pending);
         session
             .emit_in(

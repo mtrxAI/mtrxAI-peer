@@ -26,6 +26,10 @@ export interface AgentInfo {
   ports?: boolean;
   /** The sessions of a project share one container; missing on peers that make one per session. */
   project_sandbox?: boolean;
+  /** Names of the enabled MCP servers. */
+  mcp_servers?: string[];
+  /** Projects choose their MCP servers; missing on peers whose projects cannot. */
+  project_mcp?: boolean;
   /** The peer keeps the projects; for older ones this browser does. */
   projects?: boolean;
   /** Set when asked from a paired device: may it approve changes to the peer with its PIN? */
@@ -687,6 +691,11 @@ export function toolSummary(it: Item): string {
   }
 }
 
+/** The MCP server a tool belongs to, unless it is the built-in one. */
+export function mcpServer(it: Item): string {
+  return it.name?.startsWith('mcp__') && !it.name.startsWith(SELF_TOOLS) ? it.name.split('__')[1] : '';
+}
+
 export function toolDetail(it: Item): string {
   const a = it.args || {};
   if (it.name === 'edit_file') return '--- old\n' + (a['old_string'] || '') + '\n+++ new\n' + (a['new_string'] || '');
@@ -697,6 +706,7 @@ export function toolDetail(it: Item): string {
 
 export function toolIcon(name?: string): string {
   if (name?.startsWith(SELF_TOOLS)) return name.endsWith('_folder') ? 'folder' : 'tune';
+  if (name?.startsWith('mcp__')) return 'extension';
   switch (name) {
     case 'bash': return 'terminal';
     case 'read_file': case 'list_dir': case 'find_files': return 'folder_open';

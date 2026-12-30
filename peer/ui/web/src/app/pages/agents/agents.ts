@@ -19,7 +19,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import qrcode from 'qrcode-generator';
 import {
   AgentsState, Item, Mount, PlanNode, STATUS_LABEL, TASK_STATUS, Schedule, SessionMeta, blankMount, findTask, planLeaves, planSvg, scheduleText,
-  subtreeIds, toolDetail, toolIcon, toolSummary,
+  subtreeIds, mcpServer, toolDetail, toolIcon, toolSummary,
 } from './agents.state';
 import { NewSessionDialog } from './new-session-dialog';
 import { ProjectDialog } from './project-dialog';
@@ -65,6 +65,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   taskStatus = (s: string) => TASK_STATUS[s] || s;
   summary = toolSummary;
   detail = toolDetail;
+  mcpServer = mcpServer;
   ticon = toolIcon;
   when = formatDateTime;
   schedText = scheduleText;
@@ -202,6 +203,12 @@ export class AgentsPage implements OnInit, OnDestroy {
     if (pr) return 'Model per task · ' + pr.name;
     if (p.multi_model) return 'Model per task · ' + p.multi_model;
     return p.model || this.state.info()?.default_model || 'Default model';
+  }
+  /** Empty when the peer has no MCP servers. */
+  mcpLabel(p: AgentProject) {
+    const all = this.state.info()?.project_mcp ? this.state.info()?.mcp_servers ?? [] : [];
+    if (!all.length) return '';
+    return !p.mcp_servers ? 'All: ' + all.join(', ') : all.filter((n) => p.mcp_servers!.includes(n)).join(', ') || 'None';
   }
   approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
   folderText(p: AgentProject) {

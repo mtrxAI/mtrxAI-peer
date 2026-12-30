@@ -80,6 +80,7 @@ pub fn router(state: ProxyState) -> Router {
         )
         .route("/api/client/agent/schedules/:id/run", post(run_schedule))
         .route("/api/client/agent/skills", get(get_skills))
+        .route("/api/client/agent/mcp/test", post(post_mcp_test))
         .route("/api/client/agent/keep-awake", get(get_keep_awake).post(post_keep_awake))
         .route("/api/client/agent/pairing", post(post_pairing))
         .route("/api/client/agent/devices", get(get_devices))
@@ -168,6 +169,8 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "project_sandbox": workspace.is_none(),
         // The peer keeps the projects. For older peers the user interface keeps them itself.
         "projects": true,
+        // Projects choose their MCP servers. Peers whose projects cannot do not send this.
+        "project_mcp": true,
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -223,6 +226,18 @@ async fn get_inference(State(state): State<ProxyState>, headers: HeaderMap) -> A
     Ok(Json(policy::overview(&state).await))
 }
 
+/// Try an MCP server before saving it.
+async fn post_mcp_test(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(server): Json<super::mcp::McpServerConfig>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let tools = harness(&state).test_mcp(server).await.map_err(bad)?;
+    let tools: Vec<_> = tools.iter().map(|t| json!({"name": t.name, "description": t.description})).collect();
+    Ok(Json(json!({"tools": tools})))
+}
+
 async fn put_config(
     State(state): State<ProxyState>,
     headers: HeaderMap,
@@ -231,12 +246,16 @@ async fn put_config(
     local_only(&headers)?;
     let h = harness(&state);
     let mut cfg = h.config.read().await.clone();
+    let mcp_before = cfg.mcp_servers.clone();
     settings::apply(&mut cfg, u).map_err(bad)?;
     // Networks left behind, or that turned public, must be ticked again on purpose.
     policy::prune_networks(&mut cfg.inference, &*state.client_config.read().await);
     h.save_config(cfg.clone())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if cfg.mcp_servers != mcp_before {
+        h.reconnect_mcp().await;
+    }
     h.update_keep_awake().await;
     if let Some(link) = super::link::get() {
         link.refresh_relays();

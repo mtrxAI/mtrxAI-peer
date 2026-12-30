@@ -160,6 +160,8 @@
       }
     }
 
+    @case ('mcp') { <app-mcp-servers /> }
+
     <!-- ======================================================== AGENTS -->
     @case ('agents') {
       @if (agentError()) { <div class="error-text">Could not load agent settings: {{ agentError() }}</div> }
@@ -242,13 +244,6 @@
                 <mat-form-field><mat-label>Folders agents may mount</mat-label>
                   <textarea matInput rows="3" name="roots" class="mono" [(ngModel)]="roots" placeholder="/home/me/projects"></textarea>
                   <mat-hint>One absolute path per line. Empty allows any folder for local sessions; paired phones always need a match.</mat-hint></mat-form-field>
-              </div>
-            </mat-card>
-
-            <mat-card appearance="outlined" class="panel">
-              <div class="panel-head"><h3>MCP servers</h3><span class="spacer"></span><span class="small muted">JSON array, applies to new sessions</span></div>
-              <div class="panel-body">
-                <mat-form-field class="full"><textarea matInput rows="9" name="mcp" class="mono code-area" [(ngModel)]="mcp" aria-label="MCP servers JSON"></textarea></mat-form-field>
               </div>
             </mat-card>
 

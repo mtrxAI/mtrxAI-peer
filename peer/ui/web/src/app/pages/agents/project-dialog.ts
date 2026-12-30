@@ -7,6 +7,7 @@ import { MatSelectModule } from '@angular/material/select';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatButtonToggleModule } from '@angular/material/button-toggle';
+import { MatCheckboxModule } from '@angular/material/checkbox';
 import { AgentsState, blankMount } from './agents.state';
 import { AgentProject, ProjectsStore } from './projects';
 import { MountsEditor } from './mounts-editor';
@@ -16,7 +17,7 @@ import { Notify } from '../../core/notify';
 /** Create or edit a project: the settings every session and schedule in it starts from. */
 @Component({
   selector: 'app-project-dialog',
-  imports: [FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatButtonToggleModule, MountsEditor, PortsEditor],
+  imports: [FormsModule, MatDialogModule, MatFormFieldModule, MatInputModule, MatSelectModule, MatButtonModule, MatIconModule, MatButtonToggleModule, MatCheckboxModule, MountsEditor, PortsEditor],
   template: `
     <h2 mat-dialog-title>{{ editing ? 'Project settings' : 'New project' }} · {{ state.targetName() }}</h2>
     <mat-dialog-content class="stack">
@@ -79,6 +80,22 @@ import { Notify } from '../../core/notify';
       </section>
       }
 
+      @if (mcp.length) {
+      <section>
+        <h3>MCP servers</h3>
+        <mat-button-toggle-group hideSingleSelectionIndicator [value]="p.mcp_servers ? 'some' : 'all'" (change)="chooseMcp($event.value)" aria-label="MCP servers of this project">
+          <mat-button-toggle value="all">All</mat-button-toggle>
+          <mat-button-toggle value="some">Only these</mat-button-toggle>
+        </mat-button-toggle-group>
+        @if (p.mcp_servers) {
+          <div class="checks">
+            @for (n of mcp; track n) { <mat-checkbox [checked]="p.mcp_servers.includes(n)" (change)="toggleMcp(n, $event.checked)">{{ n }}</mat-checkbox> }
+          </div>
+        }
+        <div class="small muted">{{ p.mcp_servers ? 'Applies to new sessions.' : 'Every server enabled on ' + state.targetName() + ', also those you add later. Applies to new sessions.' }}</div>
+      </section>
+      }
+
       <section>
         <h3>Models</h3>
         @if (state.profiles().length) {
@@ -134,6 +151,7 @@ import { Notify } from '../../core/notify';
     .rh { color: var(--app-muted); font: var(--mat-sys-label-small); text-transform: uppercase; letter-spacing: .06em; }
     .infobox { padding: 10px 12px; border-radius: 8px; color: var(--mat-sys-on-surface-variant); background: var(--mat-sys-surface-container-high); font: var(--mat-sys-body-small); }
     .warnbox { padding: 10px 12px; border-radius: 8px; color: var(--app-warn); background: rgba(251,191,36,.08); border: 1px solid rgba(251,191,36,.25); font: var(--mat-sys-body-small); }
+    .checks { display: flex; flex-wrap: wrap; gap: 0 16px; }
     .danger { color: var(--app-bad); }
     .spacer { flex: 1; }
   `,
@@ -163,6 +181,7 @@ export class ProjectDialog {
   private readonly before = this.shared ? JSON.stringify(this.store.sandboxSettings(this.p)) : '';
   private readonly imageBefore = this.p.image || '';
   readonly saving = signal(false);
+  readonly mcp = this.state.info()?.project_mcp ? this.state.info()?.mcp_servers ?? [] : [];
   private mode = signal(this.p.multi_model ? 'multi' : 'single');
   readonly profile = computed(() => { this.mode(); return this.state.profiles().find((x) => x.id === this.p.multi_model) ?? null; });
 
@@ -174,6 +193,12 @@ export class ProjectDialog {
   setMode(m: string) {
     this.p.multi_model = m === 'multi' ? this.state.profiles()[0]?.id ?? '' : '';
     this.mode.set(m);
+  }
+
+  chooseMcp(which: string) { this.p.mcp_servers = which === 'some' ? [...this.mcp] : undefined; }
+  toggleMcp(name: string, on: boolean) {
+    const rest = this.p.mcp_servers!.filter((n) => n !== name);
+    this.p.mcp_servers = on ? [...rest, name] : rest;
   }
 
   get runIn() { return this.p.execution === 'host' && this.p.unprotected && this.state.mayUnprotect() ? 'unprotected' : this.p.execution; }

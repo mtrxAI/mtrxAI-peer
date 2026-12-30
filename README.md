@@ -37,7 +37,7 @@ The first time you open the app, keep the suggested lobby, `api.mtrxai.net`. The
 
 Open **Chat**, pick a model from the list and write. The list shows the models on your computer and those shared by your networks. If it is empty, no peer in your clusters is offering a model right now: join another cluster or [add a model of your own](#use-your-own-models).
 
-You can attach documents and images to a message. When it needs to, the model can also [search the internet](docs/WEB_SEARCH.md); you can turn that off in **Settings > General**.
+You can attach documents and images to a message. When it needs to, the model can also [search the internet](docs/WEB_SEARCH.md); you can turn that off in **Settings > General**. To give it more tools, connect [MCP servers](docs/MCP.md) in **Settings > MCP servers**.
 
 ## Words you will meet
 

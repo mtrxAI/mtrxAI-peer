@@ -61,6 +61,9 @@ pub struct Project {
     /// Multi-model profile id; empty for a single model.
     #[serde(default)]
     pub multi_model: String,
+    /// Names of the MCP servers its sessions use; missing for all enabled ones, also those added later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<String>>,
     #[serde(default)]
     pub created_at: u64,
 }
@@ -77,6 +80,12 @@ pub struct Projects {
     /// The same for scheduled tasks.
     #[serde(default)]
     pub schedules: HashMap<String, String>,
+}
+
+impl Projects {
+    pub(super) fn mcp_servers_of(&self, project: &str) -> Option<Vec<String>> {
+        self.projects.iter().find(|p| p.id == project)?.mcp_servers.clone()
+    }
 }
 
 fn path() -> std::path::PathBuf {

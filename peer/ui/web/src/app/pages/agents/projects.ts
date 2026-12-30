@@ -26,6 +26,8 @@ export interface AgentProject {
   approval_mode: string;
   model?: string;
   multi_model?: string;
+  /** MCP servers its sessions use; missing for all enabled ones. The peer applies it to new sessions. */
+  mcp_servers?: string[] | null;
   created_at: number;
 }
 

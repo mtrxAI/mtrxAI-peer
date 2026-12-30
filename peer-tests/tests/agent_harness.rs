@@ -507,7 +507,7 @@ async fn harness_features(server: &MockServer, http: &reqwest::Client, base: &st
     let r = http
         .put(format!("{base}/api/client/agent/config"))
         .json(&json!({"mcp_servers": [
-            {"name": "echo", "transport": "stdio", "command": "python3", "args": ["/workspace/mcp_echo.py"]}
+            {"name": "echo", "transport": "stdio", "command": "python3", "args": ["/workspace/mcp_echo.py"], "trusted": true}
         ]}))
         .send().await.unwrap();
     assert_eq!(r.status(), 200, "{}", r.text().await.unwrap());

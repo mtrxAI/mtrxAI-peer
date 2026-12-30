@@ -4,7 +4,7 @@ use super::config::{now_secs, ApprovalMode};
 use super::mounts::MountSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch, Mutex};
@@ -255,6 +255,8 @@ pub struct PendingApproval {
     pub challenge: String,
     /// Set for configuration changes.
     pub change: Option<super::self_config::ChangeRequest>,
+    /// Set for the tools of an MCP server.
+    pub mcp_server: Option<String>,
 }
 
 pub struct Session {
@@ -266,6 +268,8 @@ pub struct Session {
     pub task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Git repositories the user refused since their last message.
     pub refused_repositories: Mutex<Vec<String>>,
+    /// MCP servers the user allowed in this session, until the peer restarts.
+    pub allowed_mcp: Mutex<HashSet<String>>,
     path: PathBuf,
 }
 
@@ -280,6 +284,7 @@ impl Session {
             approvals: Mutex::new(HashMap::new()),
             task: Mutex::new(None),
             refused_repositories: Mutex::default(),
+            allowed_mcp: Mutex::default(),
             runtime: Mutex::new(None),
         }
     }

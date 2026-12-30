@@ -13,6 +13,7 @@ import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { readForChat } from '../../core/files';
 import { EmptyState } from '../../shared/empty-state';
+import { ChatMessage, ChatToolUse } from '../../core/types';
 import { StatusStore } from '../../core/status.store';
 import { Notify } from '../../core/notify';
 import { formatRelative } from '../../core/format';
@@ -101,6 +102,18 @@ export class ChatPage implements OnInit {
     const el = this.scroller()?.nativeElement;
     if (!el || (!force && !this.stick)) return;
     requestAnimationFrame(() => (el.scrollTop = el.scrollHeight));
+  }
+
+  json(v: unknown) { return JSON.stringify(v, null, 2); }
+  hasArgs(t: ChatToolUse) { return !!t.arguments && Object.keys(t.arguments as object).length > 0; }
+  /** The reply waits for the user, not for the model. */
+  waiting(m: ChatMessage) { return !!m.tools?.some((t) => t.approval); }
+  toolLine(t: ChatToolUse) {
+    const what = t.server + ' · ' + t.tool;
+    return t.declined ? 'Declined: ' + what : t.error ? 'Failed: ' + what : t.output === undefined ? 'Running ' + what : 'Used ' + what;
+  }
+  approve(t: ChatToolUse, ok: boolean, always = false) {
+    void this.notify.run(() => this.chat.approve(t, ok, always));
   }
 
   copy(text: string) {

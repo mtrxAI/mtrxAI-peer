@@ -127,6 +127,23 @@ pub struct ChatMessage {
     /// Internet searches made for this reply.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub searches: Vec<ChatSearch>,
+    /// Tools of MCP servers used for this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ChatToolUse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatToolUse {
+    pub server: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

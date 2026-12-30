@@ -59,8 +59,30 @@
                         <span>{{ s.error ? 'Internet search failed' : s.sources ? 'Nothing found with Exa' : 'Searching with Exa' }}: {{ s.query }}{{ s.error ? '. ' + s.error : '' }}</span></div>
                     }
                   }
+                  @for (t of m.tools ?? []; track $index) {
+                    @if (t.approval) {
+                      <div class="ask">
+                        <div><b>{{ t.server }}</b> wants to run <span class="mono">{{ t.tool }}</span></div>
+                        @if (hasArgs(t)) { <pre>{{ json(t.arguments) }}</pre> }
+                        <div class="ask-actions">
+                          <button mat-stroked-button (click)="approve(t, false)">Decline</button>
+                          <button mat-stroked-button (click)="approve(t, true, true)">Allow for this reply</button>
+                          <button mat-flat-button (click)="approve(t, true)">Allow</button>
+                        </div>
+                      </div>
+                    } @else {
+                      <details class="search">
+                        <summary><mat-icon svgIcon="extension" /><span class="ellipsis">{{ toolLine(t) }}</span></summary>
+                        @if (hasArgs(t)) { <pre>{{ json(t.arguments) }}</pre> }
+                        @if (t.error || t.output) { <pre>{{ t.error || t.output }}</pre> }
+                      </details>
+                    }
+                  }
+                  @if (last && chat.noTools()) { <div class="search">This model cannot use tools, so your MCP servers were left out.</div> }
+                  @if (last) { @for (p of chat.toolProblems(); track p.server) { <div class="search"><mat-icon svgIcon="extension_off" /><span>The MCP server {{ p.server }} was left out: {{ p.error }}</span></div> } }
                   @if (last && chat.noSearch()) { <div class="search">This model cannot search the internet. It answers from what it knows.</div> }
-                  @if (last && chat.streaming() && !m.content) {
+                  @if (last && chat.streaming() && !m.content && waiting(m)) {
+                  } @else if (last && chat.streaming() && !m.content) {
                     <div class="typing"><span></span><span></span><span></span></div>
                   } @else {
                     <div class="md" [innerHTML]="m.content | md"></div>

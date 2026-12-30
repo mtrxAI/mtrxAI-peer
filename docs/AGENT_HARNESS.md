@@ -254,10 +254,11 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   `.claude/skills` in each mount. The model sees the list and loads one with `load_skill`.
 - **Instructions**: `AGENTS.md` / `CLAUDE.md` at the root of each mount go into the system
   prompt.
-- **MCP**: `mcp_servers` in config, per session overridable. `stdio` servers run *inside the
+- **MCP**: servers are set up once in Settings, MCP servers (`mcp_servers` in config); a project uses all
+  enabled ones or those it names (`mcp_servers` of the project). See [MCP.md](MCP.md). `stdio` servers run *inside the
   sandbox* (`docker exec -i`), `http` servers use Streamable HTTP (SSE, `Mcp-Session-Id`,
-  protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; they need approval unless
-  the server is marked `trusted`.
+  protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; every call needs
+  approval, also in `auto` sessions, unless the server is marked `trusted`.
 - **todo_write**: visible task list in the UI. It belongs to one request: a new message to an idle
   session empties it, and the model is told what was left unfinished. The model is also reminded
   of the list when you write while it works and after six steps without an update. **web_fetch**: fetched from inside the sandbox
