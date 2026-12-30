@@ -63,6 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- Agents: a conversation longer than the model's context no longer stops with "exceeds the available context size", for example after changing to a smaller model. The model gets the latest part, and the session keeps everything. Files that the agent wrote now count towards the length of the conversation, and old ones are shortened like old tool outputs.
+- An icell started from the dashboard keeps one model in memory at a time, so that the model you change to has all of it. Applies to cells started from now on; changing to and from vision models also needs icell 0.7.1.
 - A paired phone reaches the computer from any network, not only from the same Wi-Fi: both now use the lobby's relay by themselves, also for devices paired before. Agents, Devices shows whether the computer is reachable from other networks, and Settings, Agents can turn the relay off. Update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#from-another-network).
 - Agents: the task list no longer stays on the tasks of an earlier request. A new request starts with an empty list, the agent is reminded to keep it up to date, and a long list scrolls to the task in progress.
 - An agent running on the computer no longer waits forever after starting a program in the background, such as a web server.

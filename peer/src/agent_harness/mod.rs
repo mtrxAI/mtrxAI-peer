@@ -9,6 +9,7 @@ pub mod api;
 pub mod approval;
 pub mod config;
 pub mod context;
+mod context_fit;
 pub mod keep_awake;
 pub mod link;
 pub mod mcp;
@@ -1112,6 +1113,39 @@ are here too. Do not stop programs or delete files that you did not create unles
             })
     }
 
+    /// Ask again with less of the conversation when it is longer than the model's context. Only the
+    /// request gets shorter: a model with a larger context gets everything again.
+    async fn call_llm_fitting(
+        &self,
+        model: &str,
+        messages: Vec<Value>,
+        tools: &[Value],
+        max_chars: &mut HashMap<String, usize>,
+    ) -> Result<Value, String> {
+        let tools_chars: usize = tools.iter().map(|t| t.to_string().len()).sum();
+        let mut last_size = usize::MAX;
+        loop {
+            let mut request = messages.clone();
+            if let Some(max) = max_chars.get(model) {
+                context_fit::fit(&mut request, max.saturating_sub(tools_chars));
+            }
+            let size = context_fit::total_chars(&request) + tools_chars;
+            let error = match self.call_llm(model, request, Some(tools.to_vec())).await {
+                Err(e) => e,
+                ok => return ok,
+            };
+            let Some(share) = context_fit::too_long(&error) else { return Err(error) };
+            if size >= last_size {
+                return Err(format!(
+                    "This conversation is too long for {model}, even without its older part. Choose a model with a larger context. ({error})"
+                ));
+            }
+            last_size = size;
+            max_chars.insert(model.to_string(), (size as f64 * share) as usize);
+            eprintln!("⚠️ Agent: the conversation is too long for {model}, sending less of it");
+        }
+    }
+
     async fn run_loop(self: Arc<Self>, session: Arc<Session>) {
         let (max_steps, timeout_secs) = {
             let c = self.config.read().await;
@@ -1209,6 +1243,8 @@ are here too. Do not stop programs or delete files that you did not create unles
         let mut pictures = HashMap::new();
         // Whether to try showing pictures to a model; off after it refused them.
         let mut show_images = HashMap::<String, bool>::new();
+        // How long a request may be, for models that refused one as too long.
+        let mut max_chars = HashMap::<String, usize>::new();
         let mut steps = 0u32;
         let mut last_text = String::new();
         loop {
@@ -1242,12 +1278,12 @@ are here too. Do not stop programs or delete files that you did not create unles
                 match transcript {
                     Transcript::Main => {
                         session::repair_tool_messages(&mut d.messages);
-                        session::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
+                        context_fit::compact_messages(&mut d.messages, MAX_TRANSCRIPT_CHARS, 16);
                         msgs.extend(d.messages.iter().cloned());
                         todos::remind(&mut msgs, &d.meta.todos, &d.earlier_todos);
                     }
                     Transcript::Sub(v) => {
-                        session::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
+                        context_fit::compact_messages(v, MAX_TRANSCRIPT_CHARS, 16);
                         msgs.extend(v.iter().cloned());
                     }
                 }
@@ -1268,12 +1304,12 @@ are here too. Do not stop programs or delete files that you did not create unles
             let tools = Self::tool_list(&mode, &spec, &rt, self_config);
             let mut request = messages.clone();
             uploads::for_model(&mut request, &uploads_dir, show, &mut pictures).await;
-            let mut reply = self.call_llm(model, request, Some(tools.clone())).await;
+            let mut reply = self.call_llm_fitting(model, request, &tools, &mut max_chars).await;
             if show && reply.as_ref().is_err_and(|e| e.starts_with("model returned") || e.starts_with("model error")) {
                 // Many servers do not say whether a model takes images: go on without them.
                 let mut request = messages;
                 uploads::for_model(&mut request, &uploads_dir, false, &mut pictures).await;
-                reply = self.call_llm(model, request, Some(tools)).await;
+                reply = self.call_llm_fitting(model, request, &tools, &mut max_chars).await;
                 if reply.is_ok() {
                     show_images.insert(model.to_string(), false);
                 }
