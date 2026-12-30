@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(some[1], text("user", 'c'), "a and b are gone, as whole turns");
 
         let mut most = msgs.clone();
-        fit(&mut most, 700);
+        fit(&mut most, 500);
         assert_eq!(most[1], last);
         assert_eq!(most.len(), 4, "only the latest step is left: {most:#?}");
         assert_eq!(most[2]["tool_calls"][0]["id"], most[3]["tool_call_id"]);
