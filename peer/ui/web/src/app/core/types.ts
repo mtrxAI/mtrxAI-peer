@@ -45,7 +45,9 @@ export interface ModelEntry {
     parameter_size?: string; quantization_level?: string; family?: string; families?: string[];
     display_name?: string; parent_model?: string;
   };
-  _status?: { loaded?: boolean; processor?: string; cpu_pct?: number; gpu_pct?: number; size_vram?: number; size?: number; expires_at?: string };
+  _status?: { loaded?: boolean; processor?: string; cpu_pct?: number; gpu_pct?: number; size_vram?: number; size?: number; expires_at?: string; vision?: boolean };
+  /** Set by servers that flag models accepting images (icell). */
+  vision?: boolean;
   _show_info?: { capabilities?: string[] };
   _source_kind?: string;
   _source_server?: string;

@@ -92,11 +92,16 @@ export function capabilities(m?: ModelEntry | null): string[] {
   return Array.isArray(caps) ? caps.filter((c) => typeof c === 'string') : [];
 }
 
+/** The model accepts images: Ollama lists it as a capability, icell and custom servers as a flag. */
+function acceptsImages(m?: ModelEntry | null): boolean {
+  return (m?.vision ?? m?._status?.vision) === true || capabilities(m).includes('vision');
+}
+
 export function capabilityBadge(m?: ModelEntry | null): string {
   const caps = capabilities(m);
-  if (!caps.length) return '';
   if (caps.includes('embedding') && !caps.includes('completion')) return 'embedding';
-  if (caps.includes('vision')) return 'vision';
+  if (acceptsImages(m)) return 'vision';
+  if (!caps.length) return '';
   if (caps.includes('completion')) return 'generate';
   return caps[0];
 }

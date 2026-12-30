@@ -1,10 +1,14 @@
 # mtrxAI peer
 
-**Run open LLMs on your own computer, or on the computers of people who share theirs.**
+**Peer-to-peer AI inference: share your computer when you aren't using it, and use other people's when you need more.**
 
-mtrxAI connects computers ("peers") into networks that share AI models. This app is what you install to take part. It gives you a dashboard to chat with models, and a local address that other AI tools can use as if it were Ollama or OpenAI.
+mtrxAI connects computers ("peers") that run open language models, so that each user can go beyond the limits of their own hardware.
 
-You don't need a powerful computer: without a GPU, you can use the models that other peers offer.
+- **Go further when you need to.** Without a GPU, or with a small one, you can use the models that other peers offer.
+- **Get better answers, not only faster ones.** In a cluster, running a small model for others, for example a 7B one, earns credits. You can spend them on a larger model, such as a 35B one, that your computer could not run well or at all.
+- **Or keep it private.** A [private cluster](#connect-your-own-devices-or-your-office) connects only your own devices, or the workstations of your office.
+
+This app is what you install to take part. It gives you a dashboard to chat with models, and a local address that other AI tools can use as if it were Ollama or OpenAI. It also has [AI agents, a camera and voice](#what-else-it-can-do), and works with [icell](#who-can-read-my-prompts), a container that keeps prompts sealed from the peer that serves them.
 
 ![The mtrxAI dashboard, open on a chat](docs/images/chat.png)
 
@@ -49,7 +53,7 @@ You can attach documents and images to a message. When it needs to, the model ca
 | **Swarm** | A private group without credits. Anyone who has its token can join, so treat the token like a password. |
 | **Attested** | Checked to be an official mtrxAI build. Clusters and swarms can accept only attested peers. |
 | **LLM server** | The program that actually runs a model, such as Ollama or LM Studio. mtrxAI connects to it. |
-| **Inference cell** ([icell](https://github.com/mtrxAI/mtrxAI-icell)) | A locked-down LLM server that lets a peer serve prompts it cannot read. |
+| **Inference cell** ([icell](https://github.com/mtrxAI/mtrxAI-icell)) | A container based on llama.cpp that lets a peer serve prompts it cannot read. |
 
 ## Use your own models
 
@@ -68,6 +72,15 @@ Then, in mtrxAI, open **Servers** and choose **Add server**. The app scans your 
 mtrxAI also works with LM Studio, llama.cpp, vLLM, SGLang, LocalAI, TGI, TensorRT-LLM and any OpenAI-compatible service.
 
 > **Your models are shared by default** with the clusters and swarms you join. To keep a server to yourself, turn off **Share models with my clusters and swarms** on its card in **Servers**.
+
+## Connect your own devices or your office
+
+You can create a private cluster that is not listed publicly. Only its members can see and use the models shared in it.
+
+- **Your own devices.** Connect your desktop, laptop and phone, and use the models on the most powerful one from all the others.
+- **An office.** Put the workstations together and let everyone use their combined capacity. Each request runs on one of the machines that offer the model, so work can go to those that are free.
+
+To make one, open **Clusters** on the first computer, create a cluster and set a password. The password is optional, but it keeps strangers out and turns on end-to-end encryption inside the cluster. On the others, join with the cluster's name, ID and password.
 
 ## Use it from other apps
 
@@ -96,7 +109,7 @@ All routes and settings are in [Local API and settings](docs/LOCAL_API.md).
 ## Who can read my prompts?
 
 - **Model on your computer:** the prompt stays there.
-- **Model on another peer:** the connection is encrypted, but the person who runs that computer could read the prompt, unless the peer uses an inference cell. In that case the app encrypts the prompt for the cell automatically. You can also [require a cell every time](docs/SEALED_INFERENCE.md).
+- **Model on another peer:** the connection is encrypted, but the person who runs that computer could read the prompt, unless the peer uses an inference cell. In that case the app encrypts the prompt for the cell automatically. Only someone with full control of that computer could still read the cell's memory, unless it runs in a confidential virtual machine. You can also [require a cell every time](docs/SEALED_INFERENCE.md).
 - **Internet search in Chat:** the search words and your IP address go to a search service, Exa. The rest of the chat does not.
 - **Cloud service you connected** (for example OpenAI): the prompt goes to that company.
 
@@ -110,8 +123,8 @@ During the beta, the Public cluster requires attested peers only. Later it will 
 
 ## What else it can do
 
-- **[Agents](docs/AGENT_HARNESS.md):** coding assistants that work on folders you choose, in a sandbox, and ask before making changes. They remember what matters about a project, and you can follow and approve them from your phone, from any network.
-- **[Camera](docs/CAMERA_VISION.md):** recognise objects, read text, and ask questions about what the camera sees.
+- **[Agents](docs/AGENT_HARNESS.md):** assistants that carry out tasks such as coding on folders you choose, in a sandbox, and ask before making changes. They remember what matters about a project, and you can start, follow and approve them from your phone, from any network.
+- **[Camera](docs/CAMERA_VISION.md):** point your phone at something, similar to Google Lens. It recognises objects live, reads text, and lets you ask a model about what it sees. Your computer can do the heavy work.
 - **[Voice](docs/AGENT_HARNESS.md):** speak to a model and hear the answer, with a speech server you connect.
 
 ## Run with Docker
