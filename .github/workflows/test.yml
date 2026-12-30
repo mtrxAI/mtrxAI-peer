@@ -154,6 +154,7 @@ jobs:
           - network_tasks
           - ollama_client
           - sealed_inference
+          - speech_cell
           - swarm_mode
           - swarm_attestation
           - genuine_tpm
