@@ -24,14 +24,14 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(90);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum McpTransport {
     Stdio,
     Http,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub name: String,
     #[serde(default = "default_true")]
@@ -49,7 +49,8 @@ pub struct McpServerConfig {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: HashMap<String, String>,
-    /// Trusted servers' tools run without approval prompts (and stay available read-only).
+    /// Its tools run without approval, also in read-only sessions. Otherwise every call is asked to
+    /// the user, whatever the approvals of the session or project.
     #[serde(default)]
     pub trusted: bool,
 }
@@ -67,6 +68,20 @@ pub struct McpTool {
     pub description: String,
     pub input_schema: Value,
     pub trusted: bool,
+}
+
+impl McpTool {
+    /// As offered to the model.
+    pub fn definition(&self) -> Value {
+        json!({
+            "type": "function",
+            "function": {
+                "name": self.qualified,
+                "description": format!("[MCP {}] {}", self.server, self.description),
+                "parameters": self.input_schema,
+            }
+        })
+    }
 }
 
 pub fn qualified_name(server: &str, tool: &str) -> String {
@@ -208,7 +223,7 @@ impl McpClient {
                 let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
                 Conn::Stdio(Box::new(StdioConn { _child: child, stdin, stdout }))
             }
-            McpTransport::Http => return Self::connect_http(config, http).await?.with_tools().await,
+            McpTransport::Http => return Self::connect_remote(config, http).await,
         };
         Self::handshake(config, conn).await?.with_tools().await
     }
@@ -223,6 +238,11 @@ impl McpClient {
             session_id: None,
         };
         Self::handshake(config, conn).await
+    }
+
+    /// Connect to an `http` server.
+    pub async fn connect_remote(config: McpServerConfig, http: &reqwest::Client) -> Result<Self, String> {
+        Self::connect_http(config, http).await?.with_tools().await
     }
 
     async fn with_tools(mut self) -> Result<Self, String> {

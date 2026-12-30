@@ -44,6 +44,10 @@ details.search { display: block; }
 .search mat-icon { width: 16px; height: 16px; flex-shrink: 0; }
 .search a { display: block; padding: 4px 0 4px 22px; color: var(--mat-sys-primary); text-decoration: none; }
 .search a:hover { text-decoration: underline; }
+.search pre, .ask pre { margin: 6px 0 0; padding: 8px 10px; max-height: 240px; overflow: auto; border-radius: 8px; background: var(--mat-sys-surface-container-high); color: var(--mat-sys-on-surface-variant); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask { margin-bottom: 12px; padding: 12px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-card); font: var(--mat-sys-body-medium); overflow-wrap: anywhere; }
+.ask .mono { font-family: var(--mono); font-size: 13px; }
+.ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .copy { position: absolute; right: -8px; bottom: -36px; opacity: 0; transition: opacity .15s; transform: scale(.85); }
 .msg:hover .copy { opacity: 1; }
 .typing { display: flex; gap: 5px; padding: 8px 0; }

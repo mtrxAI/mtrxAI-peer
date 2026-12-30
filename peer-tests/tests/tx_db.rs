@@ -309,6 +309,7 @@ async fn chat_session_create_list_get_delete() {
                 content: "Hello world".to_string(),
                 attachments: Vec::new(),
                 searches: Vec::new(),
+                tools: Vec::new(),
             }],
             None,
         )
@@ -338,12 +339,14 @@ async fn chat_session_create_list_get_delete() {
                     content: "Hello world".to_string(),
                     attachments: Vec::new(),
                     searches: Vec::new(),
+                    tools: Vec::new(),
                 },
                 ChatMessage {
                     role: "assistant".to_string(),
                     content: "Hi!".to_string(),
                     attachments: Vec::new(),
                     searches: Vec::new(),
+                    tools: Vec::new(),
                 },
             ],
             Some(created.created_at_unix),

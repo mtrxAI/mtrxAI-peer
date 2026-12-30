@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **MCP servers in Chat and per project**: set them up once in Settings, MCP servers, by web address or as a program, with a button to test them. Chat uses every enabled server; a project uses all of them or only those you choose. With "Ask me first", the default, you approve every use. See [docs/MCP.md](docs/MCP.md).
+- **Changed for agents**: a server that asks first now also asks in sessions and scheduled tasks that run without approvals. Turn "Ask me first" off for the servers those should use alone.
 - **Internet search in Chat**: the model can search the internet when it needs to, and the reply shows the searches and their pages. On by default; Settings, General turns it off. The search words and your IP address go to Exa, free without a key within its daily limit. See [docs/WEB_SEARCH.md](docs/WEB_SEARCH.md).
 - **Change the model of a running agent**: the model at the top of an agent session is now a menu, also from a paired phone. The conversation stays, and while the agent works the new model takes over at its next step. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#changing-the-model-of-a-session).
 - **One sandbox per project**: all container sessions of a project, scheduled ones included, work in the same container, with the same files, installed programs and running servers. Changing the project's folders, image, network or ports applies to all of them. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#one-sandbox-per-project).

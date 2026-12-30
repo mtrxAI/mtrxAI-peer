@@ -2,7 +2,7 @@
 
 In the Chat page the model can search the internet. It decides when to; the reply shows each search
 and the pages found. On by default; switch it off in Settings, General, **Internet search**
-(`web_search_enabled` in `client_config.json`). Code: `peer/src/web_search.rs`.
+(`web_search_enabled` in `client_config.json`). Code: `peer/src/web_search.rs`, and `peer/src/chat_tools.rs` for the tool loop.
 
 ## Who receives what
 
@@ -30,8 +30,8 @@ Exa plan. The key is stored encrypted, like the keys of LLM servers.
   `state`: `searching`, `done` (with `sources`), `failed` (with `error`) or `unsupported`.
 - `/api/chat`, `/v1/chat/completions` and the classic dashboard are unchanged. Agents have their own tools.
 - A model or server without tool support answers without searching, and the page says so.
-- Results are untrusted web text. The model is told not to follow instructions in them, and search is
-  its only tool here.
+- Results are untrusted web text. The model is told not to follow instructions in them. Its only other
+  tools here are those of your [MCP servers](MCP.md), which ask you first unless you turned that off.
 - `web_search_url` in `client_config.json` points to another MCP server that has a compatible
   `web_search_exa` tool.
 

@@ -20,8 +20,8 @@ pub const WRITE_TOOLS: &[&str] = &[
 
 pub fn tool_needs_approval(mode: &ApprovalMode, name: &str) -> bool {
     if name.starts_with("mcp__") {
-        // Untrusted MCP servers are handled by the caller (approval unless trusted).
-        return *mode != ApprovalMode::Auto;
+        // Whether a server asks first is its own setting, which the caller checks.
+        return true;
     }
     match mode {
         ApprovalMode::Auto => false,

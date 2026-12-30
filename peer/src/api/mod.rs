@@ -125,7 +125,8 @@ pub fn router(state: ProxyState) -> Router {
                 .delete(delete_chat_session)
                 .layer(crate::llm_proxy::chat_body_limit()),
         )
-        .route("/api/client/chat", post(crate::web_search::chat).layer(crate::llm_proxy::chat_body_limit()))
+        .route("/api/client/chat", post(crate::chat_tools::chat).layer(crate::llm_proxy::chat_body_limit()))
+        .route("/api/client/chat/approvals/:id", post(crate::chat_tools::answer_approval))
         .route("/api/client/llm/scan", get(get_llm_scan))
         .route("/api/client/llm/select", post(post_llm_select))
         .route(

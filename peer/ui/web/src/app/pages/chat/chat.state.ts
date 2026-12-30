@@ -1,7 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { del, enc, errorText, get, post, put } from '../../core/api';
 import { ChatAttachment, shrinkImage } from '../../core/files';
-import { ChatMessage, ChatSearch, ChatModel, ChatSession, ChatSessionSummary } from '../../core/types';
+import { ChatMessage, ChatSearch, ChatToolUse, ChatModel, ChatSession, ChatSessionSummary } from '../../core/types';
 
 /** Members of a swarm take requests of up to 512 KB; pictures get this much of it (as base64). */
 const NETWORK_IMAGE_CHARS = 340_000;
@@ -21,6 +21,10 @@ export class ChatState {
   readonly loaded = signal(false);
   /** The chosen model cannot use tools, so the last reply was written without internet search. */
   readonly noSearch = signal(false);
+  /** The same for the tools of MCP servers. */
+  readonly noTools = signal(false);
+  /** MCP servers that could not be used for the last reply. */
+  readonly toolProblems = signal<{ server: string; error: string }[]>([]);
   /** Files of the message being written. */
   readonly files = signal<ChatAttachment[]>([]);
   private abort: AbortController | null = null;
@@ -90,11 +94,22 @@ export class ChatState {
   }
 
   private apply(s: ChatSession) {
-    this.noSearch.set(false);
+    this.resetNotes();
     this.sessionId.set(s.id);
     this.title.set(s.title || 'New chat');
     this.messages.set(s.messages ?? []);
     if (s.model) this.model.set(s.model);
+  }
+
+  private resetNotes() {
+    this.noSearch.set(false);
+    this.noTools.set(false);
+    this.toolProblems.set([]);
+  }
+
+  /** Answer a tool that waits for approval; `always` covers its server until the reply ends. */
+  async approve(t: ChatToolUse, approve: boolean, always = false) {
+    await post('/api/client/chat/approvals/' + enc(t.approval!), { approve, always });
   }
 
   close() {
@@ -124,7 +139,7 @@ export class ChatState {
     try {
       const s = await put<ChatSession>('/api/client/chat/sessions/' + enc(id), {
         title: this.title() || 'New chat', model: this.model() || '',
-        messages: this.messages().map((m) => ({ role: m.role, content: m.content || '', attachments: m.attachments?.length ? m.attachments : undefined, searches: m.searches?.length ? m.searches : undefined })),
+        messages: this.messages().map((m) => ({ role: m.role, content: m.content || '', attachments: m.attachments?.length ? m.attachments : undefined, searches: m.searches?.length ? m.searches : undefined, tools: m.tools?.length ? m.tools.map((t) => ({ ...t, approval: undefined })) : undefined })),
       });
       this.title.set(s.title || this.title());
       await this.loadSessions();
@@ -173,7 +188,7 @@ export class ChatState {
     if (!this.model()) { this.error.set('Pick a model first.'); return; }
     this.error.set('');
     this.files.set([]);
-    this.noSearch.set(false);
+    this.resetNotes();
     const history: ChatMessage[] = [...this.messages(), { role: 'user', content: text, ...(attachments.length ? { attachments } : {}) }];
     this.messages.set([...history, { role: 'assistant', content: '' }]);
     const abort = new AbortController();
@@ -193,10 +208,15 @@ export class ChatState {
       this.messages.update((list) => [...list.slice(0, -1), { ...list[list.length - 1], searches: searches.slice() }]);
       onDelta?.();
     };
+    const tools: ChatToolUse[] = [];
+    const showTools = () => {
+      this.messages.update((list) => [...list.slice(0, -1), { ...list[list.length - 1], tools: tools.slice() }]);
+      onDelta?.();
+    };
     try {
       const r = await fetch('/api/client/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: abort.signal,
-        body: JSON.stringify({ model: this.model(), messages: await this.wire(history), stream: true, web_search: true }),
+        body: JSON.stringify({ model: this.model(), messages: await this.wire(history), stream: true, web_search: true, mcp: true }),
       });
       if (!r.ok) throw new Error(errorText(await r.text(), 'Chat failed (' + r.status + ')'));
       const reader = r.body?.getReader();
@@ -218,6 +238,16 @@ export class ChatState {
         else if (w) {
           searches[w.id] = { query: w.query, ...(w.state === 'done' ? { sources: w.sources ?? [] } : {}), ...(w.state === 'failed' ? { error: w.error || 'Failed' } : {}) };
           showSearches();
+        }
+        const use = chunk?.mcp;
+        if (use?.state === 'unsupported') this.noTools.set(true);
+        else if (use?.state === 'unavailable') this.toolProblems.update((l) => [...l, { server: use.server, error: use.error }]);
+        else if (use) {
+          tools[use.id] = {
+            server: use.server, tool: use.tool, arguments: use.arguments, approval: use.approval,
+            ...(use.state === 'done' ? { output: use.output ?? '' } : use.state === 'failed' ? { error: use.error || 'Failed' } : use.state === 'declined' ? { declined: true } : {}),
+          };
+          showTools();
         }
         const delta = chunk?.message?.content;
         if (typeof delta === 'string' && delta) append(delta);
@@ -242,6 +272,11 @@ export class ChatState {
       if (cut >= 0 && this.messages().at(-1)?.role === 'assistant') {
         searches[cut] = { query: searches[cut].query, error: 'Stopped' };
         showSearches();
+      }
+      const open = tools.findIndex((t) => t.output === undefined && !t.error && !t.declined);
+      if (open >= 0 && this.messages().at(-1)?.role === 'assistant') {
+        tools[open] = { ...tools[open], approval: undefined, error: 'Stopped' };
+        showTools();
       }
       this.streaming.set(false);
       this.abort = null;
