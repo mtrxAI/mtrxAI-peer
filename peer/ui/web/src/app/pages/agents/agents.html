@@ -165,15 +165,15 @@
     </div>
 
     <footer class="composer">
-      @if (state.voiceError()) { <div class="small error-text">{{ state.voiceError() }}</div> }
-      @if (state.recording()) { <div class="small rec">● Recording… {{ state.recSeconds() }}s · tap the mic again to {{ state.autoSend() ? 'send' : 'stop' }}</div> }
-      @if (state.transcribing()) { <div class="small muted">Transcribing…</div> }
+      @if (state.voice.error()) { <div class="small error-text">{{ state.voice.error() }}</div> }
+      @if (state.voice.recording()) { <div class="small rec">● Recording… {{ state.voice.seconds() }}s · tap the mic again to {{ state.autoSend() ? 'send' : 'stop' }}</div> }
+      @if (state.voice.transcribing()) { <div class="small muted">Transcribing…</div> }
       @if (state.files().length) { <app-file-chips [files]="state.files()" [removable]="!state.uploading()" (remove)="state.removeFile($event)" /> }
       @if (state.uploading()) { <div class="small muted">Uploading {{ state.uploading() }}</div> }
       <div class="box">
         @if (state.info()?.max_upload_bytes) { <app-attach-button [disabled]="!!state.uploading()" (files)="attach($event)" /> }
-        <button mat-icon-button (click)="voice()" [disabled]="state.transcribing()" [matTooltip]="state.recording() ? 'Stop' : 'Voice command'" [class.recording]="state.recording()">
-          <mat-icon [svgIcon]="state.recording() ? 'stop_circle' : 'mic'" /></button>
+        <button mat-icon-button (click)="voice()" [disabled]="state.voice.transcribing()" [matTooltip]="state.voice.recording() ? 'Stop' : 'Voice command'" [class.recording]="state.voice.recording()">
+          <mat-icon [svgIcon]="state.voice.recording() ? 'stop_circle' : 'mic'" /></button>
         <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)" placeholder="Message the agent…" aria-label="Message the agent"></textarea>
         <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !state.files().length) || !!state.uploading()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
       </div>

@@ -357,7 +357,7 @@ impl LlmBackend {
         }
     }
 
-    fn api_key(&self) -> Option<&str> {
+    pub fn api_key(&self) -> Option<&str> {
         match self {
             LlmBackend::Ollama(b) => b.api_key.as_deref(),
             LlmBackend::OpenAiCompat(b) => b.api_key.as_deref(),
@@ -365,7 +365,7 @@ impl LlmBackend {
         }
     }
 
-    fn client(&self) -> &Client {
+    pub fn client(&self) -> &Client {
         match self {
             LlmBackend::Ollama(b) => &b.client,
             LlmBackend::OpenAiCompat(b) => &b.client,

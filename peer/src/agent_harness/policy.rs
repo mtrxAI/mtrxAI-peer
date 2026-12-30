@@ -519,10 +519,10 @@ fn own_speech(ep: &SpeechEndpoint) -> bool {
 }
 
 /// This peer can run the task on its own hardware or network (never through a cloud service).
-pub fn can_serve(cfg: &AgentHarnessConfig, task: Task) -> bool {
+pub async fn can_serve(state: &ProxyState, cfg: &AgentHarnessConfig, task: Task) -> bool {
     match task {
         Task::Detect | Task::Ocr => super::vision::own_engines(&cfg.vision),
-        Task::Stt => own_speech(&cfg.speech.stt),
+        Task::Stt => super::speech::own_stt(state, &cfg.speech.stt).await.is_some_and(|s| !s.is_cloud()),
         Task::Tts => own_speech(&cfg.speech.tts),
     }
 }
@@ -545,18 +545,18 @@ pub fn shares(cfg: &AgentHarnessConfig, client: &ClientConfig, task: Task, net: 
 /// Entries to add to the model list advertised on `net`.
 pub async fn advertised_tasks(state: &ProxyState, net: &NetworkRef) -> Vec<Value> {
     let cfg = super::harness(state).config.read().await.clone();
-    let client = state.client_config.read().await;
-    Task::ALL
-        .into_iter()
-        .filter(|t| shares(&cfg, &client, *t, net) && can_serve(&cfg, *t))
-        .map(|t| {
-            json!({
+    let client = state.client_config.read().await.clone();
+    let mut out = Vec::new();
+    for t in Task::ALL {
+        if shares(&cfg, &client, t, net) && can_serve(state, &cfg, t).await {
+            out.push(json!({
                 "name": t.model(),
                 "details": {"family": "mtrxai-task", "format": "task"},
                 "_status": {"loaded": true},
-            })
-        })
-        .collect()
+            }));
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ consumer side
@@ -641,10 +641,14 @@ pub async fn overview(state: &ProxyState) -> Value {
         .map(|m| json!({"task": m.get("name"), "peers": m.get("_peer_count")}))
         .collect();
     let cloud = |url: &str| !url.trim().is_empty() && endpoint_is_cloud(url);
+    let mut servable = serde_json::Map::new();
+    for t in Task::ALL {
+        servable.insert(t.model().to_string(), json!(can_serve(state, &cfg, t).await));
+    }
     json!({
         "networks": networks,
         "offered": offered,
-        "can_serve": Task::ALL.iter().map(|t| (t.model().to_string(), json!(can_serve(&cfg, *t)))).collect::<serde_json::Map<_, _>>(),
+        "can_serve": servable,
         "cloud_endpoints": {
             "stt": cloud(&cfg.speech.stt.url),
             "tts": cloud(&cfg.speech.tts.url),
@@ -805,8 +809,8 @@ mod tests {
         assert!(shares(&cfg, &client(), Task::Stt, &c("home")));
         assert!(!shares(&cfg, &client(), Task::Stt, &c("world")), "public cluster");
         assert!(!shares(&cfg, &client(), Task::Tts, &c("home")));
-        assert!(can_serve(&cfg, Task::Stt));
-        assert!(!can_serve(&cfg, Task::Tts), "cloud-backed engines are not offered");
+        assert!(own_speech(&cfg.speech.stt));
+        assert!(!own_speech(&cfg.speech.tts), "cloud-backed engines are not offered");
         cfg.speech.share_with_swarm = true;
         assert!(shares(&cfg, &client(), Task::Tts, &s("s1")) && !shares(&cfg, &client(), Task::Detect, &s("s1")));
     }

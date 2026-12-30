@@ -286,6 +286,7 @@
           <mat-card appearance="outlined" class="panel">
             <div class="panel-head"><h3>Speech to text</h3><span class="spacer"></span><span class="small muted">OpenAI-compatible /v1/audio/transcriptions</span></div>
             <div class="panel-body stack">
+              <p class="small muted hint-p">{{ sttNote() }}</p>
               <mat-form-field><mat-label>Server URL</mat-label><input matInput type="url" name="sttu" class="mono" [(ngModel)]="a.speech.stt.url" placeholder="http://127.0.0.1:8000" /></mat-form-field>
               <div class="row two">
                 <mat-form-field><mat-label>Model</mat-label><input matInput name="sttm" class="mono" [(ngModel)]="a.speech.stt.model" placeholder="Systran/faster-whisper-small" /></mat-form-field>

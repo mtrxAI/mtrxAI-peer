@@ -113,7 +113,7 @@ export class WhereItRuns {
     const c = this.info()?.cloud_endpoints;
     const cloud = key === 'speech_stt' ? c?.stt : key === 'speech_tts' ? c?.tts : c?.vision;
     if (cloud) return 'Uses a cloud service, so it cannot be offered to others.';
-    return key.startsWith('speech') ? 'Set a server in the Voice tab first.' : 'The camera engines are not available on this peer.';
+    return key.startsWith('speech') ? key === 'speech_stt' ? 'Needs a server in the Voice tab, or an icell with a model that understands speech.' : 'Set a server in the Voice tab first.' : 'The camera engines are not available on this peer.';
   }
 
   async save() {

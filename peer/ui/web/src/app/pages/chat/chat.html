@@ -110,11 +110,16 @@
             @if (chat.filesProblem()) { <span class="small error-text">{{ chat.filesProblem() }}</span> }
           </div>
         }
+        @if (voice.error()) { <div class="voice small error-text">{{ voice.error() }}</div> }
+        @if (voice.recording()) { <div class="voice small error-text">● Recording… {{ voice.seconds() }}s · tap the mic again to stop</div> }
+        @if (voice.transcribing()) { <div class="voice small muted">Transcribing…</div> }
         <div class="box">
           <app-attach-button [disabled]="!chat.model()" (files)="attach($event)" />
           <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)"
             [placeholder]="chat.model() ? 'Message ' + chat.model() + (compact() ? '' : '  (Enter to send, Shift+Enter for a new line)') : 'Choose a model first'"
             [disabled]="!chat.model()" aria-label="Message"></textarea>
+          <button mat-icon-button (click)="dictate()" [disabled]="!chat.model() || voice.transcribing()" [class.error-text]="voice.recording()"
+            [matTooltip]="voice.recording() ? 'Stop' : 'Dictate'" [attr.aria-label]="voice.recording() ? 'Stop recording' : 'Dictate'"><mat-icon [svgIcon]="voice.recording() ? 'stop_circle' : 'mic'" /></button>
           @if (chat.streaming()) {
             <button mat-mini-fab (click)="chat.stop()" matTooltip="Stop" aria-label="Stop"><mat-icon svgIcon="stop" /></button>
           } @else {

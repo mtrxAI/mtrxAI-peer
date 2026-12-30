@@ -155,6 +155,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let peer_id = state.client_config.read().await.peer_id.clone();
     let has_remote_speech = cfg.speech.use_paired_remotes && !cfg.remotes.is_empty()
         || !cfg.speech.remote_peers.is_empty();
+    let own_stt = speech::own_stt(&state, &cfg.speech.stt).await;
     Ok(Json(json!({
         "enabled": cfg.enabled,
         "peer_id": peer_id,
@@ -206,7 +207,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "link_peer_id": super::link::get().map(|l| l.peer_id.to_string()),
         "link_error": super::link::get().and_then(|l| l.stopped_reason()),
         "speech": {
-            "stt_local": cfg.speech.stt.is_configured(),
+            "stt_local": own_stt.is_some(),
             "tts_local": cfg.speech.tts.is_configured(),
             "remote_fallback": has_remote_speech,
         }
@@ -745,8 +746,12 @@ async fn post_remote_call(
 
 async fn get_speech_status(State(state): State<ProxyState>) -> ApiResult {
     let cfg = harness(&state).config.read().await.clone();
+    let own_stt = speech::own_stt(&state, &cfg.speech.stt).await;
     Ok(Json(json!({
-        "stt_local": cfg.speech.stt.is_configured(),
+        "stt_local": own_stt.is_some(),
+        "stt": own_stt.as_ref().map(|s| s.view()),
+        // Voice could use the attached cell, if it had a model for speech.
+        "cell_lacks_speech_model": own_stt.is_none() && speech::has_cell(&state).await,
         "tts_local": cfg.speech.tts.is_configured(),
         "paired_remotes": cfg.remotes.len(),
         "remote_peers": cfg.speech.remote_peers.len(),

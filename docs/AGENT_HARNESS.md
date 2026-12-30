@@ -510,16 +510,25 @@ peer stops or crashes. Nothing here wakes a computer that is already asleep.
 OpenAI-compatible endpoints: `POST /v1/audio/transcriptions` and `POST /v1/audio/speech`
 (speaches, LocalAI, whisper.cpp server, Kokoro-FastAPI, ...). Resolution order, like LLMs:
 
-1. Local backend (`speech.stt` / `speech.tts`).
+1. Local backend (`speech.stt` / `speech.tts`). With no `speech.stt.url`, speech-to-text uses the
+   first attached icell with a model that understands speech: one in memory first, then one made
+   for speech only (such as Qwen3-ASR), then a chat model that also listens (such as Gemma 4 E2B).
+   With `MODELS_MAX=1` the icell unloads the chat model to load another one.
 2. Paired remotes over the device link (`use_paired_remotes`, default on): the phone uses
    the desktop's Whisper/TTS.
 3. If the user allows it for voice (off by default): `speech.remote_peers`, then members of the
    private clusters and swarms they ticked that offer STT/TTS. Network members never reach the
    harness.
 
+A voice server on this computer or listed under LLM servers may use a self-signed certificate when
+"Accept self-signed TLS on LLM servers" is on. If its address is an icell's, `api_key` and `model`
+can stay empty. `GET /api/client/speech/status` tells which server and model are in use.
+
 A cloud speech server needs its own permission. See [WHERE_IT_RUNS.md](WHERE_IT_RUNS.md).
 
-Mobile records with MediaRecorder, transcribes and sends the text as a message. Replies can
+The browser records up to 60 s with MediaRecorder and converts it to WAV (IMA ADPCM, mono), since
+llama.cpp cannot read WebM or MP4. In Agents the text is sent as a message; in Chat it goes into
+the message box. Replies can
 be read aloud (server TTS, falling back to the browser's `speechSynthesis`). Limits: 8 MB
 audio, 4000 TTS characters.
 

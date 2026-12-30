@@ -4877,6 +4877,7 @@ dependencies = [
  "reqwest 0.11.27",
  "serde_json",
  "tokio",
+ "tokio-rustls 0.26.6",
  "tower",
  "uuid",
  "wiremock",
@@ -7252,6 +7253,16 @@ checksum = "775e0c0f0adb3a2f22a00c4745d728b479985fc15ee7ca6a2608388c5569860f"
 dependencies = [
  "rustls 0.22.4",
  "rustls-pki-types",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls 0.23.41",
  "tokio",
 ]
 

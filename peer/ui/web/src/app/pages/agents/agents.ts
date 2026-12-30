@@ -268,7 +268,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
 
   voice() {
-    void this.state.toggleRecord((text) => {
+    void this.state.voice.toggle((text) => {
       if (this.state.autoSend() && this.state.current()) void this.notify.run(() => this.state.send(text, true));
       else this.input.update((v) => (v ? v + ' ' + text : text));
     });
