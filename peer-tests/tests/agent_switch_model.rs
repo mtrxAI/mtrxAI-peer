@@ -58,6 +58,9 @@ fn proxy_state(server_uri: &str, port: u16) -> ProxyState {
     )
 }
 
+/// Longest request that the model "tiny" reads.
+const TINY_CONTEXT: usize = 60_000;
+
 /// Asks for a command after "work", else answers; keeps the requests.
 #[derive(Clone, Default)]
 struct Model(Arc<std::sync::Mutex<Vec<Value>>>);
@@ -65,6 +68,14 @@ struct Model(Arc<std::sync::Mutex<Vec<Value>>>);
 impl Respond for Model {
     fn respond(&self, req: &Request) -> ResponseTemplate {
         let body: Value = serde_json::from_slice(&req.body).unwrap();
+        if body["model"] == "tiny" && req.body.len() > TINY_CONTEXT {
+            // What llama.cpp answers.
+            return ResponseTemplate::new(400).set_body_json(json!({"error": {
+                "code": 400, "type": "exceed_context_size_error",
+                "message": format!("request ({} tokens) exceeds the available context size ({TINY_CONTEXT} tokens), try increasing it", req.body.len()),
+                "n_prompt_tokens": req.body.len(), "n_ctx": TINY_CONTEXT
+            }}));
+        }
         let message = if body["messages"].as_array().unwrap().last().unwrap()["content"] == "work" {
             json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
                    "function": {"name": "bash", "arguments": "{\"command\": \"echo done\"}"}}]})
@@ -159,7 +170,7 @@ async fn a_started_session_changes_model() {
 
     let server = MockServer::start().await;
     let model = Model::default();
-    let tags = json!({"models": [{"name": "small", "modified_at": "2024-01-01T00:00:00Z"}, {"name": "big", "modified_at": "2024-01-01T00:00:00Z"}]});
+    let tags = json!({"models": [{"name": "small", "modified_at": "2024-01-01T00:00:00Z"}, {"name": "big", "modified_at": "2024-01-01T00:00:00Z"}, {"name": "tiny", "modified_at": "2024-01-01T00:00:00Z"}]});
     Mock::given(method("GET")).and(path("/api/tags")).respond_with(ResponseTemplate::new(200).set_body_json(tags)).mount(&server).await;
     Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(model.clone()).mount(&server).await;
 
@@ -224,5 +235,18 @@ async fn a_started_session_changes_model() {
     assert_eq!(changes, ["big", "small", "Multi-model · Duo", "small"]);
     let saved: Value = serde_json::from_slice(&std::fs::read(data.join(format!("agent_sessions/{id}.json"))).unwrap()).unwrap();
     assert_eq!((&saved["meta"]["model"], &saved["meta"]["multi_model"]), (&json!("small"), &Value::Null));
+
+    // A model with a smaller context gets the latest part; a larger one then gets everything again.
+    for i in 0..4 {
+        c.say(&id, &format!("part{i} {}", "word ".repeat(6000)), "idle").await;
+    }
+    assert_eq!(c.switch(&id, json!({"model": "tiny"})).await.0, 200);
+    assert_eq!(last_answer(&c.say(&id, "short question", "idle").await), "answer of tiny");
+    let sent = model.0.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("short question") && sent.contains("left out") && !sent.contains("part0"), "{sent}");
+    assert_eq!(c.switch(&id, json!({"model": "big"})).await.0, 200);
+    assert_eq!(last_answer(&c.say(&id, "back", "idle").await), "answer of big");
+    let sent = model.0.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("part0") && sent.contains("answer of tiny") && !sent.contains("left out"));
     let _ = std::fs::remove_dir_all(&tmp);
 }

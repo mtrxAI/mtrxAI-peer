@@ -367,6 +367,9 @@ profile, and the conversation goes on with it. Also from a paired phone.
 - The conversation shows where the model changed. Other sessions, the project and the default model
   stay as they are. A schedule that continues the same session uses the model chosen there.
 - The new model reads the whole conversation again, so one that runs elsewhere receives all of it.
+- When the conversation is longer than the new model's context, that model gets its latest part: old
+  tool outputs are shortened first, then the oldest messages are left out. The session keeps everything,
+  and a model with a larger context reads it all again.
 - API: `PUT /api/client/agent/sessions/{id}/model` with `{"model": "<name>"}` or
   `{"multi_model": "<profile id>"}` (`model` is then its optional fallback). A model that is not
   available is refused. Peers that support it report `switch_model: true` in `/api/client/agent/info`.
