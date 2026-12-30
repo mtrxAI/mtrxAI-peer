@@ -174,9 +174,16 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
         let parts: Vec<&str> = rest.split('/').collect();
         return match (m.as_str(), parts.as_slice()) {
             ("PUT" | "DELETE", [id]) => !id.is_empty(),
+            ("PUT", [id, "project"]) => !id.is_empty(),
             ("POST", [id, "run"]) => !id.is_empty(),
             _ => false,
         };
+    }
+    if p == "/api/client/agent/projects" {
+        return m == "GET";
+    }
+    if let Some(id) = p.strip_prefix("/api/client/agent/projects/") {
+        return matches!(m.as_str(), "PUT" | "DELETE") && !id.is_empty() && !id.contains('/');
     }
     if p == "/api/client/agent/sessions" {
         return m == "GET" || m == "POST";
@@ -190,7 +197,7 @@ pub fn remote_route_allowed(method: &str, path: &str, authenticated: bool) -> bo
             ("GET" | "DELETE", []) => true,
             ("GET", ["events"]) => true,
             ("POST", ["messages" | "uploads" | "cancel" | "stop"]) => true,
-            ("PUT", ["model"]) => true,
+            ("PUT", ["model" | "project"]) => true,
             ("POST", ["approvals", id]) => !id.is_empty(),
             _ => false,
         };
@@ -768,6 +775,14 @@ mod tests {
         assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/model", false));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/sessions/abc/protection", true));
         assert!(!remote_route_allowed("PUT", "/api/client/agent/config", true));
+        assert!(remote_route_allowed("GET", "/api/client/agent/projects", true));
+        assert!(!remote_route_allowed("GET", "/api/client/agent/projects", false));
+        assert!(remote_route_allowed("PUT", "/api/client/agent/projects/p1", true));
+        assert!(remote_route_allowed("DELETE", "/api/client/agent/projects/p1", true));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/projects/p1", false));
+        assert!(!remote_route_allowed("PUT", "/api/client/agent/projects/p1/sandbox", true));
+        assert!(remote_route_allowed("PUT", "/api/client/agent/sessions/abc/project", true));
+        assert!(remote_route_allowed("PUT", "/api/client/agent/schedules/x/project", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules", true));
         assert!(remote_route_allowed("POST", "/api/client/agent/schedules/x/run", true));
         assert!(remote_route_allowed("GET", "/api/client/agent/browse?path=/a", true));

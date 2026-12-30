@@ -25,6 +25,23 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
   approval) and `read_only` (only read tools are offered). "Always allow" switches the
   session to `auto`.
 
+### Projects
+
+A project groups sessions and scheduled tasks and holds the settings that new ones start from. Projects are
+saved on the peer the agents run on (`agent_projects.json` in its data folder), so the computer's dashboard
+and every paired phone show the same ones. An open list updates by itself within a few seconds.
+
+- `GET /api/client/agent/projects` returns `{projects, sessions, schedules}`; the last two are the sessions and
+  tasks the user moved by hand (id to project id, `""` for none). `PUT` and `DELETE` on
+  `/api/client/agent/projects/:id` change one project, and `PUT /api/client/agent/sessions/:id/project` or
+  `/schedules/:id/project` with `{project}` moves a session or task. The container of a moved session stays the same.
+- A paired phone can create, change and delete projects. It can only choose folders inside the allowed mount
+  roots, cannot switch the protection of the computer off, and cannot change the shared container of a project.
+- Up to 0.7.0 each browser kept its own projects. The dashboard hands them to the peer the first time it is
+  opened after the update. With a paired computer that is not updated yet, they stay in the browser.
+
+`projects` in `/agent/info` tells that a peer works like this.
+
 ### One sandbox per project
 
 All container sessions of a project work in the same container: the same files, installed programs and
@@ -33,7 +50,7 @@ running servers. Each one keeps its own conversation. They also share the memory
 - The container starts with the settings of the project's first session. Later sessions and scheduled runs
   get its folders, image, network and ports, whatever they ask for. The dashboard sends the project's id as
   `project` (sessions and schedules).
-- Sessions without a known project, for example from a phone, share a container when folders, image and
+- Sessions without a project share a container when folders, image and
   network are exactly the same. Sessions without folders and without a project have one each.
 - Changing the project's folders, image, network or ports replaces the container for all its sessions:
   `PUT /api/client/agent/projects/:id/sandbox` with `{mounts, image, network, ports}`, from this computer

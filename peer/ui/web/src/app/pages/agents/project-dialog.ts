@@ -209,7 +209,10 @@ export class ProjectDialog {
       this.saving.set(false);
       if (!done) return;
     }
-    this.store.save(this.p);
+    this.saving.set(true);
+    const saved = await this.notify.run(() => this.store.save(this.p));
+    this.saving.set(false);
+    if (!saved) return;
     this.ref.close(this.p);
   }
 
@@ -220,7 +223,7 @@ export class ProjectDialog {
       confirm: 'Delete', danger: true,
     });
     if (!ok) return;
-    this.store.remove(this.p.id);
+    if (!(await this.notify.run(() => this.store.remove(this.p.id)))) return;
     this.ref.close(null);
   }
 }
