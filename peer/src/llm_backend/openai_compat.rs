@@ -78,11 +78,16 @@ impl OpenAiCompatBackend {
                     "gpu_pct": 0,
                 })
             });
-            models.push(json!({
+            let mut model = json!({
                 "name": id,
                 "model": id,
                 "_status": status,
-            }));
+            });
+            // icell marks models that accept images; without the flag that is unknown.
+            if let Some(vision) = entry.get("vision").and_then(|v| v.as_bool()) {
+                model["vision"] = json!(vision);
+            }
+            models.push(model);
         }
 
         let gpu_host = probe_gpu_host(gpu_probe, Some(&self.client), None).await;
