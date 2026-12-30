@@ -25,6 +25,7 @@
 .mine { max-width: 78%; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .mine app-file-chips { justify-content: flex-end; }
 .attached { max-width: 860px; margin: 0 auto 8px; display: flex; flex-direction: column; gap: 6px; }
+.voice { max-width: 860px; margin: 0 auto 8px; padding: 0 12px; }
 .thread.dropping .box { border-color: var(--mat-sys-primary); border-style: dashed; }
 .bubble { background: color-mix(in srgb, var(--mat-sys-primary) 22%, var(--app-card)); border: 1px solid color-mix(in srgb, var(--mat-sys-primary) 30%, transparent);
   padding: 10px 14px; border-radius: 18px 18px 4px 18px; white-space: pre-wrap; overflow-wrap: anywhere; }

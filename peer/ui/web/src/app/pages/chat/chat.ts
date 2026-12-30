@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { map } from 'rxjs';
@@ -12,6 +12,7 @@ import { ModelPicker } from './model-picker';
 import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
 import { readForChat } from '../../core/files';
+import { VoiceRecorder } from '../../core/voice';
 import { EmptyState } from '../../shared/empty-state';
 import { StatusStore } from '../../core/status.store';
 import { Notify } from '../../core/notify';
@@ -23,7 +24,7 @@ import { formatRelative } from '../../core/format';
   templateUrl: './chat.html',
   styleUrl: './chat.scss',
 })
-export class ChatPage implements OnInit {
+export class ChatPage implements OnInit, OnDestroy {
   readonly chat = inject(ChatState);
   private store = inject(StatusStore);
   private notify = inject(Notify);
@@ -32,6 +33,7 @@ export class ChatPage implements OnInit {
   readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
   readonly input = signal('');
   readonly reading = signal(false);
+  readonly voice = new VoiceRecorder();
   private stick = true;
   rel = formatRelative;
 
@@ -48,6 +50,13 @@ export class ChatPage implements OnInit {
 
   ngOnInit() {
     void this.chat.init(this.compact());
+  }
+
+  ngOnDestroy() { this.voice.cancel(); }
+
+  /** Speech becomes text in the message box, to check before sending. */
+  dictate() {
+    void this.voice.toggle((text) => this.input.update((v) => (v.trim() ? v.trimEnd() + ' ' + text : text)));
   }
 
   async newChat() {

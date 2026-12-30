@@ -114,6 +114,12 @@ const TABS = [
   { id: 'camera', label: 'Camera', icon: 'photo_camera', desktop: true },
 ];
 
+interface SpeechStatus {
+  /** Where this peer turns speech into text; `server` names an icell. */
+  stt?: { server: string | null; url: string; model: string; automatic: boolean } | null;
+  cell_lacks_speech_model?: boolean;
+}
+
 @Component({
   selector: 'app-settings',
   imports: [FormsModule, RouterLink, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
@@ -268,8 +274,22 @@ export class SettingsPage {
       this.onPhone.set(this.store.mobile && i.execution?.container_supported === false);
       this.protectionError.set(i.execution?.host_protection_error ?? '');
     }).catch(() => {});
+    void this.loadStt();
     if (!this.store.mobile) void this.loadVision();
   }
+
+  private readonly stt = signal<SpeechStatus | null>(null);
+  private async loadStt() {
+    try { this.stt.set(await get<SpeechStatus>('/api/client/speech/status')); } catch { this.stt.set(null); }
+  }
+
+  readonly sttNote = computed(() => {
+    const s = this.stt();
+    if (s?.stt?.automatic) return `Your ${s.stt.server} turns speech into text with ${s.stt.model}. Set a server here only to use another one.`;
+    if (s?.stt?.server && s.stt.model) return `This is your ${s.stt.server}. It turns speech into text with ${s.stt.model}.`;
+    if (s?.stt?.server || s?.cell_lacks_speech_model) return 'Your icell has no model that understands speech. Download one in Models, such as ggml-org/Qwen3-ASR-0.6B-GGUF; it is then used by itself. Needs icell 0.7.1 or later.';
+    return 'Leave the server empty to use your icell, when it has a model that understands speech.';
+  });
 
   private setAgent(cfg: AgentConfig) {
     cfg.speech = cfg.speech ?? ({} as AgentConfig['speech']);
@@ -329,6 +349,7 @@ export class SettingsPage {
   async saveVoice() {
     const a = this.agent();
     if (a) await this.putAgent('voice', { speech: a.speech }, 'Voice settings saved');
+    void this.loadStt();
   }
 
   async saveCamera() {

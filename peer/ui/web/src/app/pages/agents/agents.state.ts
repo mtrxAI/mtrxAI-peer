@@ -1,5 +1,6 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { api, enc, errMsg } from '../../core/api';
+import { VoiceRecorder } from '../../core/voice';
 import { documentText, isDocument, isImage, toBase64 } from '../../core/files';
 import { MOBILE_SURFACE } from '../../core/surface';
 import { ChatModel } from '../../core/types';
@@ -133,14 +134,7 @@ export class AgentsState {
   // voice
   readonly speak = signal(localStorage.getItem('mtrxai_agent_speak') === '1');
   readonly autoSend = signal(localStorage.getItem('mtrxai_agent_autosend') !== '0');
-  readonly recording = signal(false);
-  readonly transcribing = signal(false);
-  readonly recSeconds = signal(0);
-  readonly voiceError = signal('');
-  private recorder: MediaRecorder | null = null;
-  private recStream: MediaStream | null = null;
-  private recTimer: ReturnType<typeof setInterval> | null = null;
-  private chunks: Blob[] = [];
+  readonly voice = new VoiceRecorder();
   private audioQueue: string[] = [];
   private audio: HTMLAudioElement | null = null;
 
@@ -496,61 +490,6 @@ export class AgentsState {
   toggleAutoSend() {
     this.autoSend.update((v) => !v);
     localStorage.setItem('mtrxai_agent_autosend', this.autoSend() ? '1' : '0');
-  }
-
-  /** Records up to 60 s, transcribes on this peer (or a paired one), then calls `done(text)`. */
-  async toggleRecord(done: (text: string) => void) {
-    if (this.recording()) { this.stopRecord(); return; }
-    this.voiceError.set('');
-    if (!navigator.mediaDevices || !(window as any).MediaRecorder) { this.voiceError.set('Voice recording is not supported in this browser.'); return; }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const prefs = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'];
-      const mimeType = prefs.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
-      const rec = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 32000 } : undefined);
-      this.chunks = [];
-      rec.ondataavailable = (e) => { if (e.data?.size) this.chunks.push(e.data); };
-      rec.onstop = () => void this.finishRecord(rec.mimeType || mimeType || 'audio/webm', done);
-      rec.start(250);
-      this.recorder = rec;
-      this.recStream = stream;
-      this.recording.set(true);
-      this.recSeconds.set(0);
-      this.recTimer = setInterval(() => { this.recSeconds.update((s) => s + 1); if (this.recSeconds() >= 60) this.stopRecord(); }, 1000);
-    } catch (e) {
-      this.voiceError.set('Microphone unavailable: ' + errMsg(e));
-    }
-  }
-
-  stopRecord() {
-    if (this.recTimer) clearInterval(this.recTimer);
-    this.recording.set(false);
-    try { if (this.recorder && this.recorder.state !== 'inactive') this.recorder.stop(); } catch { /* ignore */ }
-    this.recStream?.getTracks().forEach((t) => t.stop());
-    this.recStream = null;
-  }
-
-  private async finishRecord(mime: string, done: (text: string) => void) {
-    const blob = new Blob(this.chunks, { type: mime });
-    this.chunks = [];
-    if (blob.size < 1200) { this.voiceError.set('Recording too short.'); return; }
-    this.transcribing.set(true);
-    try {
-      const audio_b64 = await new Promise<string>((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res(String(r.result).split(',')[1] || '');
-        r.onerror = rej;
-        r.readAsDataURL(blob);
-      });
-      const d = await api<{ text: string }>('POST', '/api/client/speech/transcribe', { audio_b64, mime });
-      const text = (d.text || '').trim();
-      if (!text) this.voiceError.set('No speech recognised.');
-      else done(text);
-    } catch (e) {
-      this.voiceError.set(errMsg(e));
-    } finally {
-      this.transcribing.set(false);
-    }
   }
 
   async say(md: string) {

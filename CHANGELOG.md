@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Dictate in Chat**: a microphone next to the message box, on the computer and on the phone. The text goes into the box, to check before sending.
+- **The icell does speech-to-text by default**: as soon as an attached icell has a model that understands speech (such as Gemma 4 E2B/E4B or Qwen3-ASR), voice uses it with nothing to set. Settings, Voice shows which model is used; a server set there still wins. Needs icell 0.7.1. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#voice-speech-to-text--text-to-speech).
 - **Internet search in Chat**: the model can search the internet when it needs to, and the reply shows the searches and their pages. On by default; Settings, General turns it off. The search words and your IP address go to Exa, free without a key within its daily limit. See [docs/WEB_SEARCH.md](docs/WEB_SEARCH.md).
 - **Change the model of a running agent**: the model at the top of an agent session is now a menu, also from a paired phone. The conversation stays, and while the agent works the new model takes over at its next step. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#changing-the-model-of-a-session).
 - **One sandbox per project**: all container sessions of a project, scheduled ones included, work in the same container, with the same files, installed programs and running servers. Changing the project's folders, image, network or ports applies to all of them. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#one-sandbox-per-project).
@@ -63,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- Voice with the address of an icell in Settings, Voice no longer fails with "invalid peer certificate: UnknownIssuer": voice servers on this computer or listed under LLM servers follow "Accept self-signed TLS on LLM servers", and an icell gets its access token and model by itself. Recordings are sent as WAV, which llama.cpp can read.
 - Vision models of an icell, such as Gemma 4, are recognized: LLM servers, Models, Chat and Camera mark them "vision", and the camera's automatic model choice finds them instead of saying that no model accepts images. LLM servers and Models also mark the vision models of custom servers.
 - A paired phone reaches the computer from any network, not only from the same Wi-Fi: both now use the lobby's relay by themselves, also for devices paired before. Agents, Devices shows whether the computer is reachable from other networks, and Settings, Agents can turn the relay off. Update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#from-another-network).
 - Agents: the task list no longer stays on the tasks of an earlier request. A new request starts with an empty list, the agent is reminded to keep it up to date, and a long list scrolls to the task in progress.

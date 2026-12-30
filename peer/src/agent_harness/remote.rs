@@ -270,7 +270,7 @@ pub async fn handle_control(state: &ProxyState, env: &ControlEnvelope, transport
         if !shared {
             return control_error(403, &format!("this peer does not share {} here", task.model()));
         }
-        if !policy::can_serve(&cfg, task) {
+        if !policy::can_serve(state, &cfg, task).await {
             return control_error(503, &format!("{} is not available on this peer", task.model()));
         }
     }
