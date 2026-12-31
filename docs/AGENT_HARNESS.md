@@ -25,6 +25,23 @@ Code: `peer/src/agent_harness/`. UI: the **Agents** tab (`peer/ui/v2/agents.js`)
   approval) and `read_only` (only read tools are offered). "Always allow" switches the
   session to `auto`.
 
+### Projects
+
+A project groups sessions and scheduled tasks and holds the settings that new ones start from. Projects are
+saved on the peer the agents run on (`agent_projects.json` in its data folder), so the computer's dashboard
+and every paired phone show the same ones. An open list updates by itself within a few seconds.
+
+- `GET /api/client/agent/projects` returns `{projects, sessions, schedules}`; the last two are the sessions and
+  tasks the user moved by hand (id to project id, `""` for none). `PUT` and `DELETE` on
+  `/api/client/agent/projects/:id` change one project, and `PUT /api/client/agent/sessions/:id/project` or
+  `/schedules/:id/project` with `{project}` moves a session or task. The container of a moved session stays the same.
+- A paired phone can create, change and delete projects. It can only choose folders inside the allowed mount
+  roots, cannot switch the protection of the computer off, and cannot change the shared container of a project.
+- Up to 0.7.0 each browser kept its own projects. The dashboard hands them to the peer the first time it is
+  opened after the update. With a paired computer that is not updated yet, they stay in the browser.
+
+`projects` in `/agent/info` tells that a peer works like this.
+
 ### One sandbox per project
 
 All container sessions of a project work in the same container: the same files, installed programs and
@@ -33,7 +50,7 @@ running servers. Each one keeps its own conversation. They also share the memory
 - The container starts with the settings of the project's first session. Later sessions and scheduled runs
   get its folders, image, network and ports, whatever they ask for. The dashboard sends the project's id as
   `project` (sessions and schedules).
-- Sessions without a known project, for example from a phone, share a container when folders, image and
+- Sessions without a project share a container when folders, image and
   network are exactly the same. Sessions without folders and without a project have one each.
 - Changing the project's folders, image, network or ports replaces the container for all its sessions:
   `PUT /api/client/agent/projects/:id/sandbox` with `{mounts, image, network, ports}`, from this computer
@@ -237,10 +254,11 @@ under `allowed_mount_roots`** and get nothing if it is empty.
   `.claude/skills` in each mount. The model sees the list and loads one with `load_skill`.
 - **Instructions**: `AGENTS.md` / `CLAUDE.md` at the root of each mount go into the system
   prompt.
-- **MCP**: `mcp_servers` in config, per session overridable. `stdio` servers run *inside the
+- **MCP**: servers are set up once in Settings, MCP servers (`mcp_servers` in config); a project uses all
+  enabled ones or those it names (`mcp_servers` of the project). See [MCP.md](MCP.md). `stdio` servers run *inside the
   sandbox* (`docker exec -i`), `http` servers use Streamable HTTP (SSE, `Mcp-Session-Id`,
-  protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; they need approval unless
-  the server is marked `trusted`.
+  protocol `2025-06-18`). Tools appear as `mcp__<server>__<tool>`; every call needs
+  approval, also in `auto` sessions, unless the server is marked `trusted`.
 - **todo_write**: visible task list in the UI. It belongs to one request: a new message to an idle
   session empties it, and the model is told what was left unfinished. The model is also reminded
   of the list when you write while it works and after six steps without an update. **web_fetch**: fetched from inside the sandbox
@@ -350,6 +368,9 @@ profile, and the conversation goes on with it. Also from a paired phone.
 - The conversation shows where the model changed. Other sessions, the project and the default model
   stay as they are. A schedule that continues the same session uses the model chosen there.
 - The new model reads the whole conversation again, so one that runs elsewhere receives all of it.
+- When the conversation is longer than the new model's context, that model gets its latest part: old
+  tool outputs are shortened first, then the oldest messages are left out. The session keeps everything,
+  and a model with a larger context reads it all again.
 - API: `PUT /api/client/agent/sessions/{id}/model` with `{"model": "<name>"}` or
   `{"multi_model": "<profile id>"}` (`model` is then its optional fallback). A model that is not
   available is refused. Peers that support it report `switch_model: true` in `/api/client/agent/info`.
@@ -489,16 +510,25 @@ peer stops or crashes. Nothing here wakes a computer that is already asleep.
 OpenAI-compatible endpoints: `POST /v1/audio/transcriptions` and `POST /v1/audio/speech`
 (speaches, LocalAI, whisper.cpp server, Kokoro-FastAPI, ...). Resolution order, like LLMs:
 
-1. Local backend (`speech.stt` / `speech.tts`).
+1. Local backend (`speech.stt` / `speech.tts`). With no `speech.stt.url`, speech-to-text uses the
+   first attached icell with a model that understands speech: one in memory first, then one made
+   for speech only (such as Qwen3-ASR), then a chat model that also listens (such as Gemma 4 E2B).
+   With `MODELS_MAX=1` the icell unloads the chat model to load another one.
 2. Paired remotes over the device link (`use_paired_remotes`, default on): the phone uses
    the desktop's Whisper/TTS.
 3. If the user allows it for voice (off by default): `speech.remote_peers`, then members of the
    private clusters and swarms they ticked that offer STT/TTS. Network members never reach the
    harness.
 
+A voice server on this computer or listed under LLM servers may use a self-signed certificate when
+"Accept self-signed TLS on LLM servers" is on. If its address is an icell's, `api_key` and `model`
+can stay empty. `GET /api/client/speech/status` tells which server and model are in use.
+
 A cloud speech server needs its own permission. See [WHERE_IT_RUNS.md](WHERE_IT_RUNS.md).
 
-Mobile records with MediaRecorder, transcribes and sends the text as a message. Replies can
+The browser records up to 60 s with MediaRecorder and converts it to WAV (IMA ADPCM, mono), since
+llama.cpp cannot read WebM or MP4. In Agents the text is sent as a message; in Chat it goes into
+the message box. Replies can
 be read aloud (server TTS, falling back to the browser's `speechSynthesis`). Limits: 8 MB
 audio, 4000 TTS characters.
 

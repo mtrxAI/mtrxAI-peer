@@ -4,6 +4,7 @@
 
 use super::policy::{self, Caller};
 use super::approval::{pin_state, Answer};
+use super::projects::{Member, Project};
 use super::remote::{self, REMOTE_DEVICE_HEADER};
 use super::settings::{self, redacted_config, ConfigUpdate};
 use super::speech::{self, SynthesizeRequest, TranscribeRequest};
@@ -63,6 +64,10 @@ pub fn router(state: ProxyState) -> Router {
         .route("/api/client/agent/sessions/:id/protection", put(put_protection))
         .route("/api/client/agent/sessions/:id/model", put(put_model))
         .route("/api/client/agent/sessions/:id/ports", put(put_ports))
+        .route("/api/client/agent/sessions/:id/project", put(put_session_project))
+        .route("/api/client/agent/schedules/:id/project", put(put_schedule_project))
+        .route("/api/client/agent/projects", get(list_projects))
+        .route("/api/client/agent/projects/:id", put(put_project).delete(delete_project))
         .route("/api/client/agent/projects/:id/sandbox", put(put_project_sandbox))
         .route(
             "/api/client/agent/sessions/:id/approvals/:call_id",
@@ -75,6 +80,7 @@ pub fn router(state: ProxyState) -> Router {
         )
         .route("/api/client/agent/schedules/:id/run", post(run_schedule))
         .route("/api/client/agent/skills", get(get_skills))
+        .route("/api/client/agent/mcp/test", post(post_mcp_test))
         .route("/api/client/agent/keep-awake", get(get_keep_awake).post(post_keep_awake))
         .route("/api/client/agent/pairing", post(post_pairing))
         .route("/api/client/agent/devices", get(get_devices))
@@ -149,6 +155,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
     let peer_id = state.client_config.read().await.peer_id.clone();
     let has_remote_speech = cfg.speech.use_paired_remotes && !cfg.remotes.is_empty()
         || !cfg.speech.remote_peers.is_empty();
+    let own_stt = speech::own_stt(&state, &cfg.speech.stt).await;
     Ok(Json(json!({
         "enabled": cfg.enabled,
         "peer_id": peer_id,
@@ -161,6 +168,10 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "ports": workspace.is_none(),
         // The sessions of a project share one container. Peers that make one per session do not send this.
         "project_sandbox": workspace.is_none(),
+        // The peer keeps the projects. For older peers the user interface keeps them itself.
+        "projects": true,
+        // Projects choose their MCP servers. Peers whose projects cannot do not send this.
+        "project_mcp": true,
         // Whether the calling device may approve changes to the peer: on (with its PIN), off, locked.
         "device_approvals": approvals,
         // `docker` is kept for older clients; it describes whichever engine was found.
@@ -196,7 +207,7 @@ async fn get_info(State(state): State<ProxyState>, headers: HeaderMap) -> ApiRes
         "link_peer_id": super::link::get().map(|l| l.peer_id.to_string()),
         "link_error": super::link::get().and_then(|l| l.stopped_reason()),
         "speech": {
-            "stt_local": cfg.speech.stt.is_configured(),
+            "stt_local": own_stt.is_some(),
             "tts_local": cfg.speech.tts.is_configured(),
             "remote_fallback": has_remote_speech,
         }
@@ -216,6 +227,18 @@ async fn get_inference(State(state): State<ProxyState>, headers: HeaderMap) -> A
     Ok(Json(policy::overview(&state).await))
 }
 
+/// Try an MCP server before saving it.
+async fn post_mcp_test(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Json(server): Json<super::mcp::McpServerConfig>,
+) -> ApiResult {
+    local_only(&headers)?;
+    let tools = harness(&state).test_mcp(server).await.map_err(bad)?;
+    let tools: Vec<_> = tools.iter().map(|t| json!({"name": t.name, "description": t.description})).collect();
+    Ok(Json(json!({"tools": tools})))
+}
+
 async fn put_config(
     State(state): State<ProxyState>,
     headers: HeaderMap,
@@ -224,12 +247,16 @@ async fn put_config(
     local_only(&headers)?;
     let h = harness(&state);
     let mut cfg = h.config.read().await.clone();
+    let mcp_before = cfg.mcp_servers.clone();
     settings::apply(&mut cfg, u).map_err(bad)?;
     // Networks left behind, or that turned public, must be ticked again on purpose.
     policy::prune_networks(&mut cfg.inference, &*state.client_config.read().await);
     h.save_config(cfg.clone())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if cfg.mcp_servers != mcp_before {
+        h.reconnect_mcp().await;
+    }
     h.update_keep_awake().await;
     if let Some(link) = super::link::get() {
         link.refresh_relays();
@@ -369,6 +396,40 @@ async fn put_project_sandbox(
     local_only(&headers)?;
     let meta = harness(&state).set_project_sandbox(&id, req).await.map_err(bad)?;
     Ok(Json(json!({"session": meta})))
+}
+
+async fn list_projects(State(state): State<ProxyState>) -> ApiResult {
+    Ok(Json(json!(harness(&state).list_projects().await)))
+}
+
+async fn put_project(
+    State(state): State<ProxyState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<Project>,
+) -> ApiResult {
+    let all = harness(&state).save_project(&id, req, remote_device(&headers).is_some()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn delete_project(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
+    Ok(Json(json!(harness(&state).delete_project(&id).await.map_err(bad)?)))
+}
+
+#[derive(Deserialize)]
+struct MoveToProject {
+    /// Null for no project.
+    project: Option<String>,
+}
+
+async fn put_session_project(State(state): State<ProxyState>, Path(id): Path<String>, Json(req): Json<MoveToProject>) -> ApiResult {
+    let all = harness(&state).move_to_project(Member::Session, &id, req.project.as_deref()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
+}
+
+async fn put_schedule_project(State(state): State<ProxyState>, Path(id): Path<String>, Json(req): Json<MoveToProject>) -> ApiResult {
+    let all = harness(&state).move_to_project(Member::Schedule, &id, req.project.as_deref()).await.map_err(bad)?;
+    Ok(Json(json!(all)))
 }
 
 async fn delete_session(State(state): State<ProxyState>, Path(id): Path<String>) -> ApiResult {
@@ -685,8 +746,12 @@ async fn post_remote_call(
 
 async fn get_speech_status(State(state): State<ProxyState>) -> ApiResult {
     let cfg = harness(&state).config.read().await.clone();
+    let own_stt = speech::own_stt(&state, &cfg.speech.stt).await;
     Ok(Json(json!({
-        "stt_local": cfg.speech.stt.is_configured(),
+        "stt_local": own_stt.is_some(),
+        "stt": own_stt.as_ref().map(|s| s.view()),
+        // Voice could use the attached cell, if it had a model for speech.
+        "cell_lacks_speech_model": own_stt.is_none() && speech::has_cell(&state).await,
         "tts_local": cfg.speech.tts.is_configured(),
         "paired_remotes": cfg.remotes.len(),
         "remote_peers": cfg.speech.remote_peers.len(),

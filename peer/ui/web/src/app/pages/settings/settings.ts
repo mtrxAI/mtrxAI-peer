@@ -20,6 +20,7 @@ import { isInsideWindow } from '../../core/format';
 import { PageHeader } from '../../shared/page-header';
 import { Pill } from '../../shared/pill';
 import { ContainerRuntimeCard } from './container-runtime';
+import { McpServers } from './mcp-servers';
 import { WhereItRuns } from './where-it-runs';
 
 interface PeerSettings {
@@ -47,7 +48,7 @@ interface AgentConfig {
   enabled: boolean; protect_computer?: boolean; git_repositories?: string[]; self_configuration?: boolean; preference_embeddings?: boolean; docker_runtime?: string; default_image: string; default_network: string;
   run_as_host_user: boolean; memory_limit: string; cpu_limit: string; pids_limit: number; allowed_mount_roots: string[];
   default_approval: string; max_steps: number; command_timeout_secs: number; default_model?: string; system_prompt_extra?: string;
-  lobby_relay?: boolean; relay_addrs: string[]; mcp_servers: unknown[]; skills_dir?: string;
+  lobby_relay?: boolean; relay_addrs: string[]; skills_dir?: string;
   speech: { stt: Endpoint; tts: Endpoint; share_with_swarm: boolean; use_paired_remotes: boolean; language?: string | null; remote_peers?: unknown[] };
   vision: {
     enabled: boolean; auto_download: boolean; models_dir?: string | null; ort_library?: string | null; detect_model: string; ocr_model: string;
@@ -109,15 +110,22 @@ const TABS = [
   { id: 'where', label: 'Where it runs', icon: 'lock', desktop: false },
   { id: 'network', label: 'Network', icon: 'schedule', desktop: false },
   { id: 'hardware', label: 'Hardware', icon: 'device_thermostat', desktop: true },
+  { id: 'mcp', label: 'MCP servers', icon: 'extension', desktop: false },
   { id: 'agents', label: 'Agents', icon: 'smart_toy', desktop: true },
   { id: 'voice', label: 'Voice', icon: 'mic', desktop: false },
   { id: 'camera', label: 'Camera', icon: 'photo_camera', desktop: true },
 ];
 
+interface SpeechStatus {
+  /** Where this peer turns speech into text; `server` names an icell. */
+  stt?: { server: string | null; url: string; model: string; automatic: boolean } | null;
+  cell_lacks_speech_model?: boolean;
+}
+
 @Component({
   selector: 'app-settings',
   imports: [FormsModule, RouterLink, MatCardModule, MatButtonModule, MatIconModule, MatTabsModule, MatSlideToggleModule, MatFormFieldModule, MatInputModule,
-    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill, ContainerRuntimeCard, WhereItRuns],
+    MatSelectModule, MatTooltipModule, MatProgressBarModule, MatButtonToggleModule, PageHeader, Pill, ContainerRuntimeCard, McpServers, WhereItRuns],
   templateUrl: './settings.html',
   styleUrl: './settings.scss',
 })
@@ -143,7 +151,6 @@ export class SettingsPage {
   roots = '';
   gitRepos = '';
   relays = '';
-  mcp = '[]';
   extra = '{}';
   readonly vision = signal<VisionStatus | null>(null);
   readonly chatModels = signal<ChatModel[]>([]);
@@ -268,8 +275,22 @@ export class SettingsPage {
       this.onPhone.set(this.store.mobile && i.execution?.container_supported === false);
       this.protectionError.set(i.execution?.host_protection_error ?? '');
     }).catch(() => {});
+    void this.loadStt();
     if (!this.store.mobile) void this.loadVision();
   }
+
+  private readonly stt = signal<SpeechStatus | null>(null);
+  private async loadStt() {
+    try { this.stt.set(await get<SpeechStatus>('/api/client/speech/status')); } catch { this.stt.set(null); }
+  }
+
+  readonly sttNote = computed(() => {
+    const s = this.stt();
+    if (s?.stt?.automatic) return `Your ${s.stt.server} turns speech into text with ${s.stt.model}. Set a server here only to use another one.`;
+    if (s?.stt?.server && s.stt.model) return `This is your ${s.stt.server}. It turns speech into text with ${s.stt.model}.`;
+    if (s?.stt?.server || s?.cell_lacks_speech_model) return 'Your icell has no model that understands speech. Download one in Models, such as ggml-org/Qwen3-ASR-0.6B-GGUF; it is then used by itself. Needs icell 0.7.1 or later.';
+    return 'Leave the server empty to use your icell, when it has a model that understands speech.';
+  });
 
   private setAgent(cfg: AgentConfig) {
     cfg.speech = cfg.speech ?? ({} as AgentConfig['speech']);
@@ -282,7 +303,6 @@ export class SettingsPage {
     this.gitRepos = (cfg.git_repositories ?? []).join('\n');
     this.roots = (cfg.allowed_mount_roots ?? []).join('\n');
     this.relays = (cfg.relay_addrs ?? []).join('\n');
-    this.mcp = JSON.stringify(cfg.mcp_servers ?? [], null, 2);
     const extra: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(cfg)) if (!AGENT_FORM_KEYS.has(k)) extra[k] = v;
     this.extraKeys.set(Object.keys(extra));
@@ -303,12 +323,7 @@ export class SettingsPage {
   async saveAgent() {
     const a = this.agent();
     if (!a) return;
-    let mcp: unknown;
     let extra: Record<string, unknown> = {};
-    try {
-      mcp = JSON.parse(this.mcp || '[]');
-      if (!Array.isArray(mcp)) throw new Error('must be a JSON array');
-    } catch (e) { this.notify.error(e, 'MCP servers'); return; }
     if (this.extraKeys().length) {
       try {
         extra = JSON.parse(this.extra || '{}');
@@ -321,14 +336,15 @@ export class SettingsPage {
       default_network: a.default_network, run_as_host_user: a.run_as_host_user, memory_limit: a.memory_limit, cpu_limit: a.cpu_limit,
       pids_limit: Number(a.pids_limit) || 512, max_steps: Number(a.max_steps) || 40, command_timeout_secs: Number(a.command_timeout_secs) || 300,
       default_approval: a.default_approval, default_model: a.default_model || '', system_prompt_extra: a.system_prompt_extra || '',
-      git_repositories: this.lines(this.gitRepos), allowed_mount_roots: this.lines(this.roots), lobby_relay: a.lobby_relay !== false, relay_addrs: this.lines(this.relays), mcp_servers: mcp, skills_dir: a.skills_dir || '',
+      git_repositories: this.lines(this.gitRepos), allowed_mount_roots: this.lines(this.roots), lobby_relay: a.lobby_relay !== false, relay_addrs: this.lines(this.relays), skills_dir: a.skills_dir || '',
     };
-    await this.putAgent('agent', body, 'Saved. MCP changes apply to new sessions.');
+    await this.putAgent('agent', body, 'Saved');
   }
 
   async saveVoice() {
     const a = this.agent();
     if (a) await this.putAgent('voice', { speech: a.speech }, 'Voice settings saved');
+    void this.loadStt();
   }
 
   async saveCamera() {

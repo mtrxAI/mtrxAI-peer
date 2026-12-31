@@ -19,7 +19,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import qrcode from 'qrcode-generator';
 import {
   AgentsState, Item, Mount, PlanNode, STATUS_LABEL, TASK_STATUS, Schedule, SessionMeta, blankMount, findTask, planLeaves, planSvg, scheduleText,
-  subtreeIds, toolDetail, toolIcon, toolSummary,
+  subtreeIds, mcpServer, toolDetail, toolIcon, toolSummary,
 } from './agents.state';
 import { NewSessionDialog } from './new-session-dialog';
 import { ProjectDialog } from './project-dialog';
@@ -65,6 +65,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   taskStatus = (s: string) => TASK_STATUS[s] || s;
   summary = toolSummary;
   detail = toolDetail;
+  mcpServer = mcpServer;
   ticon = toolIcon;
   when = formatDateTime;
   schedText = scheduleText;
@@ -193,7 +194,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
 
   moveTo(kind: 'session' | 'schedule', id: string, projectId: string | null) {
-    this.projects.assign(kind, id, projectId);
+    void this.notify.run(() => this.projects.assign(kind, id, projectId));
   }
 
   profileOf(p: AgentProject) { return p.multi_model ? this.state.profiles().find((x) => x.id === p.multi_model) ?? null : null; }
@@ -202,6 +203,12 @@ export class AgentsPage implements OnInit, OnDestroy {
     if (pr) return 'Model per task · ' + pr.name;
     if (p.multi_model) return 'Model per task · ' + p.multi_model;
     return p.model || this.state.info()?.default_model || 'Default model';
+  }
+  /** Empty when the peer has no MCP servers. */
+  mcpLabel(p: AgentProject) {
+    const all = this.state.info()?.project_mcp ? this.state.info()?.mcp_servers ?? [] : [];
+    if (!all.length) return '';
+    return !p.mcp_servers ? 'All: ' + all.join(', ') : all.filter((n) => p.mcp_servers!.includes(n)).join(', ') || 'None';
   }
   approvalLabel(a: string) { return ({ ask_writes: 'Asks before writes', auto: 'Runs unattended', read_only: 'Read-only' } as Record<string, string>)[a] || a; }
   folderText(p: AgentProject) {
@@ -227,7 +234,7 @@ export class AgentsPage implements OnInit, OnDestroy {
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
-      try { this.notify.ok(this.projects.importJson(await f.text()) + ' project(s) imported'); } catch (e) { this.notify.error(e, 'Import failed'); }
+      try { this.notify.ok((await this.projects.importJson(await f.text())) + ' project(s) imported'); } catch (e) { this.notify.error(e, 'Import failed'); }
     };
     input.click();
   }
@@ -261,7 +268,7 @@ export class AgentsPage implements OnInit, OnDestroy {
   }
 
   voice() {
-    void this.state.toggleRecord((text) => {
+    void this.state.voice.toggle((text) => {
       if (this.state.autoSend() && this.state.current()) void this.notify.run(() => this.state.send(text, true));
       else this.input.update((v) => (v ? v + ' ' + text : text));
     });

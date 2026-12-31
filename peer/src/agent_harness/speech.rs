@@ -5,10 +5,14 @@
 //! remote (e.g. the desktop driving the phone) or, if the user allows it for voice, members of
 //! their private clusters and swarms that share their speech services. A cloud server needs its own
 //! permission ([`super::policy`]).
+//!
+//! Without a speech-to-text server of its own, the peer uses an attached inference cell that has a
+//! model which understands speech ([`own_stt`]).
 
 use super::config::{RemotePeer, SpeechEndpoint};
 use super::policy::{self, Caller, DataKind, NetworkRef, Scope, Task};
 use super::remote;
+use crate::client_config::is_inference_cell_kind;
 use crate::llm_proxy::ProxyState;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -99,12 +103,130 @@ pub fn decode_audio(b64: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The server where this peer turns speech into text.
+pub struct SttServer {
+    ep: SpeechEndpoint,
+    http: reqwest::Client,
+    /// An inference cell: its name for the user.
+    cell: Option<String>,
+    /// Chosen by the peer, not in the voice settings.
+    pub automatic: bool,
+}
+
+impl SttServer {
+    pub fn is_cloud(&self) -> bool {
+        policy::endpoint_is_cloud(&self.ep.url)
+    }
+
+    /// What the settings page shows; never the key.
+    pub fn view(&self) -> Value {
+        json!({"server": self.cell, "url": self.ep.url, "model": self.ep.model, "automatic": self.automatic})
+    }
+}
+
+/// Host and port, with one name for this computer.
+fn origin(url: &str) -> Option<(String, u16)> {
+    let u = reqwest::Url::parse(url.trim()).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    let host = if is_loopback(&host) { "localhost".to_string() } else { host };
+    Some((host, u.port_or_known_default()?))
+}
+
+fn is_loopback(host: &str) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare == "localhost" || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The model of server `id` that understands speech: one in memory first, then one made for speech
+/// only, so that a chat model is not unloaded or loaded without need.
+fn speech_model(models: &[Value], id: &str) -> Option<String> {
+    let flag = |m: &Value, k: &str| m.get(k).and_then(Value::as_bool) == Some(true);
+    models
+        .iter()
+        .filter(|m| flag(m, "audio") && m.get("_source_server").and_then(Value::as_str) == Some(id))
+        .min_by_key(|m| (m.pointer("/_status/loaded") != Some(&json!(true)), flag(m, "vision")))
+        .and_then(|m| m.get("name")?.as_str().map(str::to_string))
+}
+
+/// The client for a server of the user. Cells make their own certificate, so the servers under LLM
+/// servers and on this computer follow "Accept self-signed TLS on LLM servers".
+async fn client_for(state: &ProxyState, url: &str) -> reqwest::Client {
+    let at = origin(url);
+    let own = at.as_ref().is_some_and(|(host, _)| host == "localhost")
+        || at.is_some() && state.client_config.read().await.llm_servers.iter().any(|s| origin(&s.url) == at);
+    if own {
+        state.ollama_http_client.read().await.clone()
+    } else {
+        super::harness(state).http.clone()
+    }
+}
+
+/// The server in the voice settings, else the first attached cell with a model for speech.
+pub async fn own_stt(state: &ProxyState, ep: &SpeechEndpoint) -> Option<SttServer> {
+    let registry = &state.llm_registry.inner;
+    let mut cells: Vec<_> = {
+        let cfg = state.client_config.read().await;
+        cfg.llm_servers.iter().filter(|s| is_inference_cell_kind(&s.kind)).cloned().collect()
+    };
+    cells.sort_by_key(|s| s.order);
+    let models = registry.merged_catalog().await.map(|c| c.models).unwrap_or_default();
+    let name = |label: &Option<String>| label.clone().unwrap_or_else(|| "icell".into());
+
+    if ep.is_configured() {
+        let mut ep = ep.clone();
+        let at = origin(&ep.url);
+        let cell = cells.iter().find(|s| at.is_some() && origin(&s.url) == at);
+        if let Some(cell) = cell {
+            if ep.model.trim().is_empty() {
+                ep.model = speech_model(&models, &cell.id).unwrap_or_default();
+            }
+            if ep.api_key.as_deref().unwrap_or("").is_empty() {
+                let backend = registry.backend_for_server(&cell.id).await;
+                ep.api_key = backend.and_then(|b| b.api_key().map(str::to_string));
+            }
+        }
+        return Some(SttServer {
+            http: client_for(state, &ep.url).await,
+            cell: cell.map(|c| name(&c.label)),
+            automatic: false,
+            ep,
+        });
+    }
+    for cell in cells.iter().filter(|s| s.attached) {
+        let Some(model) = speech_model(&models, &cell.id) else { continue };
+        let Some(backend) = registry.backend_for_server(&cell.id).await else { continue };
+        return Some(SttServer {
+            ep: SpeechEndpoint {
+                url: backend.base_url().to_string(),
+                model,
+                api_key: backend.api_key().map(str::to_string),
+                voice: None,
+            },
+            http: backend.client().clone(),
+            cell: Some(name(&cell.label)),
+            automatic: true,
+        });
+    }
+    None
+}
+
+/// An inference cell is attached.
+pub async fn has_cell(state: &ProxyState) -> bool {
+    let cfg = state.client_config.read().await;
+    cfg.llm_servers.iter().any(|s| s.attached && is_inference_cell_kind(&s.kind))
+}
+
+const NO_SPEECH_MODEL: &str = "the icell has no model that understands speech: download one in Models, such as ggml-org/Qwen3-ASR-0.6B-GGUF, and update the icell if it is older than 0.7.1";
+
 async fn transcribe_local(
-    http: &reqwest::Client,
-    ep: &SpeechEndpoint,
+    server: &SttServer,
     req: &TranscribeRequest,
     default_language: Option<&str>,
 ) -> Result<String, String> {
+    let ep = &server.ep;
+    if server.cell.is_some() && ep.model.trim().is_empty() {
+        return Err(NO_SPEECH_MODEL.into());
+    }
     let bytes = decode_audio(&req.audio_b64)?;
     let mime = req.mime.clone().unwrap_or_else(|| "audio/webm".into());
     let part = reqwest::multipart::Part::bytes(bytes)
@@ -124,7 +246,12 @@ async fn transcribe_local(
     {
         form = form.text("language", lang.to_string());
     }
-    let mut r = http
+    if server.cell.is_some() {
+        // Chat models that also listen would think about the words before writing them.
+        form = form.text("reasoning_effort", "none");
+    }
+    let mut r = server
+        .http
         .post(endpoint_url(&ep.url, "/audio/transcriptions"))
         .multipart(form)
         .timeout(Duration::from_secs(300));
@@ -134,6 +261,9 @@ async fn transcribe_local(
     let res = r.send().await.map_err(|e| format!("STT server unreachable: {e}"))?;
     let status = res.status();
     let text = res.text().await.unwrap_or_default();
+    if status == reqwest::StatusCode::NOT_FOUND && server.cell.is_some() && text.contains("route not available") {
+        return Err("this icell cannot transcribe speech yet: it needs version 0.7.1 or later".into());
+    }
     if !status.is_success() {
         let p: String = text.chars().take(300).collect();
         return Err(format!("STT server returned {status}: {p}"));
@@ -290,18 +420,20 @@ pub async fn transcribe(
     };
     let scope = caller.scope(state, DataKind::Voice).await;
     let mut errors = Vec::new();
-    if ep.is_configured() {
-        let cloud = policy::endpoint_is_cloud(&ep.url);
+    if let Some(server) = own_stt(state, &ep).await {
+        let cloud = server.is_cloud();
         if cloud && !scope.cloud {
             errors.push(scope.cloud_blocked("the speech-to-text server"));
         } else {
-            let text = transcribe_local(&h.http, &ep, &req, lang.as_deref()).await?;
+            let text = transcribe_local(&server, &req, lang.as_deref()).await?;
             let source = if cloud { "cloud" } else { "local" };
             return Ok(TranscribeResponse {
                 text,
                 source: source.into(),
             });
         }
+    } else if has_cell(state).await {
+        errors.push(NO_SPEECH_MODEL.into());
     }
     if caller == Caller::Network {
         return Err(fail("speech-to-text", "STT", errors));
@@ -343,7 +475,7 @@ pub async fn synthesize(
         if cloud && !scope.cloud {
             errors.push(scope.cloud_blocked("the text-to-speech server"));
         } else {
-            let (bytes, mime) = synthesize_local(&h.http, &ep, &req).await?;
+            let (bytes, mime) = synthesize_local(&client_for(state, &ep.url).await, &ep, &req).await?;
             let source = if cloud { "cloud" } else { "local" };
             return Ok(SynthesizeResponse {
                 audio_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -376,6 +508,31 @@ mod tests {
         assert_eq!(extension_for_mime("audio/webm;codecs=opus"), "webm");
         assert_eq!(extension_for_mime("audio/mp4"), "m4a");
         assert_eq!(mime_for_format("wav"), "audio/wav");
+    }
+
+    #[test]
+    fn same_server_under_another_name() {
+        assert_eq!(origin("https://127.0.0.1:8443"), origin("https://localhost:8443/v1"));
+        assert_ne!(origin("https://127.0.0.1:8443"), origin("https://127.0.0.1:8444"));
+        assert_ne!(origin("https://127.0.0.1:8443"), origin("https://10.0.0.2:8443"));
+        assert_eq!(origin("not a url"), None);
+    }
+
+    #[test]
+    fn speech_model_prefers_memory_then_speech_only() {
+        let m = |name: &str, server: &str, loaded: bool, vision: bool, audio: bool| {
+            json!({"name": name, "_source_server": server, "_status": {"loaded": loaded}, "vision": vision, "audio": audio})
+        };
+        let mut models = vec![
+            m("text", "a", true, false, false),
+            m("elsewhere", "b", true, false, true),
+            m("gemma", "a", false, true, true),
+            m("asr", "a", false, false, true),
+        ];
+        assert_eq!(speech_model(&models, "a").as_deref(), Some("asr"));
+        models[2]["_status"]["loaded"] = json!(true);
+        assert_eq!(speech_model(&models, "a").as_deref(), Some("gemma"));
+        assert_eq!(speech_model(&models, "c"), None);
     }
 
     #[test]

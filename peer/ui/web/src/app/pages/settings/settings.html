@@ -160,6 +160,8 @@
       }
     }
 
+    @case ('mcp') { <app-mcp-servers /> }
+
     <!-- ======================================================== AGENTS -->
     @case ('agents') {
       @if (agentError()) { <div class="error-text">Could not load agent settings: {{ agentError() }}</div> }
@@ -246,13 +248,6 @@
             </mat-card>
 
             <mat-card appearance="outlined" class="panel">
-              <div class="panel-head"><h3>MCP servers</h3><span class="spacer"></span><span class="small muted">JSON array, applies to new sessions</span></div>
-              <div class="panel-body">
-                <mat-form-field class="full"><textarea matInput rows="9" name="mcp" class="mono code-area" [(ngModel)]="mcp" aria-label="MCP servers JSON"></textarea></mat-form-field>
-              </div>
-            </mat-card>
-
-            <mat-card appearance="outlined" class="panel">
               <div class="panel-head"><h3>Reach paired devices from other networks</h3></div>
               <div class="panel-body">
                 <div class="setting">
@@ -291,6 +286,7 @@
           <mat-card appearance="outlined" class="panel">
             <div class="panel-head"><h3>Speech to text</h3><span class="spacer"></span><span class="small muted">OpenAI-compatible /v1/audio/transcriptions</span></div>
             <div class="panel-body stack">
+              <p class="small muted hint-p">{{ sttNote() }}</p>
               <mat-form-field><mat-label>Server URL</mat-label><input matInput type="url" name="sttu" class="mono" [(ngModel)]="a.speech.stt.url" placeholder="http://127.0.0.1:8000" /></mat-form-field>
               <div class="row two">
                 <mat-form-field><mat-label>Model</mat-label><input matInput name="sttm" class="mono" [(ngModel)]="a.speech.stt.model" placeholder="Systran/faster-whisper-small" /></mat-form-field>

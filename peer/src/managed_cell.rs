@@ -122,6 +122,9 @@ fn run_args(flavor: Flavor, name: &str, image: &str, gpu: bool, port: u16, env_f
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
         // memlock: the cell keeps its key out of swap.
         "--ulimit", "core=0", "--ulimit", "memlock=1048576",
+        // One model in memory at a time, so that each gets the whole GPU: two that share it are
+        // left with a small context, and two large ones may not fit in memory at all.
+        "-e", "MODELS_MAX=1",
         "--env-file", env_file,
     ]
     .map(String::from)
@@ -282,6 +285,7 @@ mod tests {
     fn cell_is_only_reachable_from_this_computer_and_never_shows_its_tokens() {
         let a = run_args(Flavor::Docker, "c", "img", false, 8450, "/tmp/e");
         assert!(has(&a, ["-p", "127.0.0.1:8450:8443"]));
+        assert!(has(&a, ["-e", "MODELS_MAX=1"]));
         assert!(has(&a, ["--cap-drop", "ALL"]) && a.contains(&"--read-only".to_string()));
         assert!(has(&a, ["--env-file", "/tmp/e"]) && !a.iter().any(|x| x.contains("TOKEN")));
         assert!(!a.contains(&"--gpus".to_string()));

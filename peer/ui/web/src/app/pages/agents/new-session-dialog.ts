@@ -26,12 +26,12 @@ import { errMsg } from '../../core/api';
       <mat-form-field><mat-label>What should the agent do?</mat-label>
         <textarea matInput rows="3" [(ngModel)]="prompt" placeholder="e.g. Fix the failing tests in the api package"></textarea>
         @if (canAttach) { <app-attach-button matSuffix (files)="attach($event)" /> }
-        <button mat-icon-button matSuffix (click)="dictate()" [disabled]="state.transcribing()" [matTooltip]="state.recording() ? 'Stop recording' : 'Dictate'">
-          <mat-icon [svgIcon]="state.recording() ? 'stop_circle' : 'mic'" /></button>
-        <mat-hint>{{ state.recording() ? 'Recording… ' + state.recSeconds() + 's' : state.transcribing() ? 'Transcribing…' : 'Optional: you can also start empty and type in the session.' }}</mat-hint>
+        <button mat-icon-button matSuffix (click)="dictate()" [disabled]="state.voice.transcribing()" [matTooltip]="state.voice.recording() ? 'Stop recording' : 'Dictate'">
+          <mat-icon [svgIcon]="state.voice.recording() ? 'stop_circle' : 'mic'" /></button>
+        <mat-hint>{{ state.voice.recording() ? 'Recording… ' + state.voice.seconds() + 's' : state.voice.transcribing() ? 'Transcribing…' : 'Optional: you can also start empty and type in the session.' }}</mat-hint>
       </mat-form-field>
       @if (files().length) { <app-file-chips [files]="chips()" removable (remove)="detach($event)" /> }
-      @if (state.voiceError()) { <p class="error-text small">{{ state.voiceError() }}</p> }
+      @if (state.voice.error()) { <p class="error-text small">{{ state.voice.error() }}</p> }
 
       @if (project) {
         <div class="proj">
@@ -194,7 +194,7 @@ export class NewSessionDialog {
   }
 
   dictate() {
-    void this.state.toggleRecord((t) => (this.prompt = this.prompt ? this.prompt + ' ' + t : t));
+    void this.state.voice.toggle((t) => (this.prompt = this.prompt ? this.prompt + ' ' + t : t));
   }
 
   attach(files: File[]) { this.files.update((l) => [...l, ...files]); }

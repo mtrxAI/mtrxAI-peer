@@ -75,7 +75,8 @@ pub fn pin_state(device: &PairedDevice) -> &'static str {
 #[derive(Deserialize)]
 pub struct Answer {
     pub approve: bool,
-    /// Switch the session to automatic approvals. Never applies to configuration changes.
+    /// Switch the session to automatic approvals or, for a tool of an MCP server, stop asking for that
+    /// server in this session. Never applies to configuration changes.
     #[serde(default)]
     pub always: bool,
     /// `challenge` of the `approval_required` event; required from paired devices.
@@ -124,7 +125,12 @@ impl AgentHarness {
         let pending = approvals.remove(call_id).ok_or("no pending approval with that id")?;
         drop(approvals);
         if answer.always && answer.approve && pending.change.is_none() {
-            session.data.lock().await.meta.approval_mode = ApprovalMode::Auto;
+            match &pending.mcp_server {
+                Some(s) => {
+                    session.allowed_mcp.lock().await.insert(s.clone());
+                }
+                None => session.data.lock().await.meta.approval_mode = ApprovalMode::Auto,
+            }
         }
         tracing::info!(session = id, call_id, approved = answer.approve, device, "agent approval answered");
         let _ = pending.tx.send(Decision { approved: answer.approve, by_device: by });

@@ -130,6 +130,7 @@ jobs:
           - agent_harness_device
           - agent_harness_host
           - agent_keep_awake
+          - agent_mcp
           - agent_host_protection
           - agent_proxy_http
           - agent_ports
@@ -138,6 +139,7 @@ jobs:
           - agent_uploads
           - agent_self_config
           - device_link_relay
+          - agent_projects_sync
           - agent_todos
           - agent_switch_model
           - attestation
@@ -154,6 +156,7 @@ jobs:
           - network_tasks
           - ollama_client
           - sealed_inference
+          - speech_cell
           - swarm_mode
           - swarm_attestation
           - genuine_tpm

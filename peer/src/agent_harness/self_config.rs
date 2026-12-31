@@ -476,7 +476,7 @@ impl AgentHarness {
         if !request.owner_only {
             request.owner_only = self.plan_change(session, tool, args, true, false).await.is_err();
         }
-        let decision = self.wait_for_approval(session, call_id, name, args, task_id, Some(request.clone())).await;
+        let decision = self.wait_for_approval(session, call_id, name, args, task_id, Some(request.clone()), None).await;
         if !decision.approved {
             return fail("The user declined this change. Go on without it and do not ask for it again unless they bring it up.".into());
         }

@@ -83,9 +83,11 @@ impl OpenAiCompatBackend {
                 "model": id,
                 "_status": status,
             });
-            // icell marks models that accept images; without the flag that is unknown.
-            if let Some(vision) = entry.get("vision").and_then(|v| v.as_bool()) {
-                model["vision"] = json!(vision);
+            // icell marks models that accept images or audio; without the flag that is unknown.
+            for input in ["vision", "audio"] {
+                if let Some(takes) = entry.get(input).and_then(|v| v.as_bool()) {
+                    model[input] = json!(takes);
+                }
             }
             models.push(model);
         }

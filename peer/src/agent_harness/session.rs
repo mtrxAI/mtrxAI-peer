@@ -4,7 +4,7 @@ use super::config::{now_secs, ApprovalMode};
 use super::mounts::MountSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch, Mutex};
@@ -255,6 +255,8 @@ pub struct PendingApproval {
     pub challenge: String,
     /// Set for configuration changes.
     pub change: Option<super::self_config::ChangeRequest>,
+    /// Set for the tools of an MCP server.
+    pub mcp_server: Option<String>,
 }
 
 pub struct Session {
@@ -266,6 +268,8 @@ pub struct Session {
     pub task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Git repositories the user refused since their last message.
     pub refused_repositories: Mutex<Vec<String>>,
+    /// MCP servers the user allowed in this session, until the peer restarts.
+    pub allowed_mcp: Mutex<HashSet<String>>,
     path: PathBuf,
 }
 
@@ -280,6 +284,7 @@ impl Session {
             approvals: Mutex::new(HashMap::new()),
             task: Mutex::new(None),
             refused_repositories: Mutex::default(),
+            allowed_mcp: Mutex::default(),
             runtime: Mutex::new(None),
         }
     }
@@ -453,27 +458,6 @@ pub fn repair_tool_messages(messages: &mut Vec<Value>) {
     }
 }
 
-/// Shrink old tool outputs when the transcript gets large (keeps the last `keep_recent` messages).
-pub fn compact_messages(messages: &mut [Value], max_chars: usize, keep_recent: usize) {
-    let total: usize = messages
-        .iter()
-        .map(|m| m.get("content").and_then(|c| c.as_str()).map(|s| s.len()).unwrap_or(0))
-        .sum();
-    if total <= max_chars {
-        return;
-    }
-    let cutoff = messages.len().saturating_sub(keep_recent);
-    for m in messages.iter_mut().take(cutoff) {
-        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
-            let long = m.get("content").and_then(|c| c.as_str()).map(|s| s.len() > 400).unwrap_or(false);
-            if long {
-                let head: String = m["content"].as_str().unwrap_or("").chars().take(300).collect();
-                m["content"] = Value::String(format!("{head}\n… [older tool output omitted]"));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,18 +475,6 @@ mod tests {
         assert_eq!(msgs.len(), 5);
         assert_eq!(msgs[3]["tool_call_id"], "b");
         assert_eq!(msgs[4]["role"], "user");
-    }
-
-    #[test]
-    fn compaction_keeps_recent() {
-        let big = "x".repeat(1000);
-        let mut msgs = vec![
-            json!({"role":"tool","tool_call_id":"a","content":big.clone()}),
-            json!({"role":"tool","tool_call_id":"b","content":big.clone()}),
-        ];
-        compact_messages(&mut msgs, 500, 1);
-        assert!(msgs[0]["content"].as_str().unwrap().len() < 400);
-        assert_eq!(msgs[1]["content"].as_str().unwrap().len(), 1000);
     }
 
     #[test]

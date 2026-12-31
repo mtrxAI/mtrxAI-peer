@@ -215,7 +215,7 @@ impl AgentHarness {
         let (id, name, args) = (format!("{call_id}-git"), "git_access", json!({"repositories": repositories}));
         let call = EventKind::ToolCall { call_id: id.clone(), name: name.into(), arguments: args.clone() };
         session.emit_in(task_id, call).await;
-        let approved = self.wait_for_approval(session, &id, name, &args, task_id, Some(change)).await.approved;
+        let approved = self.wait_for_approval(session, &id, name, &args, task_id, Some(change), None).await.approved;
         let mut names = repositories.join(", ");
         let result = if approved {
             let mut cfg = self.config.read().await.clone();

@@ -250,9 +250,15 @@ export interface TransactionStats {
 }
 
 export interface ChatModel { name: string; location?: 'local' | 'remote' | string; source_label?: string; source_kind?: string; vision?: boolean; }
-export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; searches?: ChatSearch[]; }
+export interface ChatMessage { role: 'user' | 'assistant' | 'system' | string; content: string; attachments?: ChatAttachment[]; searches?: ChatSearch[]; tools?: ChatToolUse[]; }
 /** An internet search made for a reply; without `sources` and `error` it is still running. */
 export interface ChatSearch { query: string; sources?: { title: string; url: string }[]; error?: string; }
+/** A tool of an MCP server used for a reply; without `output`, `error` and `declined` it is not over. */
+export interface ChatToolUse {
+  server: string; tool: string; arguments?: unknown; output?: string; error?: string; declined?: boolean;
+  /** Id to answer with, while it waits for the user. Not saved. */
+  approval?: string;
+}
 export interface ChatSessionSummary { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; message_count: number; }
 export interface ChatSession { id: string; title: string; model: string; created_at_unix: number; updated_at_unix: number; messages: ChatMessage[]; }
 
