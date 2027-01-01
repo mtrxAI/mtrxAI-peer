@@ -143,9 +143,10 @@ pub fn apply(cfg: &mut AgentHarnessConfig, u: ConfigUpdate) -> Result<(), String
     if let Some(roots) = u.allowed_mount_roots {
         let mut clean = Vec::new();
         for r in roots.into_iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) {
-            let p = std::path::Path::new(&r);
+            let native = super::mounts::native_path(&r);
+            let p = std::path::Path::new(&native);
             if !p.is_absolute() {
-                return Err(format!("mount root '{r}' must be an absolute path"));
+                return Err(super::mounts::not_absolute(&r));
             }
             let canon = std::fs::canonicalize(p)
                 .map_err(|e| format!("mount root '{r}' is not accessible: {e}"))?;

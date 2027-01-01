@@ -101,3 +101,6 @@ jobs:
       - name: Find Docker Desktop on Windows
         if: runner.os == 'Windows'
         run: cargo test -p peer --lib -- agent_harness::runtime
+      - name: Folder paths on Windows
+        if: runner.os == 'Windows'
+        run: cargo test -p peer --lib -- agent_harness::mounts
