@@ -725,11 +725,12 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
-          # repository_dispatch always checks out infra's default branch. main's
-          # fetch script does not download attestation-android-aarch64, so the APK
-          # allowlist row is never posted. workflow_dispatch on version/<semver>
-          # checks out the branch that includes the Android artifact.
+          # Use infra's branch for this version when there is one, otherwise main:
+          # a new version number must not need an infra branch first.
           INFRA_REF="version/${VERSION}"
+          if ! gh api "repos/${{ github.repository_owner }}/mtrxAI-infra/branches/${INFRA_REF}" >/dev/null 2>&1; then
+            INFRA_REF=main
+          fi
           gh api --method POST \
             "repos/${{ github.repository_owner }}/mtrxAI-infra/actions/workflows/publish-allowlist.yml/dispatches" \
             -f "ref=${INFRA_REF}" \
