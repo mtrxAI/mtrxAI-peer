@@ -1,4 +1,4 @@
-//! Git with the user's own access, for commands confined on this computer.
+//! Git with the user's own access, for commands confined on this computer or in a container.
 //!
 //! A confined command has neither the user's SSH keys nor saved passwords. Git still runs in there,
 //! but its conversations with servers pass through this module (see [`agent_sandbox::git`]), which
@@ -8,11 +8,14 @@
 //! Signing in is limited to repositories the user approved (`git_repositories`). The first command
 //! that needs another one fails with an explanation; the user is asked once it has ended.
 //!
+//! In a container the conversations arrive from `git_container.py`, which runs there during the
+//! command and is connected through its stdin and stdout.
+//!
 //! Nothing here runs Git inside a folder the agent can change with more than `git config --list`:
 //! a repository's own configuration can name programs to run.
 
 use super::runtime::{self, find_program};
-use super::sandbox::{Backend, SandboxSpec};
+use super::sandbox::{self, Backend, SandboxSpec};
 use super::self_config::{ChangeRequest, WARN_GIT};
 use super::session::{EventKind, Session};
 use super::tools::{self, ToolOutcome};
@@ -27,7 +30,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::mpsc;
 
 /// The user's Git settings that confined commands get. Others may hold credentials or name
 /// programs that cannot run there.
@@ -41,6 +46,8 @@ const SETTINGS: &[&str] = &[
 const SERVICES: &[&str] = &["git-upload-pack", "git-receive-pack"];
 /// Conversations one command may have at the same time.
 const MAX_STREAMS: usize = 32;
+/// Program for the container's side.
+const CONTAINER_SIDE: &str = include_str!("git_container.py");
 const DOWN_HEADERS: &[&str] = &["content-type", "content-encoding", "cache-control"];
 
 /// `host/owner/name`, how repositories are written in the settings.
@@ -107,11 +114,31 @@ pub struct GitAccess {
     task: tokio::task::JoinHandle<()>,
     /// Folder of the Git to use when the computer has none.
     git_dir: Option<PathBuf>,
+    container: Option<Container>,
+}
+
+/// The container's side: it ends when its stdin closes.
+struct Container {
+    child: Option<Child>,
+    ready: Ready,
+}
+
+/// Files in the container, as announced by its side.
+#[derive(serde::Deserialize)]
+struct Ready {
+    config: String,
+    ssh: String,
 }
 
 impl Drop for GitAccess {
     fn drop(&mut self) {
         self.task.abort();
+        if let Some(mut child) = self.container.as_mut().and_then(|c| c.child.take()) {
+            // Killing the container program at once could leave the other side running.
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move { tokio::time::timeout(Duration::from_secs(10), child.wait()).await.is_ok() });
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -169,7 +196,8 @@ async fn find_git(wanted: bool) -> Result<Option<(PathBuf, Option<PathBuf>)>, St
 }
 
 impl AgentHarness {
-    /// Run a shell command. A confined one gets [`GitAccess`], and the user is asked about the
+    /// Run a shell command. A confined one, or one in a container with network access that mentions
+    /// Git, gets [`GitAccess`], and the user is asked about the
     /// repositories it lacked, even in sessions that run without asking.
     pub(super) async fn run_bash(
         &self,
@@ -180,19 +208,26 @@ impl AgentHarness {
         timeout_secs: u64,
         task_id: Option<&str>,
     ) -> ToolOutcome {
-        if spec.confine.is_none() {
+        let wanted = args.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("git"));
+        let container = !spec.is_host();
+        // Passing the conversations on would open a way out of a container without network.
+        if if container { !wanted || spec.network == "none" } else { spec.confine.is_none() } {
             return tools::execute(spec, "bash", args, timeout_secs).await;
         }
         let allowed = self.config.read().await.git_repositories.clone();
         let refused = session.refused_repositories.lock().await.clone();
-        let wanted = args.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("git"));
         let mut spec = spec.clone();
         let mut note = String::new();
-        let access = GitAccess::start(allowed, refused, &spec.workdir, wanted).await;
+        let access = if container {
+            GitAccess::start_in_container(allowed, refused, &spec).await
+        } else {
+            GitAccess::start(allowed, refused, &spec.workdir, wanted).await
+        };
         let access = access.and_then(|a| a.map(|a| a.open(&mut spec).map(|_| a)).transpose()).unwrap_or_else(|e| {
             tracing::warn!("agent git access: {e}");
             if wanted {
-                note = format!("\n[git cannot reach servers: {e}]");
+                let what = if container { "git runs without the user's access" } else { "git cannot reach servers" };
+                note = format!("\n[{what}: {e}]");
             }
             None
         });
@@ -246,13 +281,7 @@ impl GitAccess {
             return Ok(None);
         };
         let fail = |e: std::io::Error| format!("git access could not be prepared: {e}");
-        let root = super::config::data_dir().join("agent_git");
-        let dir = root.join(uuid::Uuid::new_v4().to_string());
-        let (up, down) = (dir.join("up"), dir.join("down"));
-        std::fs::create_dir_all(&up).map_err(fail)?;
-        std::fs::create_dir_all(down.join("bin")).map_err(fail)?;
-        let dir = PathBuf::from(runtime::plain_path(&std::fs::canonicalize(&dir).map_err(fail)?.to_string_lossy()));
-        let (up, down) = (dir.join("up"), dir.join("down"));
+        let (dir, up, down) = folders()?;
 
         let mut settings = user_settings(&git, workdir).await;
         let mut set = |k: &str, v: &str| settings.push((k.to_string(), v.to_string()));
@@ -275,16 +304,52 @@ impl GitAccess {
             std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).map_err(fail)?;
         }
 
-        let http = super::vision::fetch::client(|b| {
-            b.redirect(reqwest::redirect::Policy::none()).no_gzip().no_brotli().no_deflate().https_only(true)
-        })?;
-        let broker = Arc::new(Broker { up, down, allowed, refused, git, http, state: Mutex::default(), asking: tokio::sync::Mutex::new(()) });
+        let broker = Broker::new(up, down, allowed, refused, git)?;
         let task = tokio::spawn(broker.clone().run());
-        Ok(Some(Self { dir, broker, task, git_dir }))
+        Ok(Some(Self { dir, broker, task, git_dir, container: None }))
+    }
+
+    /// The same for one command in the running container of `spec`.
+    pub async fn start_in_container(allowed: Vec<String>, refused: Vec<String>, spec: &SandboxSpec) -> Result<Option<Self>, String> {
+        // Git on this computer knows the sign-ins for HTTPS.
+        let Some((git, git_dir)) = find_git(true).await? else {
+            return Err("Git is not installed on this computer".into());
+        };
+        let mut cmd = sandbox::exec_command(spec, &["python3", "-c", CONTAINER_SIDE], true, &[])?;
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| format!("the container program could not start: {e}"))?;
+        let (to, from) = (child.stdin.take().ok_or("no input")?, child.stdout.take().ok_or("no output")?);
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        let mut limited = (&mut from).take(4096);
+        let read = tokio::time::timeout(Duration::from_secs(20), limited.read_until(b'\n', &mut line)).await;
+        let ready = read.ok().and_then(Result::ok).and_then(|_| serde_json::from_slice::<Ready>(&line).ok());
+        let ready = ready.ok_or("the container's side did not start; its image needs python3")?;
+
+        let (dir, up, down) = folders()?;
+        let broker = match Broker::new(up, down, allowed, refused, git) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        let task = tokio::spawn(broker.clone().run_piped(from, to));
+        Ok(Some(Self { dir, broker, task, git_dir, container: Some(Container { child: Some(child), ready }) }))
     }
 
     /// Give a command that runs with `spec` this access.
     pub fn open(&self, spec: &mut SandboxSpec) -> Result<(), String> {
+        if let Some(Container { ready, .. }) = &self.container {
+            spec.env.extend([
+                ("GIT_CONFIG_NOSYSTEM".into(), "0".into()),
+                ("GIT_CONFIG_SYSTEM".into(), ready.config.clone()),
+                ("GIT_SSH_COMMAND".into(), format!("python3 {}", sandbox::shell_quote(&ready.ssh))),
+                ("GIT_SSH_VARIANT".into(), "ssh".into()),
+                ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+            ]);
+            return Ok(());
+        }
         let (Some(policy), Backend::Host(shell)) = (spec.confine.as_mut(), &mut spec.backend) else {
             return Ok(());
         };
@@ -314,6 +379,17 @@ impl GitAccess {
     }
 }
 
+/// New folders for one command: all of it, `up` and `down`.
+fn folders() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let fail = |e: std::io::Error| format!("git access could not be prepared: {e}");
+    let dir = super::config::data_dir().join("agent_git").join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(dir.join("up")).map_err(fail)?;
+    std::fs::create_dir_all(dir.join("down").join("bin")).map_err(fail)?;
+    let dir = PathBuf::from(runtime::plain_path(&std::fs::canonicalize(&dir).map_err(fail)?.to_string_lossy()));
+    let (up, down) = (dir.join("up"), dir.join("down"));
+    Ok((dir, up, down))
+}
+
 static HELPER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Program that acts as Git's helper, when it is not this one (tests).
@@ -334,31 +410,57 @@ fn program() -> Result<String, String> {
     Ok(super::sandbox::shell_quote(&if cfg!(windows) { p.replace('\\', "/") } else { p.to_string() }))
 }
 
+/// The container side's stdin, shared by all streams.
+type Pipe = Arc<tokio::sync::Mutex<ChildStdin>>;
+
 /// The peer's end of one stream.
-struct Conversation {
-    broker: Arc<Broker>,
-    id: String,
-    sent: u64,
+enum Conversation {
+    Files { broker: Arc<Broker>, id: String, sent: u64 },
+    Piped { to: Pipe, id: u32 },
+}
+
+/// A frame from a container: stream, tag and data. `None` at the end, or when it is not a frame.
+async fn read_piped(from: &mut BufReader<ChildStdout>) -> Option<(u32, u8, Vec<u8>)> {
+    let (id, tag, len) = (from.read_u32().await.ok()?, from.read_u8().await.ok()?, from.read_u32().await.ok()? as usize);
+    if len > tunnel::MAX_DATA {
+        return None;
+    }
+    let mut data = vec![0; len];
+    from.read_exact(&mut data).await.ok()?;
+    Some((id, tag, data))
 }
 
 impl Conversation {
     async fn send(&mut self, tag: u8, data: &[u8]) -> Result<(), String> {
-        let ack = ack_path(&self.broker.up, &self.id);
+        let (broker, id, sent) = match self {
+            Self::Files { broker, id, sent } => (broker, id, sent),
+            Self::Piped { to, id } => {
+                let mut frame = Vec::with_capacity(data.len() + 9);
+                frame.extend(id.to_be_bytes());
+                frame.push(tag);
+                frame.extend((data.len() as u32).to_be_bytes());
+                frame.extend(data);
+                let mut to = to.lock().await;
+                to.write_all(&frame).await.map_err(|e| e.to_string())?;
+                return to.flush().await.map_err(|e| e.to_string());
+            }
+        };
+        let ack = ack_path(&broker.up, id);
         let mut wait = Wait::default();
-        while self.sent >= WINDOW {
+        while *sent >= WINDOW {
             let read = read_frame(&ack).map_err(|e| e.to_string())?;
             let read = read.and_then(|(_, d)| String::from_utf8_lossy(&d).parse::<u64>().ok()).unwrap_or(0);
-            if self.sent - read.min(self.sent) < WINDOW {
+            if *sent - read.min(*sent) < WINDOW {
                 break;
             }
             tokio::time::sleep(wait.next()).await;
         }
-        write_frame(&frame_path(&self.broker.down, &self.id, self.sent), tag, data).map_err(|e| e.to_string())?;
-        if self.sent >= 2 * WINDOW {
+        write_frame(&frame_path(&broker.down, id, *sent), tag, data).map_err(|e| e.to_string())?;
+        if *sent >= 2 * WINDOW {
             // Read long ago.
-            let _ = std::fs::remove_file(frame_path(&self.broker.down, &self.id, self.sent - 2 * WINDOW));
+            let _ = std::fs::remove_file(frame_path(&broker.down, id, *sent - 2 * WINDOW));
         }
-        self.sent += 1;
+        *sent += 1;
         Ok(())
     }
 
@@ -385,10 +487,13 @@ impl Conversation {
 
 /// What the command sends on one stream.
 struct Incoming {
-    up: PathBuf,
-    id: String,
-    read: u64,
+    from: Source,
     ended: bool,
+}
+
+enum Source {
+    Files { up: PathBuf, id: String, read: u64 },
+    Piped(mpsc::Receiver<(u8, Vec<u8>)>),
 }
 
 impl Incoming {
@@ -396,12 +501,20 @@ impl Incoming {
         if self.ended {
             return Ok(None);
         }
-        let path = frame_path(&self.up, &self.id, self.read);
+        let (up, id, read) = match &mut self.from {
+            Source::Files { up, id, read } => (up, id, read),
+            Source::Piped(frames) => {
+                let (tag, data) = frames.recv().await.ok_or("the container's side ended")?;
+                self.ended = tag != tunnel::DATA;
+                return Ok((!self.ended).then_some(data));
+            }
+        };
+        let path = frame_path(up, id, *read);
         let mut wait = Wait::default();
         loop {
             if let Some((tag, data)) = read_frame(&path).map_err(|e| e.to_string())? {
                 let _ = std::fs::remove_file(&path);
-                self.read += 1;
+                *read += 1;
                 self.ended = tag != tunnel::DATA;
                 return Ok((!self.ended).then_some(data));
             }
@@ -463,6 +576,44 @@ fn http_repository<'a>(method: &str, path: &'a str) -> Option<&'a str> {
 }
 
 impl Broker {
+    fn new(up: PathBuf, down: PathBuf, allowed: Vec<String>, refused: Vec<String>, git: PathBuf) -> Result<Arc<Self>, String> {
+        let http = super::vision::fetch::client(|b| {
+            b.redirect(reqwest::redirect::Policy::none()).no_gzip().no_brotli().no_deflate().https_only(true)
+        })?;
+        Ok(Arc::new(Self { up, down, allowed, refused, git, http, state: Mutex::default(), asking: tokio::sync::Mutex::new(()) }))
+    }
+
+    /// Serve a container's requests until its side ends or the task is aborted.
+    async fn run_piped(self: Arc<Self>, mut from: BufReader<ChildStdout>, to: ChildStdin) {
+        let to: Pipe = Arc::new(tokio::sync::Mutex::new(to));
+        let mut open: HashMap<u32, mpsc::Sender<(u8, Vec<u8>)>> = HashMap::new();
+        let mut streams = tokio::task::JoinSet::new();
+        while let Some((id, tag, data)) = read_piped(&mut from).await {
+            if tag != tunnel::OPEN {
+                // Fails when nobody needs the rest.
+                let gone = match open.get(&id) {
+                    Some(s) => s.send((tag, data)).await.is_err() || tag != tunnel::DATA,
+                    None => false,
+                };
+                if gone {
+                    open.remove(&id);
+                }
+                continue;
+            }
+            while streams.try_join_next().is_some() {}
+            let mut out = Conversation::Piped { to: to.clone(), id };
+            if streams.len() >= MAX_STREAMS {
+                let _ = out.message("too many git connections at the same time").await;
+                let _ = out.exit(1).await;
+                continue;
+            }
+            let (sender, frames) = mpsc::channel(WINDOW as usize);
+            open.insert(id, sender);
+            let input = Incoming { from: Source::Piped(frames), ended: false };
+            streams.spawn(self.clone().answer(serde_json::from_slice(&data).ok(), out, input));
+        }
+    }
+
     /// Serve the command's requests until the task is aborted.
     async fn run(self: Arc<Self>) {
         let mut seen = HashSet::new();
@@ -486,9 +637,13 @@ impl Broker {
         let first = frame_path(&self.up, &id, 0);
         let request = read_frame(&first).ok().flatten().filter(|(t, _)| *t == tunnel::OPEN);
         let _ = std::fs::remove_file(&first);
-        let mut out = Conversation { broker: self.clone(), id: id.clone(), sent: 0 };
-        let input = Incoming { up: self.up.clone(), id, read: 1, ended: false };
-        let r = match request.and_then(|(_, d)| serde_json::from_slice::<Request>(&d).ok()) {
+        let out = Conversation::Files { broker: self.clone(), id: id.clone(), sent: 0 };
+        let input = Incoming { from: Source::Files { up: self.up.clone(), id, read: 1 }, ended: false };
+        self.answer(request.and_then(|(_, d)| serde_json::from_slice(&d).ok()), out, input).await
+    }
+
+    async fn answer(self: Arc<Self>, request: Option<Request>, mut out: Conversation, input: Incoming) {
+        let r = match request {
             Some(Request::Ssh { destination, port, command, protocol }) => {
                 self.ssh(&mut out, input, &destination, port, &command, protocol).await
             }

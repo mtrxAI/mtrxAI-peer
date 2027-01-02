@@ -50,7 +50,7 @@ pub struct SandboxSpec {
     /// Host sessions: what commands may use. `None` when the protection is off or, on phones,
     /// does not exist.
     pub confine: Option<agent_sandbox::Policy>,
-    /// Host sessions: variables added to every command.
+    /// Variables added to every command.
     pub env: Vec<(String, String)>,
 }
 
@@ -480,7 +480,7 @@ pub fn exec_command(spec: &SandboxSpec, argv: &[&str], interactive: bool, env: &
                 cmd.arg("-i");
             }
             cmd.args(["-w", &spec.workdir]);
-            for (k, v) in env {
+            for (k, v) in spec.env.iter().chain(env) {
                 cmd.arg("-e").arg(format!("{k}={v}"));
             }
             cmd.arg(&spec.container_name);

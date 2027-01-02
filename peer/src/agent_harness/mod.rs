@@ -835,7 +835,13 @@ Never touch credentials, SSH keys or system settings, and do not install softwar
 Your tools execute inside an isolated container (image `{image}`, network `{net}`).\n\
 Working directory: {wd}\nMounted host folders:\n{mounts}\
 Changes outside mounted read-write folders are lost when the sandbox is deleted; read-only mounts cannot be changed.\n\
-{shared}{approval}\n{common}",
+{git}{shared}{approval}\n{common}",
+                git = if meta.network == "none" {
+                    ""
+                } else {
+                    "Git works also with private repositories, over HTTPS and SSH: the peer signs in for you, without showing you any key or password, \
+while a command that contains the word `git` runs. The first time a repository needs it, the command fails and the user is asked; then run it again.\n"
+                },
                 shared = if shared {
                     "The user's other sessions of this project work in this same container: their files, installed tools and running programs \
 are here too. Do not stop programs or delete files that you did not create unless the user asks.\n"

@@ -196,7 +196,11 @@ apply too. Code: `agent_harness/git_access.rs`, `peer/agent-sandbox/src/git.rs`.
 - Only Git's own fetch and push pass. `gh`, private Git LFS files, and signed commits do not work in a
   confined session.
 - On a Windows computer without Git, the peer downloads MinGit on first use (checksum verified).
-- Container sessions do not have this: Git there has no access to private repositories.
+- Container sessions have this too, with the same approvals. A small program runs in the container during a
+  command that mentions `git` and passes Git's conversations to the peer (`agent_harness/git_container.py`).
+  The image needs Python 3 and Git 2.32 or later, as the default one has. Sign-ins and SSH keys set up inside
+  the container are not used by these commands, your name and email are not passed on, and sessions with network
+  `none` stay without access. Git must be installed on the computer (on Windows it is downloaded if missing).
 
 Where the system cannot confine commands, host sessions **do not start** and the message says why. The
 choices are a container, or switching the protection off, which gives agents everything the user can
