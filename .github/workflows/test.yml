@@ -151,6 +151,7 @@ jobs:
           - llm_registry
           - llm_server_integrations
           - managed_cell
+          - model_settings
           - network_controls
           - network_models
           - network_tasks
