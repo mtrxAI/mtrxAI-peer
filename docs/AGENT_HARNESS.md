@@ -382,6 +382,15 @@ profile, and the conversation goes on with it. Also from a paired phone.
   `{"multi_model": "<profile id>"}` (`model` is then its optional fallback). A model that is not
   available is refused. Peers that support it report `switch_model: true` in `/api/client/agent/info`.
 
+## Stopping an agent
+
+While the agent works, **Stop** is next to the message box (`POST /api/client/agent/sessions/{id}/cancel`).
+It drops the request to the model and ends the command under way with everything that command started:
+first they are asked to end, two seconds later they are killed. Programs that earlier commands left
+running, such as a web server, go on. What was done until then stays, and a new message continues the
+conversation. When the model runs on another peer of a cluster or swarm, that peer may still complete the
+answer it was writing.
+
 ## Multi-model mode
 
 A session can run with a **multi-model profile** instead of a single model (Agents → New
@@ -559,6 +568,7 @@ for object detection, OCR and image questions, or to private networks the user a
   `cargo test -p peer-tests --test agent_host_protection` through the peer (Linux)
 - Agents changing their configuration, on the host and in Docker when available:
   `cargo test -p peer-tests --test agent_self_config`
+- Stopping an agent: `cargo test -p peer-tests --test agent_stop` (containers too where Docker is there)
 - Changing the model of a session: `cargo test -p peer-tests --test agent_switch_model`
 - Attached files, on the host and in Docker when available: `cargo test -p peer-tests --test agent_uploads`
 - User preferences and memory, on the host and in Docker when available: `cargo test -p peer-tests --test agent_preferences`

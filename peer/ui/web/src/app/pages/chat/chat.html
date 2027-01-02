@@ -84,6 +84,8 @@
                   @if (last && chat.streaming() && !m.content && waiting(m)) {
                   } @else if (last && chat.streaming() && !m.content) {
                     <div class="typing"><span></span><span></span><span></span></div>
+                  } @else if (!m.content) {
+                    <div class="small muted">No reply.</div>
                   } @else {
                     <div class="md" [innerHTML]="m.content | md"></div>
                     @if (!(last && chat.streaming())) {
@@ -121,7 +123,7 @@
           <button mat-icon-button (click)="dictate()" [disabled]="!chat.model() || voice.transcribing()" [class.error-text]="voice.recording()"
             [matTooltip]="voice.recording() ? 'Stop' : 'Dictate'" [attr.aria-label]="voice.recording() ? 'Stop recording' : 'Dictate'"><mat-icon [svgIcon]="voice.recording() ? 'stop_circle' : 'mic'" /></button>
           @if (chat.streaming()) {
-            <button mat-mini-fab (click)="chat.stop()" matTooltip="Stop" aria-label="Stop"><mat-icon svgIcon="stop" /></button>
+            <app-stop-button (stop)="chat.stop()" />
           } @else {
             <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !chat.files().length) || !chat.model() || reading() || !!chat.filesProblem()" matTooltip="Send" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
           }

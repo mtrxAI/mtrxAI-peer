@@ -58,7 +58,7 @@ export interface PlanNode {
 export interface ChangeRequest { title: string; changes: { label: string; from?: string; to?: string }[]; warnings?: string[]; /** Beyond what a paired device may approve without its PIN. */ owner_only?: boolean; }
 export interface Item {
   key: string; kind: 'user' | 'assistant' | 'error' | 'tool' | 'note'; text?: string; voice?: boolean; files?: { name: string; size?: number }[]; task_id?: string | null;
-  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
+  call_id?: string; name?: string; args?: Record<string, any>; output?: string | null; ok?: boolean | null; pending?: boolean; stopped?: boolean; approved?: boolean | null; open?: boolean; change?: ChangeRequest | null; challenge?: string; by_device?: string; pin?: string;
 }
 export interface Schedule {
   id: string; name: string; prompt: string; enabled: boolean; schedule: { kind: string; at?: number; every_minutes?: number; time?: string; days?: number[] };
@@ -347,7 +347,10 @@ export class AgentsState {
         if (ev.model) items.push({ key: 'e' + ev.seq, kind: 'note', text: 'Model changed to ' + ev.model });
         if (live) void this.reloadCurrent();
         break;
-      case 'error': items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
+      case 'error':
+        // Calls without a result when the run ended never get one.
+        if (!ev.task_id) items.forEach((it) => { if (it.kind === 'tool' && it.ok === null) it.stopped = true; });
+        items.push({ key: 'e' + ev.seq, kind: 'error', text: ev.message, task_id: ev.task_id || null }); break;
       case 'todos': this.todos.set(ev.todos ?? []); break;
       case 'context':
         this.ctx.set(ev);

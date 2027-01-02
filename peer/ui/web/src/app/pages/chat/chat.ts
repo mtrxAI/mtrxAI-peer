@@ -11,6 +11,7 @@ import { ChatState } from './chat.state';
 import { ModelPicker } from './model-picker';
 import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
+import { StopButton } from '../../shared/stop-button';
 import { readForChat } from '../../core/files';
 import { VoiceRecorder } from '../../core/voice';
 import { EmptyState } from '../../shared/empty-state';
@@ -21,7 +22,7 @@ import { formatRelative } from '../../core/format';
 
 @Component({
   selector: 'app-chat',
-  imports: [FormsModule, MatButtonModule, MatIconModule, MatTooltipModule, MatProgressBarModule, ModelPicker, MarkdownPipe, EmptyState, AttachButton, FileChips, FileDrop],
+  imports: [FormsModule, MatButtonModule, MatIconModule, MatTooltipModule, MatProgressBarModule, ModelPicker, MarkdownPipe, EmptyState, AttachButton, StopButton, FileChips, FileDrop],
   templateUrl: './chat.html',
   styleUrl: './chat.scss',
 })

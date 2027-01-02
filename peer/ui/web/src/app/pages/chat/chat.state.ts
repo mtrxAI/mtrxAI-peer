@@ -278,8 +278,11 @@ export class ChatState {
         tools[open] = { ...tools[open], approval: undefined, error: 'Stopped' };
         showTools();
       }
-      this.streaming.set(false);
-      this.abort = null;
+      // After a stop another reply may already be under way.
+      if (this.abort === abort) {
+        this.streaming.set(false);
+        this.abort = null;
+      }
       await this.persist();
     }
   }
