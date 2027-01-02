@@ -1080,10 +1080,11 @@ fn plan_add_folder(
 fn plan_remove_folder(mut meta: SessionMeta, args: &Value) -> Result<Plan, String> {
     let path = expand_home(required(args, "path")?);
     let wanted = path.trim_end_matches('/');
+    let native = mounts::native_path(wanted);
     let i = meta
         .mounts
         .iter()
-        .position(|m| m.host == wanted || m.container == wanted)
+        .position(|m| m.host == native || m.container == wanted)
         .ok_or_else(|| {
             let have: Vec<String> = meta.mounts.iter().map(folder_label).collect();
             format!("'{path}' is not one of this session's folders: {}", have.join(", "))

@@ -226,6 +226,36 @@ pub(super) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A folder of this computer as typed by the user. On Windows people also copy paths from a WSL or
+/// Git Bash terminal, which name the drives differently.
+pub(super) fn native_path(p: &str) -> String {
+    let p = p.trim();
+    if cfg!(windows) {
+        windows_drive_path(p).unwrap_or_else(|| p.to_string())
+    } else {
+        p.to_string()
+    }
+}
+
+/// `/mnt/c/src` (WSL) and `/c/src` (Git Bash) → `C:\src`. `None` for anything else.
+fn windows_drive_path(p: &str) -> Option<String> {
+    let rest = p.strip_prefix("/mnt/").or_else(|| p.strip_prefix('/'))?;
+    let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let &[letter] = drive.as_bytes() else { return None };
+    letter
+        .is_ascii_alphabetic()
+        .then(|| format!("{}:\\{}", letter.to_ascii_uppercase() as char, rest.replace('/', "\\")))
+}
+
+/// Why `host` (not absolute for this system) cannot be used.
+pub(super) fn not_absolute(host: &str) -> String {
+    if cfg!(windows) && host.starts_with('/') {
+        format!("'{host}' is a Linux path, which Windows cannot open: write it as C:\\folder, or \\\\wsl.localhost\\<distribution>\\folder for a folder inside WSL")
+    } else {
+        format!("host path '{host}' must be absolute")
+    }
+}
+
 /// Policy inputs for [`validate_mounts`].
 pub struct MountPolicy<'a> {
     pub allowed_roots: &'a [String],
@@ -311,10 +341,10 @@ pub fn validate_mounts(
         let raw = req.to_raw(&default_container)?;
         let host_path = match policy.workspace {
             Some(w) => workspace_folder(w, &raw.host)?,
-            None => PathBuf::from(&raw.host),
+            None => PathBuf::from(native_path(&raw.host)),
         };
         if !host_path.is_absolute() {
-            return Err(format!("host path '{}' must be absolute", raw.host));
+            return Err(not_absolute(&raw.host));
         }
         let canonical = std::fs::canonicalize(&host_path)
             .map_err(|e| format!("host path '{}' is not accessible: {e}", raw.host))?;
@@ -377,6 +407,44 @@ mod tests {
         assert_eq!(win.mode, MountMode::Ro);
         assert!(parse_mount_spec("/data:/data:rx").is_err());
         assert!(parse_mount_spec("relative").is_err());
+    }
+
+    #[test]
+    fn wsl_and_git_bash_paths_name_windows_drives() {
+        for (typed, path) in [
+            ("/mnt/c/GIT/hyDBrid", r"C:\GIT\hyDBrid"),
+            ("/mnt/D/a b/", r"D:\a b\"),
+            ("/c/GIT/app", r"C:\GIT\app"),
+            ("/mnt/c", r"C:\"),
+        ] {
+            assert_eq!(windows_drive_path(typed).as_deref(), Some(path), "{typed}");
+        }
+        for other in ["/mnt/data/x", "/mnt", "/mnt/", "/", "/home/me", "c/x", r"C:\x", "/mnt//x", "/mnt/é/x"] {
+            assert_eq!(windows_drive_path(other), None, "{other}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_paths_stay_as_typed() {
+        assert_eq!(native_path("/mnt/c/GIT"), "/mnt/c/GIT");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mounts_folders_typed_the_wsl_way() {
+        let base = std::env::temp_dir().join(format!("mtrxai-wsl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let plain = base.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = plain.split_once(":/").unwrap();
+        let p = MountPolicy { allowed_roots: &[], remote: false, workspace: None };
+        let mount = |h: String| validate_mounts(&[MountRequest::Spec(h)], &p);
+        let want = mount(base.to_string_lossy().to_string()).unwrap();
+        let wsl = format!("/mnt/{}/{rest}", drive.to_lowercase());
+        assert_eq!(mount(wsl.clone()).unwrap(), want);
+        assert_eq!(mount(format!("{wsl}:/workspace")).unwrap(), want);
+        assert!(mount("/home/me/app".into()).unwrap_err().contains("Linux path"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -476,7 +544,7 @@ mod tests {
         let mount = |h: String| validate_mounts(&[MountRequest::Spec(h)], &p);
 
         let m = mount("my-app".into()).unwrap();
-        assert_eq!(Path::new(&m[0].host), root.join("my-app"));
+        assert_eq!(m[0].host, crate::agent_harness::runtime::plain_path(&root.join("my-app").to_string_lossy()));
         assert!(root.join("my-app").is_dir());
         assert!(mount(root.join("a/b").to_string_lossy().to_string()).is_ok());
         assert!(mount(root.to_string_lossy().to_string()).is_ok());

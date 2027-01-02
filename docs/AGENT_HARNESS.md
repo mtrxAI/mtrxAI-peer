@@ -245,6 +245,9 @@ Mounts use the standard Docker `-v` form: `host:container[:ro|rw]` (`ro,z` optio
 Windows drive letters supported), or an object `{host, container, mode}`. Mounted with
 `--mount type=bind,...[,readonly]`.
 
+On Windows, paths copied from a WSL or Git Bash terminal work too: `/mnt/c/src` and `/c/src` stand for
+`C:\src`. A folder inside WSL itself is `\\wsl.localhost\<distribution>\...`.
+
 Refused: the Docker socket, `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `~/.ssh`, `~/.gnupg`,
 `~/.aws`, `~/.docker`, `~/.kube` and similar credential folders, the peer's own config and
 session files, reserved container paths (`/`, `/etc`, `/usr`, `/tmp`, ...) and duplicate

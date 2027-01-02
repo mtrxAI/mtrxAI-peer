@@ -282,7 +282,7 @@ async fn get_browse(State(state): State<ProxyState>, Query(q): Query<BrowseQuery
     let Some(path) = q.path.filter(|p| !p.trim().is_empty()) else {
         return Ok(Json(json!({"path": null, "roots": roots, "dirs": roots})));
     };
-    let canon = std::fs::canonicalize(&path).map_err(|e| bad(format!("{path}: {e}")))?;
+    let canon = std::fs::canonicalize(super::mounts::native_path(&path)).map_err(|e| bad(format!("{path}: {e}")))?;
     let inside = roots
         .iter()
         .filter_map(|r| std::fs::canonicalize(r).ok())

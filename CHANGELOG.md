@@ -68,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- On Windows, folders typed the WSL or Git Bash way (`/mnt/c/src`, `/c/src`) can be given to agents; they were refused with "host path must be absolute".
 - Voice with the address of an icell in Settings, Voice no longer fails with "invalid peer certificate: UnknownIssuer": voice servers on this computer or listed under LLM servers follow "Accept self-signed TLS on LLM servers", and an icell gets its access token and model by itself. Recordings are sent as WAV, which llama.cpp can read.
 - Vision models of an icell, such as Gemma 4, are recognized: LLM servers, Models, Chat and Camera mark them "vision", and the camera's automatic model choice finds them instead of saying that no model accepts images. LLM servers and Models also mark the vision models of custom servers.
 - **Projects on every device**: a project made on the computer now shows on the paired phone at once, with its settings and sessions, and the other way round. Before, each browser kept its own projects, so the phone listed those sessions under "Other sessions". Existing projects move to the peer the first time the dashboard is opened; update both devices. See [docs/AGENT_HARNESS.md](docs/AGENT_HARNESS.md#projects).
