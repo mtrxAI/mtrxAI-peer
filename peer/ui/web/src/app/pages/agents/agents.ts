@@ -30,6 +30,7 @@ import { ModelPicker } from '../chat/model-picker';
 import { PortsDialog, parsePort } from './ports-editor';
 import { MarkdownPipe } from '../../shared/markdown';
 import { AttachButton, FileChips, FileDrop } from '../../shared/attachments';
+import { StopButton } from '../../shared/stop-button';
 import { EmptyState } from '../../shared/empty-state';
 import { Pill } from '../../shared/pill';
 import { PageHeader } from '../../shared/page-header';
@@ -40,7 +41,7 @@ import { formatDateTime, Tone } from '../../core/format';
 @Component({
   selector: 'app-agents',
   imports: [FormsModule, RouterLink, MatTabsModule, MatButtonModule, MatIconModule, MatSelectModule, MatFormFieldModule, MatInputModule, MatCheckboxModule,
-    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, FileChips, FileDrop, ModelPicker],
+    MatSlideToggleModule, MatTooltipModule, MatProgressBarModule, MatCardModule, MatButtonToggleModule, MatMenuModule, MarkdownPipe, EmptyState, Pill, PageHeader, MountsEditor, KeepAwakeCard, KeepAwakeStrip, AttachButton, StopButton, FileChips, FileDrop, ModelPicker],
   templateUrl: './agents.html',
   styleUrl: './agents.scss',
 })
@@ -259,6 +260,13 @@ export class AgentsPage implements OnInit, OnDestroy {
     const t = this.input().trim();
     if ((!t && !this.state.files().length) || this.state.uploading()) return;
     if (await this.notify.run(() => this.state.send(t))) this.input.set('');
+  }
+
+  readonly stopping = signal(false);
+  async stop() {
+    this.stopping.set(true);
+    await this.notify.run(() => this.state.cancel());
+    this.stopping.set(false);
   }
 
   attach(files: File[]) { void this.notify.run(async () => this.state.addFiles(files)); }

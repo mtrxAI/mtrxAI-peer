@@ -649,6 +649,8 @@ use a container session or enable it in Agent settings on the desktop"
         let session = self.get(id).await.ok_or("session not found")?;
         if let Some(h) = session.task.lock().await.take() {
             h.abort();
+            // Until it is really over, it could still change the session after this.
+            let _ = h.await;
         }
         for (call_id, pending) in session.approvals.lock().await.drain() {
             let _ = pending.tx.send(Decision::default());

@@ -448,7 +448,7 @@ pub fn repair_tool_messages(messages: &mut Vec<Value>) {
                     serde_json::json!({
                         "role": "tool",
                         "tool_call_id": id,
-                        "content": "Tool call was cancelled before it ran."
+                        "content": "The user stopped this tool call. It may have run in part, or not at all."
                     }),
                 );
                 insert_at += 1;

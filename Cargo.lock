@@ -4824,6 +4824,7 @@ dependencies = [
  "hmac",
  "image",
  "include_dir",
+ "libc",
  "libp2p",
  "mtrxai-attestation",
  "mtrxai-auth",

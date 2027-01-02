@@ -68,6 +68,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calls over the device link with an encoded path (`%2e%2e`, `\`) could reach local routes outside the allowed list; they are refused.
 
 ### Fixed
+- **Stop in Chat and Agents**: while a reply or an agent is at work, a labelled Stop button takes the place of Send, also on the phone. In Agents it was at the top of the page.
+- Stopping an agent also ends the command it is running and everything that command started, on the computer and in containers. Before, a long command could go on after the stop. Programs left running by earlier commands stay.
 - On Windows, folders typed the WSL or Git Bash way (`/mnt/c/src`, `/c/src`) can be given to agents; they were refused with "host path must be absolute".
 - Voice with the address of an icell in Settings, Voice no longer fails with "invalid peer certificate: UnknownIssuer": voice servers on this computer or listed under LLM servers follow "Accept self-signed TLS on LLM servers", and an icell gets its access token and model by itself. Recordings are sent as WAV, which llama.cpp can read.
 - Vision models of an icell, such as Gemma 4, are recognized: LLM servers, Models, Chat and Camera mark them "vision", and the camera's automatic model choice finds them instead of saying that no model accepts images. LLM servers and Models also mark the vision models of custom servers.

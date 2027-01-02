@@ -164,17 +164,116 @@ async fn read_limited<R: AsyncRead + Unpin>(mut r: R, limit: usize, into: Collec
 /// How long to wait for the rest of the output once a command has ended.
 const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
+/// How to end everything a command started, when it is stopped before it ends by itself. Killing only
+/// its first process would leave the rest at work.
+enum StopTree {
+    /// The process started is all there is to kill.
+    Child,
+    /// The processes of its group; on Windows its descendants.
+    Host,
+    /// The processes in the container that carry this id in [`RUN_VAR`].
+    Container { cli: ContainerCli, container: String, run: String },
+}
+
+/// Variable that tells the processes of one command apart from the others in the container.
+const RUN_VAR: &str = "MTRXAI_RUN";
+
+/// How long processes have to end by themselves before they are killed.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Ends the processes of the run `$1`: first asks them, then kills those left.
+const STOP_RUN: &str = r#"for s in TERM KILL; do
+  for e in /proc/[0-9]*/environ; do
+    p="${e#/proc/}"
+    if tr '\000' '\n' 2>/dev/null < "$e" | grep -qxF "$1"; then kill -s "$s" "${p%/environ}" 2>/dev/null; fi
+  done
+  [ "$s" = KILL ] || sleep 2
+done"#;
+
+/// Stops the command when dropped before [`Running::ended`]: its run was cancelled, or took too long.
+struct Running {
+    stop: StopTree,
+    pid: Option<u32>,
+}
+
+impl Running {
+    fn ended(mut self) {
+        self.stop = StopTree::Child;
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        match std::mem::replace(&mut self.stop, StopTree::Child) {
+            StopTree::Child => {}
+            StopTree::Host => {
+                if let Some(pid) = self.pid {
+                    stop_host_tree(pid);
+                }
+            }
+            StopTree::Container { cli, container, run } => {
+                let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+                rt.spawn(async move {
+                    let mark = format!("{RUN_VAR}={run}");
+                    let args = ["exec", container.as_str(), "sh", "-c", STOP_RUN, "sh", mark.as_str()];
+                    if let Err(e) = run_cli(&cli, &args, Duration::from_secs(30)).await {
+                        eprintln!("⚠️ Agent: a stopped command may still be running in {container}: {e}");
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// The command leads its own process group (see [`exec`]), also when confined.
+#[cfg(unix)]
+fn stop_host_tree(pid: u32) {
+    let Some(group) = i32::try_from(pid).ok().filter(|p| *p > 1) else { return };
+    // SAFETY: plain system calls; the group is that of a child not waited for yet.
+    unsafe { libc::killpg(group, libc::SIGTERM) };
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            tokio::time::sleep(STOP_GRACE).await;
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        });
+    } else {
+        unsafe { libc::killpg(group, libc::SIGKILL) };
+    }
+}
+
+/// Waits for `taskkill`, which finds the descendants only while the first process still runs.
+#[cfg(windows)]
+fn stop_host_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 /// Spawn `cmd`, optionally feed stdin, and collect bounded output with a timeout.
-pub async fn run_command(
+pub async fn run_command(cmd: Command, stdin: Option<Vec<u8>>, timeout: Duration) -> Result<ExecOutput, String> {
+    run_stoppable(cmd, stdin, timeout, StopTree::Child).await
+}
+
+async fn run_stoppable(
     mut cmd: Command,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
+    stop: StopTree,
 ) -> Result<ExecOutput, String> {
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("failed to start {:?}: {e}", cmd.as_std().get_program()))?;
+    // Declared after `child`, so that it is dropped first.
+    let running = Running { stop, pid: child.id() };
     if let Some(data) = stdin {
         if let Some(mut w) = child.stdin.take() {
             tokio::spawn(async move {
@@ -190,9 +289,14 @@ pub async fn run_command(
     let err_task = tokio::spawn(read_limited(stderr, MAX_EXEC_OUTPUT_BYTES, err.clone()));
 
     let (code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (status.code(), false),
+        Ok(Ok(status)) => {
+            // What it left in the background on purpose, such as a web server, goes on.
+            running.ended();
+            (status.code(), false)
+        }
         Ok(Err(e)) => return Err(format!("wait failed: {e}")),
         Err(_) => {
+            drop(running);
             let _ = child.kill().await;
             (None, true)
         }
@@ -518,9 +622,23 @@ pub async fn exec(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<ExecOutput, String> {
-    let cmd = exec_command(spec, argv, stdin.is_some(), &[])?;
+    let (env, stop) = match &spec.backend {
+        Backend::Container(cli) => {
+            let run = uuid::Uuid::new_v4().simple().to_string();
+            let env = vec![(RUN_VAR.to_string(), run.clone())];
+            (env, StopTree::Container { cli: cli.clone(), container: spec.container_name.clone(), run })
+        }
+        Backend::Host(_) => (Vec::new(), StopTree::Host),
+    };
+    #[allow(unused_mut)]
+    let mut cmd = exec_command(spec, argv, stdin.is_some(), &env)?;
+    // Confined commands on Linux start a session of their own, which fails for the leader of a group.
+    #[cfg(unix)]
+    if matches!(spec.backend, Backend::Host(_)) && !(cfg!(target_os = "linux") && spec.confine.is_some()) {
+        cmd.process_group(0);
+    }
     // docker exec itself gets a little extra headroom over the in-container `timeout`.
-    run_command(cmd, stdin, timeout + Duration::from_secs(10)).await
+    run_stoppable(cmd, stdin, timeout + Duration::from_secs(10), stop).await
 }
 
 /// Run a POSIX `sh -c` script inside the container with positional args `$1..`.

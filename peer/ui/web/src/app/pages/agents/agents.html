@@ -25,7 +25,6 @@
       }
       <button mat-icon-button (click)="state.toggleSpeak()" [matTooltip]="state.speak() ? 'Stop reading replies aloud' : 'Read replies aloud'">
         <mat-icon [svgIcon]="state.speak() ? 'volume_up' : 'volume_off'" /></button>
-      @if (state.busy()) { <button mat-stroked-button (click)="state.cancel()"><mat-icon svgIcon="stop" /> Stop</button> }
       @if (state.busy()) { <mat-progress-bar mode="indeterminate" class="bar" /> }
     </header>
 
@@ -104,7 +103,7 @@
             @case ('tool') {
               <div class="tool" [class.pending]="row.it.pending">
                 <button class="tool-head" (click)="toggle(row.it)">
-                  <mat-icon class="st" [svgIcon]="row.it.ok === null ? (row.it.pending ? 'pause_circle' : 'more_horiz') : (row.it.ok ? 'check_circle' : 'cancel')"
+                  <mat-icon class="st" [svgIcon]="row.it.ok === null ? (row.it.stopped ? 'stop_circle' : row.it.pending ? 'pause_circle' : 'more_horiz') : (row.it.ok ? 'check_circle' : 'cancel')"
                     [class.ok]="row.it.ok === true" [class.fail]="row.it.ok === false" [class.wait]="row.it.pending" />
                   <mat-icon class="ti" [svgIcon]="ticon(row.it.name)" />
                   <span class="mono ellipsis">{{ summary(row.it) }}</span>
@@ -175,7 +174,10 @@
         <button mat-icon-button (click)="voice()" [disabled]="state.voice.transcribing()" [matTooltip]="state.voice.recording() ? 'Stop' : 'Voice command'" [class.recording]="state.voice.recording()">
           <mat-icon [svgIcon]="state.voice.recording() ? 'stop_circle' : 'mic'" /></button>
         <textarea rows="1" [ngModel]="input()" (ngModelChange)="input.set($event)" (keydown)="onKey($event)" placeholder="Message the agent…" aria-label="Message the agent"></textarea>
-        <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !state.files().length) || !!state.uploading()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+        @if (state.busy()) { <app-stop-button (stop)="stop()" [stopping]="stopping()" /> }
+        @if (!state.busy() || input().trim() || state.files().length) {
+          <button mat-mini-fab (click)="send()" [disabled]="(!input().trim() && !state.files().length) || !!state.uploading()" aria-label="Send"><mat-icon svgIcon="arrow_upward" /></button>
+        }
       </div>
       <mat-slide-toggle class="small" [checked]="state.autoSend()" (change)="state.toggleAutoSend()">Send voice commands right away</mat-slide-toggle>
     </footer>
