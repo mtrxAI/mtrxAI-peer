@@ -1,5 +1,6 @@
 mod alias;
 mod cells;
+pub(crate) mod model_settings;
 mod web_ui;
 
 use axum::{
@@ -152,6 +153,10 @@ pub fn router(state: ProxyState) -> Router {
         .route(
             "/api/client/llm/servers/:id/admin-token",
             put(put_llm_server_admin_token),
+        )
+        .route(
+            "/api/client/llm/servers/:id/models-config",
+            get(model_settings::get_settings).put(model_settings::put_settings),
         )
         .route("/api/client/containers", get(cells::get_containers))
         .route("/api/client/llm/cell", get(cells::get_cell).post(cells::post_cell))
@@ -2868,7 +2873,12 @@ async fn inference_cell_model_action(
         ));
     }
 
-    // Refresh model list immediately so UI updates "loaded" badges.
+    refresh_local_models(state).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// List the models again at once, so that the UI updates its "loaded" badges.
+async fn refresh_local_models(state: &ProxyState) {
     if let Ok(catalog) = state
         .llm_registry
         .inner
@@ -2882,8 +2892,6 @@ async fn inference_cell_model_action(
         st.local_model_collisions = catalog.collisions.clone();
     }
     state.bump_cluster_state();
-
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -2987,6 +2995,9 @@ struct ModelRunLocalBody {
     server_id: Option<String>,
     hf_repo: Option<String>,
     quant: Option<String>,
+    /// Settings of the model as llama-server flags (icell only).
+    #[serde(default)]
+    flags: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -3093,6 +3104,7 @@ async fn post_model_run_local(
             hf_repo,
             quant,
             display_name,
+            body.flags.unwrap_or_default(),
         );
         return Ok(Json(ModelRunLocalResponse { job_id }));
     }

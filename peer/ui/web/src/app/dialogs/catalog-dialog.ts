@@ -36,6 +36,11 @@ export interface CatalogTarget { mode: 'local' | 'cluster' | 'swarm'; id?: strin
           </mat-chip-listbox>
         </div>
       }
+      @if (source() === 'huggingface' && data.mode === 'local') {
+        <mat-form-field class="full" subscriptSizing="dynamic"><mat-label>Settings for the model, as llama-server flags (optional)</mat-label>
+          <input matInput class="mono" [(ngModel)]="flags" autocomplete="off" spellcheck="false" placeholder="-c 32768 -ncmoe 20 --moe-cache-mib 4096" />
+          <mat-hint>Saved with the model you run here. You can change them later under Model settings.</mat-hint></mat-form-field>
+      }
       @if (busy()) { <mat-progress-bar mode="indeterminate" /> }
       @if (error()) { <p class="error-text small">{{ error() }}</p> }
       <div class="results">
@@ -73,6 +78,7 @@ export class CatalogDialog {
   private store = inject(StatusStore);
   private notify = inject(Notify);
   readonly q = signal('');
+  flags = '';
   readonly maxGb = signal<number | null>(null);
   readonly results = signal<CatalogEntry[]>([]);
   readonly busy = signal(false);
@@ -142,9 +148,9 @@ export class CatalogDialog {
     this.running.set(true);
     try {
       if (this.data.mode === 'local') {
-        const body: { model: string; server_id?: string; hf_repo?: string; quant?: string } = { model: m.name || m.repo || '' };
+        const body: { model: string; server_id?: string; hf_repo?: string; quant?: string; flags?: string } = { model: m.name || m.repo || '' };
         if (this.data.id) body.server_id = this.data.id;
-        if (this.source() === 'huggingface') { body.hf_repo = m.repo || m.name; body.quant = m.selectedQuant || m.default_quant || 'Q4_K_M'; }
+        if (this.source() === 'huggingface') { body.hf_repo = m.repo || m.name; body.quant = m.selectedQuant || m.default_quant || 'Q4_K_M'; body.flags = this.flags.trim() || undefined; }
         await this.store.runLocal(body);
         this.notify.ok(m.name + ' is being pulled: follow progress in Jobs');
       } else {

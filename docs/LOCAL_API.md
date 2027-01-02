@@ -66,6 +66,8 @@ curl -X POST http://127.0.0.1:11345/api/client/llm/servers \
 
 `GET /api/client/llm/cell` shows the icell run from the dashboard, `POST` starts one, and `POST /api/client/llm/cell/start` and `/stop` control it. See [Running a cell from the dashboard](SEALED_INFERENCE.md#running-a-cell-from-the-dashboard).
 
+`GET` and `PUT /api/client/llm/servers/SERVER_ID/models-config` read and change the settings of each model. See [Settings for each model](MODEL_SETTINGS.md#api).
+
 ## Clusters
 
 The lobby has one default public cluster, **Public**. This client can create private clusters only. The service that created a cluster can change who it accepts with `PUT /api/client/clusters/CLUSTER_ID/rules`; see [Cluster and swarm rules](ATTESTATION.md#cluster-and-swarm-rules).

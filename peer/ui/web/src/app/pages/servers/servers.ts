@@ -21,6 +21,8 @@ import { ModelActions } from '../../shared/model-actions';
 import { AddServerDialog } from '../../dialogs/add-server-dialog';
 import { EditServerDialog } from '../../dialogs/edit-server-dialog';
 import { CatalogDialog } from '../../dialogs/catalog-dialog';
+import { ServerModelsDialog } from '../../dialogs/server-models-dialog';
+import { showsSettings } from '../../core/model-settings';
 import { RunCellDialog } from '../../dialogs/run-cell-dialog';
 import { CellStore, runtimeName } from '../../core/cell.store';
 
@@ -72,6 +74,8 @@ export class ServersPage {
 
   add() { this.dialog.open(AddServerDialog, { width: '760px', maxWidth: '96vw' }); }
   edit(srv: LlmServer) { this.dialog.open(EditServerDialog, { data: srv, width: '480px' }); }
+  readonly showsSettings = showsSettings;
+  modelSettings(srv: LlmServer) { this.dialog.open(ServerModelsDialog, { data: srv, width: '760px', maxWidth: '96vw' }); }
   runModel(srv: LlmServer) { this.dialog.open(CatalogDialog, { data: { mode: 'local', id: srv.id }, width: '760px', maxWidth: '96vw' }); }
 
   attach(srv: LlmServer) { void this.notify.run(() => this.store.attachServer(srv.id), 'Attached'); }
