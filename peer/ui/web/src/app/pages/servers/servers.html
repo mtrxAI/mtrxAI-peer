@@ -61,6 +61,7 @@
             <mat-slide-toggle [checked]="srv.advertise_to_cluster" (change)="share(srv, $event.checked)">Share models with my clusters and swarms</mat-slide-toggle>
           }
           <span class="spacer"></span>
+          @if (showsSettings(srv.kind)) { <button mat-stroked-button (click)="modelSettings(srv)" [disabled]="!srv.attached"><mat-icon svgIcon="tune" /> Model settings</button> }
           <button mat-stroked-button (click)="runModel(srv)" [disabled]="!srv.attached"><mat-icon svgIcon="download" /> Get a model</button>
           @if (cellOf(srv); as c) {
             @if (c.state === 'running') { <button mat-button (click)="stopCell()" [disabled]="cell.info()?.job?.running">Stop</button> }

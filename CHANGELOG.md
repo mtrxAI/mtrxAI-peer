@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Settings for each model of an icell**: context size, GPU layers, MoE cache and other llama.cpp options, from a form, as flags or as a presets file, also when you download a new model. The icell loads the model a request names with its own settings and unloads the others when needed. For a llama.cpp server the settings are shown only. Needs an icell newer than 0.7.1. See [docs/MODEL_SETTINGS.md](docs/MODEL_SETTINGS.md).
 - **MCP servers in Chat and per project**: set them up once in Settings, MCP servers, by web address or as a program, with a button to test them. Chat uses every enabled server; a project uses all of them or only those you choose. With "Ask me first", the default, you approve every use. See [docs/MCP.md](docs/MCP.md).
 - **Changed for agents**: a server that asks first now also asks in sessions and scheduled tasks that run without approvals. Turn "Ask me first" off for the servers those should use alone.
 - **Dictate in Chat**: a microphone next to the message box, on the computer and on the phone. The text goes into the box, to check before sending.

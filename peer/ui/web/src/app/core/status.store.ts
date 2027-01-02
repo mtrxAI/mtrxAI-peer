@@ -253,7 +253,7 @@ export class StatusStore {
     await post('/api/client/models/request', { model, ...target });
     await this.refresh();
   }
-  async runLocal(body: { model: string; server_id?: string; hf_repo?: string; quant?: string }) {
+  async runLocal(body: { model: string; server_id?: string; hf_repo?: string; quant?: string; flags?: string }) {
     await post('/api/client/models/run-local', body);
     await this.refresh();
   }

@@ -47,6 +47,7 @@ pub fn spawn_inference_cell_run(
     hf_repo: String,
     quant: String,
     display_name: String,
+    flags: String,
 ) {
     tokio::spawn(async move {
         upsert_local_run(
@@ -67,6 +68,7 @@ pub fn spawn_inference_cell_run(
             &hf_repo,
             &quant,
             &display_name,
+            flags.trim(),
         )
         .await
         {
@@ -91,9 +93,16 @@ async fn run_inference_cell_task(
     hf_repo: &str,
     quant: &str,
     display_name: &str,
+    flags: &str,
 ) -> Result<()> {
     let (base_url, admin_token) = resolve_inference_cell_server(proxy_state, server_id).await?;
     let client = proxy_state.ollama_http_client.read().await.clone();
+    if !flags.is_empty() {
+        // An older cell would download the model and say nothing about the flags it ignored.
+        crate::api::model_settings::call_cell(&client, &base_url, admin_token.as_deref(), None)
+            .await
+            .map_err(|(_, e)| anyhow!(e))?;
+    }
 
     upsert_local_run(
         shared_state,
@@ -106,7 +115,7 @@ async fn run_inference_cell_task(
     .await;
 
     let cell_job_id =
-        start_pull(&client, &base_url, admin_token.as_deref(), hf_repo, quant).await?;
+        start_pull(&client, &base_url, admin_token.as_deref(), hf_repo, quant, flags).await?;
 
     poll_pull_job(
         shared_state,
@@ -157,7 +166,7 @@ async fn run_inference_cell_task(
     Ok(())
 }
 
-async fn resolve_inference_cell_server(
+pub(crate) async fn resolve_inference_cell_server(
     proxy_state: &Arc<crate::llm_proxy::ProxyState>,
     server_id: &str,
 ) -> Result<(String, Option<String>)> {
@@ -202,11 +211,13 @@ async fn start_pull(
     admin_token: Option<&str>,
     hf_repo: &str,
     quant: &str,
+    flags: &str,
 ) -> Result<String> {
     let url = format!("{base_url}{MODELS_PULL_PATH}");
     let mut req = client.post(&url).json(&serde_json::json!({
         "repo": hf_repo,
         "quant": quant,
+        "flags": flags,
     }));
     if let Some(token) = admin_token.filter(|t| !t.is_empty()) {
         req = req.header("Authorization", format!("Bearer {token}"));
